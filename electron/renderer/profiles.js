@@ -445,10 +445,47 @@ function parseShadowTlsPlugin(plugin) {
 const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey',
   'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX'];
 const CREDENTIAL_TOP_KEYS = ['link', 'configText', 'confText'];
-const CREDENTIAL_KEY_RE = /(password|passwd|psk|uuid|secret|token|seed|private|preshared|pre-shared|credential|auth|authorization|api[-_]?key|obfs[-_]?password|plugin|key)$/i;
+/* BUILD 2063 fix (H-R1/L-R1): credential-class is decided by
+ * name SEGMENTS (camelCase / snake_case split), not a suffix
+ * regex — `session`, `bearer`, `cookie`, `signature`,
+ * `authValue`, `passwordHash`, `private_key_id` are credential
+ * names wherever the segment sits, while `monkey`/`authority`
+ * are not. Nested `path`/`serviceName` count too (a secret
+ * path inside xhttpExtra is the same secret as top-level).
+ * `publicKey` stays public; `enableSessionResumption` is a
+ * boolean feature flag, not a session credential. */
+const CREDENTIAL_SEGMENTS = new Set(['password', 'passwd', 'psk', 'uuid',
+  'secret', 'token', 'seed', 'private', 'preshared', 'credential',
+  'credentials', 'auth', 'authorization', 'apikey', 'obfs', 'plugin',
+  'session', 'bearer', 'cookie', 'signature', 'key', 'path', 'servicename']);
 function isCredentialKeyName(k) {
-  return k !== 'publicKey' && CREDENTIAL_KEY_RE.test(String(k || ''));
+  const name = String(k || '');
+  if (name === 'publicKey' || name === 'enableSessionResumption') return false;
+  const segs = name.replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
+    .split(/[^A-Za-z0-9]+/).filter(Boolean).map(x => x.toLowerCase());
+  /* preSharedKey segments to pre/shared/key — `key` catches it;
+   * apiKey -> api/key likewise. */
+  return segs.some(seg => CREDENTIAL_SEGMENTS.has(seg));
 }
+/* BUILD 2063 fix (H-R1/S-2): opaque fields are vaulted
+ * WHOLESALE — string or object, any nesting. A raw-string
+ * finalMask/headers (invalid JSON kept verbatim by the link
+ * parser), a nested xhttpExtra.path, and headers nested in
+ * objects/arrays all leaked under key-by-key scrubbing; the
+ * whole value is credential-bearing, so the whole value goes
+ * to the vault and merge restores it byte-for-byte. */
+const OPAQUE_PARAM_KEYS = ['finalMask', 'xhttpExtra', 'echOutbound', 'headers'];
+function isOpaqueValue(v) {
+  if (typeof v === 'string') return v !== '';
+  if (Array.isArray(v)) return v.length > 0;
+  if (v && typeof v === 'object') return Object.keys(v).length > 0;
+  return v != null && typeof v !== 'undefined';
+}
+/* BUILD 2063 fix (M-R1): prototype-pollution segments never
+ * collect, scrub-persist, or merge. */
+const DANGEROUS_SEGMENTS = new Set(['__proto__', 'constructor', 'prototype']);
+function isDangerousSegment(k) { return DANGEROUS_SEGMENTS.has(String(k)); }
 function isSecretValue(v) {
   return (typeof v === 'string' && v !== '') || typeof v === 'number' || typeof v === 'boolean';
 }
@@ -456,29 +493,30 @@ function isSecretValue(v) {
  * (recursing into nested maps like shadowTls / future opts maps),
  * skipping the explicit keys already handled flat. Returns a
  * dotted-path → value map. */
+/* Path encoding is a JSON array of segments (M-R3): a dotted
+ * header/param name ('X.Custom') round-trips as ONE segment
+ * instead of corrupting into nested objects. Merge still
+ * reads the legacy dotted form from old vault entries. */
 function collectExtraSecrets(obj, prefix, out) {
   if (!obj || typeof obj !== 'object') return out;
   for (const k of Object.keys(obj)) {
+    if (isDangerousSegment(k)) continue;
     const v = obj[k];
-    const dotted = prefix ? prefix + '.' + k : k;
-    /* Recurse into nested maps AND arrays (opaque objects like
-     * finalMask/xhttpExtra nest settings inside arrays — a seed
-     * in finalMask.udp[0].settings.seed is still a credential). */
-    if (v && typeof v === 'object') { collectExtraSecrets(v, dotted, out); continue; }
-    /* A headers map can carry an Authorization value under any
-     * header name — every value in it is credential-class. */
-    const inHeaders = /(^|\.)headers$/i.test(prefix);
-    if ((inHeaders || isCredentialKeyName(k)) && isSecretValue(v)) out[dotted] = v;
+    const segPath = prefix.concat([Array.isArray(obj) ? Number(k) : k]);
+    if (v && typeof v === 'object') { collectExtraSecrets(v, segPath, out); continue; }
+    if (isCredentialKeyName(k) && isSecretValue(v)) out[JSON.stringify(segPath)] = v;
   }
   return out;
 }
-function scrubExtraSecrets(obj, inHeaders) {
+function scrubExtraSecrets(obj) {
   if (!obj || typeof obj !== 'object') return obj;
-  const out = Array.isArray(obj) ? obj.slice() : Object.assign({}, obj);
-  for (const k of Object.keys(out)) {
-    const v = out[k];
-    if (v && typeof v === 'object') { out[k] = scrubExtraSecrets(v, /^headers$/i.test(k)); continue; }
-    if (inHeaders || isCredentialKeyName(k)) delete out[k];
+  const out = Array.isArray(obj) ? obj.slice() : {};
+  for (const k of Object.keys(obj)) {
+    if (isDangerousSegment(k)) continue;
+    const v = obj[k];
+    if (v && typeof v === 'object') { out[k] = scrubExtraSecrets(v); continue; }
+    if (isCredentialKeyName(k)) continue;
+    out[k] = v;
   }
   return out;
 }
@@ -486,27 +524,41 @@ function profileSecretsOf(p) {
   if (!p || typeof p !== 'object') return {};
   const pr = (p.params && typeof p.params === 'object') ? p.params : {};
   const secrets = {};
+  /* M-R2: numeric/boolean credentials (raw-JSON import) are
+   * captured too — scrubbing without capturing destroyed them. */
   for (const k of CREDENTIAL_PARAM_KEYS) {
-    if (typeof pr[k] === 'string' && pr[k] !== '') secrets[k] = pr[k];
+    if (isSecretValue(pr[k])) secrets[k] = pr[k];
   }
-  if (pr.shadowTls && typeof pr.shadowTls === 'object' &&
-      typeof pr.shadowTls.password === 'string' && pr.shadowTls.password !== '') {
+  if (pr.shadowTls && typeof pr.shadowTls === 'object' && isSecretValue(pr.shadowTls.password)) {
     secrets.shadowTlsPassword = pr.shadowTls.password;
   }
   for (const k of CREDENTIAL_TOP_KEYS) {
-    if (typeof p[k] === 'string' && p[k] !== '') secrets[k] = p[k];
+    if (isSecretValue(p[k])) secrets[k] = p[k];
+  }
+  for (const k of OPAQUE_PARAM_KEYS) {
+    if (isOpaqueValue(pr[k])) secrets[k] = pr[k];
   }
   /* Generic remainder: credential-named fields the explicit list
    * does not name (future parsers, nested opts maps). Explicit
    * flat keys and shadowTls.password are already captured above,
    * so they are not duplicated into extra. */
-  const extraParams = collectExtraSecrets(pr, '', {});
-  for (const k of CREDENTIAL_PARAM_KEYS) delete extraParams[k];
-  delete extraParams['shadowTls.password'];
+  const extraParams = collectExtraSecrets(pr, [], {});
+  for (const k of CREDENTIAL_PARAM_KEYS.concat(OPAQUE_PARAM_KEYS)) {
+    delete extraParams[JSON.stringify([k])];
+  }
+  delete extraParams[JSON.stringify(['shadowTls', 'password'])];
+  /* Opaque subtrees are vaulted wholesale above; their nested
+   * credential leaves must not duplicate into extra. */
+  for (const key of Object.keys(extraParams)) {
+    try {
+      const segs = JSON.parse(key);
+      if (Array.isArray(segs) && OPAQUE_PARAM_KEYS.includes(segs[0])) delete extraParams[key];
+    } catch { /* legacy shape cannot occur from collect */ }
+  }
   const extraTop = {};
   for (const k of Object.keys(p)) {
     if (k === 'params' || k === 'credRef' || CREDENTIAL_TOP_KEYS.includes(k)) continue;
-    if (isCredentialKeyName(k) && isSecretValue(p[k])) extraTop[k] = p[k];
+    if (!isDangerousSegment(k) && isCredentialKeyName(k) && isSecretValue(p[k])) extraTop[k] = p[k];
   }
   if (Object.keys(extraParams).length || Object.keys(extraTop).length) {
     secrets.extra = { params: extraParams, top: extraTop };
@@ -520,6 +572,7 @@ function splitProfileSecrets(p) {
   if (pub.params && typeof pub.params === 'object') {
     const pr = Object.assign({}, pub.params);
     for (const k of CREDENTIAL_PARAM_KEYS) delete pr[k];
+    for (const k of OPAQUE_PARAM_KEYS) delete pr[k]; // H-R1: wholesale vault
     if (pr.shadowTls && typeof pr.shadowTls === 'object') {
       const st = Object.assign({}, pr.shadowTls);
       delete st.password;
@@ -529,6 +582,16 @@ function splitProfileSecrets(p) {
   }
   for (const k of CREDENTIAL_TOP_KEYS) delete pub[k];
   pub = scrubExtraSecrets(pub);
+  /* L-R2: a name/group embedding a link or sub-URL token is a
+   * credential in a display field — persist only the host (or
+   * a plain fallback), never the token. */
+  for (const k of ['name', 'group']) {
+    if (typeof pub[k] === 'string' && /:\/\//.test(pub[k])) {
+      let host = '';
+      try { host = new URL(pub[k].trim()).hostname; } catch { host = ''; }
+      pub[k] = host || (k === 'name' ? 'Profile' : '');
+    }
+  }
   if (Object.keys(secrets).length) pub.credRef = 'cred:' + String(p.id || '');
   else delete pub.credRef;
   return { pub, secrets };
@@ -539,19 +602,25 @@ function mergeProfileSecrets(pub, secrets) {
   const s = (secrets && typeof secrets === 'object') ? secrets : {};
   const pr = (out.params && typeof out.params === 'object') ? Object.assign({}, out.params) : null;
   if (pr) {
-    for (const k of CREDENTIAL_PARAM_KEYS) if (typeof s[k] === 'string') pr[k] = s[k];
-    if (typeof s.shadowTlsPassword === 'string' && pr.shadowTls && typeof pr.shadowTls === 'object') {
+    for (const k of CREDENTIAL_PARAM_KEYS) if (isSecretValue(s[k])) pr[k] = s[k];
+    for (const k of OPAQUE_PARAM_KEYS) if (isOpaqueValue(s[k])) pr[k] = s[k];
+    if (isSecretValue(s.shadowTlsPassword) && pr.shadowTls && typeof pr.shadowTls === 'object') {
       pr.shadowTls = Object.assign({}, pr.shadowTls, { password: s.shadowTlsPassword });
     }
   }
   const extra = (s.extra && typeof s.extra === 'object') ? s.extra : {};
   if (pr && extra.params && typeof extra.params === 'object') {
     for (const dotted of Object.keys(extra.params)) {
-      const parts = dotted.split('.');
+      let parts = null;
+      if (dotted.startsWith('[')) {
+        try { const parsed = JSON.parse(dotted); if (Array.isArray(parsed)) parts = parsed; } catch { parts = null; }
+      }
+      if (!parts) parts = dotted.split('.'); // legacy dotted vault entries
+      if (!parts.length || parts.some(isDangerousSegment)) continue; // M-R1
       let node = pr;
       for (let i = 0; i < parts.length - 1; i++) {
         if (!node[parts[i]] || typeof node[parts[i]] !== 'object') {
-          node[parts[i]] = /^\d+$/.test(parts[i + 1]) ? [] : {};
+          node[parts[i]] = (typeof parts[i + 1] === 'number' || /^\d+$/.test(String(parts[i + 1]))) ? [] : {};
         }
         node = node[parts[i]];
       }
@@ -559,9 +628,11 @@ function mergeProfileSecrets(pub, secrets) {
     }
   }
   if (pr) out.params = pr;
-  for (const k of CREDENTIAL_TOP_KEYS) if (typeof s[k] === 'string') out[k] = s[k];
+  for (const k of CREDENTIAL_TOP_KEYS) if (isSecretValue(s[k])) out[k] = s[k];
   if (extra.top && typeof extra.top === 'object') {
-    for (const k of Object.keys(extra.top)) out[k] = extra.top[k];
+    for (const k of Object.keys(extra.top)) {
+      if (!isDangerousSegment(k)) out[k] = extra.top[k]; // M-R1
+    }
   }
   return out;
 }
@@ -946,6 +1017,30 @@ function finalMaskObject(pr) {
   }
   return obj;
 }
+/* BUILD 2063 fix (H-R4): an ECH outbound tag must never
+ * collide with Ember's own tags — a `pool-9` freedom outbound
+ * joined the balancer selector and balanced catch-all traffic
+ * straight out; `chain-hop`/`metrics`/`dns-out` duplicated
+ * internal outbounds. Reserved: every internal tag + the
+ * pool-/proxy prefixes. */
+const RESERVED_OUTBOUND_TAGS = new Set(['direct', 'block', 'metrics',
+  'dns-out', 'dns', 'domestic-dns', 'chain-hop', 'byedpi-hop',
+  'ember-pool', 'socks-in', 'http-in', 'fragment']);
+function validateEchOutboundTag(tag) {
+  if (!tag || RESERVED_OUTBOUND_TAGS.has(tag) ||
+      tag.startsWith('proxy') || tag.startsWith('pool-')) {
+    throw new Error('Profile echOutbound tag must be non-empty and not an Ember internal tag (direct/block/metrics/dns-out/chain-hop/byedpi-hop/ember-pool/proxy*/pool-*)');
+  }
+  return tag;
+}
+function echOutboundObject(pr) {
+  const eo = parseJsonObjectField(pr.echOutbound);
+  if (!eo || typeof eo !== 'object' || Array.isArray(eo)) {
+    throw new Error('Profile echOutbound is not a valid JSON object');
+  }
+  validateEchOutboundTag(typeof eo.tag === 'string' ? eo.tag : '');
+  return eo;
+}
 function streamSettings(p) {
   const pr = p.params || {};
   let net = pr.network || 'tcp';
@@ -969,7 +1064,7 @@ function streamSettings(p) {
        * and never silently turn verification back on. */
       allowInsecure: false,
     };
-    if (security === 'tls' && pr.allowInsecure && !pr.pinnedPeerCertSha256) {
+    if (security === 'tls' && pr.allowInsecure && !pr.pinnedPeerCertSha256 && !pr.verifyPeerCertByName) { // L-R3: vcn is the replacement the error names
       throw new Error('This profile sets allowInsecure, which the shipped Xray core removed — add a peer cert pin (pcs) or verify name (vcn) to the profile, or remove allowInsecure from its link');
     }
     if (pr.alpn) tls.alpn = pr.alpn.split(',').map(x => x.trim()).filter(Boolean);
@@ -1001,9 +1096,7 @@ function streamSettings(p) {
         }
         if (!pr.echConfigList) throw new Error('Profile echOutbound needs an echConfigList (ech) beside it');
         const tag = typeof eo.tag === 'string' ? eo.tag : '';
-        if (!tag || tag === 'direct' || tag === 'block' || tag.startsWith('proxy')) {
-          throw new Error('Profile echOutbound tag must be non-empty and not direct/block/proxy*');
-        }
+        validateEchOutboundTag(tag);
         tls.echSockopt = { dialerProxy: tag };
       }
       ss.tlsSettings = tls;
@@ -1464,6 +1557,26 @@ function parsePortSpec(spec, label) {
 /* Validate + normalize one user rule. Throws a named error.
  * Returns the persistable shape (editor save + compile share
  * this, so what saves is exactly what compiles). */
+function isUniversalDomainToken(tok) {
+  if (tok.startsWith('regexp:')) {
+    const body = tok.slice(7).replace(/^\^/, '').replace(/\$$/, '');
+    return ['.*', '.+', '[\\s\\S]*', '[\\s\\S]+', '(.|\\n)*', '(.|\\s)*'].includes(body);
+  }
+  if (tok.startsWith('keyword:')) return tok.length <= 9; // keyword: + <=1 char matches nearly every host
+  return false;
+}
+function isUniversalIpToken(tok) { return tok === '0.0.0.0/0' || tok === '::/0'; }
+function portRangesCoverAll(ranges) {
+  if (!ranges.length) return false;
+  const sorted = ranges.slice().sort((a, b) => a.lo - b.lo);
+  let next = 1;
+  for (const r of sorted) {
+    if (r.lo > next) return false;
+    next = Math.max(next, r.hi + 1);
+    if (next > 65535) return true;
+  }
+  return next > 65535;
+}
 function validateRoutingRule(r, i) {
   const label = routingRuleLabel(r, i || 0);
   if (!r || typeof r !== 'object' || Array.isArray(r)) throw new Error(label + ' is not an object');
@@ -1497,26 +1610,26 @@ function validateRoutingRule(r, i) {
   if (balancerTag && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(balancerTag)) {
     throw new Error(label + ': bad balancer tag "' + balancerTag + '"');
   }
-  const matchers = [domain.length, ip.length, portRanges.length, network.length, protocol.length, inboundTag.length]
-    .filter(Boolean).length;
-  if (!matchers) {
+  const groups = [
+    { present: domain.length > 0, universal: domain.some(isUniversalDomainToken), what: 'every domain (regexp:.* / keyword: catch-all)' },
+    { present: ip.length > 0, universal: ip.some(isUniversalIpToken), what: 'every IP (0.0.0.0/0 or ::/0)' },
+    { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
+    { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
+    { present: protocol.length > 0, universal: false, what: '' },
+    { present: inboundTag.length > 0, universal: true, what: 'the whole inbound' },
+  ].filter(g => g.present);
+  if (!groups.length) {
     throw new Error(label + ' has no matcher — it would catch all traffic. Add a domain, IP, port, network, protocol or inbound, or use a routing preset');
   }
-  /* Near-catch-alls are catch-alls: a sole matcher covering
-   * everything shadows every later rule and the preset. */
-  if (matchers === 1) {
-    if (portRanges.length === 1 && portRanges[0].lo === 1 && portRanges[0].hi === 65535) {
-      throw new Error(label + ' matches every port — that is a catch-all. Narrow it, or use a routing preset');
-    }
-    if (ip.includes('0.0.0.0/0') && ip.includes('::/0')) {
-      throw new Error(label + ' matches every IP — that is a catch-all. Narrow it, or use a routing preset');
-    }
-    if (network.length === 2) {
-      throw new Error(label + ' matches tcp+udp with nothing else — that is a catch-all. Add another matcher, or use a routing preset');
-    }
-    if (inboundTag.length) {
-      throw new Error(label + ' matches the whole socks-in inbound — that is a catch-all. Add another matcher, or use a routing preset');
-    }
+  /* BUILD 2063 fix (H-R5): near-catch-alls are catch-alls. A
+   * rule whose EVERY matcher group covers everything (sole
+   * regexp:.*, sole 0.0.0.0/0, port 1-65535, tcp+udp, whole
+   * inbound — or several universals ANDed together) shadows
+   * the preset and can route everything direct. One genuinely
+   * narrowing group makes it a real rule. */
+  if (groups.every(g => g.universal)) {
+    throw new Error(label + ' matches ' + groups.map(g => g.what).join(' + ') +
+      ' — that is a catch-all. Narrow it, or use a routing preset');
   }
   return {
     id: typeof r.id === 'string' ? r.id : '',
@@ -1525,9 +1638,84 @@ function validateRoutingRule(r, i) {
     domain, ip, port, network, protocol, inboundTag, outboundTag, balancerTag,
   };
 }
+/* BUILD 2063 fix (H-R5): raw {type:'field'} rules go through
+ * the SAME matcher validation as editor rules. Before, they
+ * passed verbatim: attrs:{} / port 1-65535 / network tcp,udp /
+ * ip 0.0.0.0/0 / inboundTag socks-in alone were each a direct
+ * catch-all placed before the preset, reachable silently via
+ * a crafted backup's settings transplant. Unknown keys,
+ * internal outbound tags (metrics/dns-out), empty attrs, and
+ * all-universal matcher sets are rejected by name. */
+const RAW_RULE_KEYS = new Set(['type', 'domain', 'ip', 'port', 'sourcePort',
+  'network', 'source', 'user', 'inboundTag', 'protocol', 'attrs',
+  'outboundTag', 'balancerTag', 'domainMatcher', 'name', 'enabled']);
+function validateRawFieldRule(r, i) {
+  const label = routingRuleLabel(r, i || 0);
+  for (const k of Object.keys(r)) {
+    if (!RAW_RULE_KEYS.has(k)) throw new Error(label + ': unknown raw rule field "' + k + '" — raw rules may only carry the known matcher fields');
+  }
+  const hasOut = typeof r.outboundTag === 'string' && r.outboundTag;
+  const hasBal = typeof r.balancerTag === 'string' && r.balancerTag;
+  if (!hasOut && !hasBal) throw new Error(label + ' has no outboundTag');
+  if (hasOut && hasBal) throw new Error(label + ' has both an outbound and a balancer tag — pick one');
+  if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop']).includes(r.outboundTag)) {
+    throw new Error(label + ': unknown outboundTag "' + r.outboundTag + '"');
+  }
+  if (hasBal && !/^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(r.balancerTag)) {
+    throw new Error(label + ': bad balancer tag "' + r.balancerTag + '"');
+  }
+  if (r.domainMatcher != null && !['hybrid', 'linear', 'mphash'].includes(r.domainMatcher)) {
+    throw new Error(label + ': bad domainMatcher "' + r.domainMatcher + '"');
+  }
+  const domain = ruleList(r.domain).map(t => validateDomainToken(t, label));
+  const ip = ruleList(r.ip).map(t => validateIpToken(t, label));
+  const source = ruleList(r.source).map(t => validateIpToken(t, label));
+  const portRanges = parsePortSpec(r.port == null ? '' : String(r.port), label);
+  const sourcePortRanges = parsePortSpec(r.sourcePort == null ? '' : String(r.sourcePort), label);
+  const network = ruleList(r.network).map(x => x.toLowerCase());
+  for (const n of network) {
+    if (n !== 'tcp' && n !== 'udp') throw new Error(label + ': bad network "' + n + '" — tcp and/or udp');
+  }
+  const protocol = ruleList(r.protocol).map(x => x.toLowerCase());
+  for (const pr of protocol) {
+    if (!ROUTING_PROTOCOLS.includes(pr)) throw new Error(label + ': bad protocol "' + pr + '"');
+  }
+  const inboundTag = ruleList(r.inboundTag);
+  for (const t of inboundTag) {
+    if (!ROUTING_INBOUND_TAGS.includes(t)) throw new Error(label + ': unknown inbound tag "' + t + '"');
+  }
+  const user = ruleList(r.user);
+  let attrsPresent = false;
+  if (r.attrs != null) {
+    if (typeof r.attrs !== 'object' || Array.isArray(r.attrs) || !Object.keys(r.attrs).length) {
+      throw new Error(label + ': attrs must be a non-empty object — empty attrs match everything');
+    }
+    attrsPresent = true;
+  }
+  const groups = [
+    { present: domain.length > 0, universal: domain.some(isUniversalDomainToken), what: 'every domain (regexp:.* catch-all)' },
+    { present: ip.length > 0, universal: ip.some(isUniversalIpToken), what: 'every IP (0.0.0.0/0 or ::/0)' },
+    { present: source.length > 0, universal: source.some(isUniversalIpToken), what: 'every source IP' },
+    { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
+    { present: sourcePortRanges.length > 0, universal: portRangesCoverAll(sourcePortRanges), what: 'every source port' },
+    { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
+    { present: protocol.length > 0, universal: false, what: '' },
+    { present: user.length > 0, universal: false, what: '' },
+    { present: inboundTag.length > 0, universal: true, what: 'the whole inbound' },
+    /* attrs semantics cannot be proven narrowing here, so an
+     * attrs-only rule is treated as universal. */
+    { present: attrsPresent, universal: true, what: 'attrs alone' },
+  ].filter(g => g.present);
+  if (!groups.length) throw new Error(label + ' has no matcher — it would catch all traffic');
+  if (groups.every(g => g.universal)) {
+    throw new Error(label + ' matches ' + groups.map(g => g.what).join(' + ') +
+      ' — that is a catch-all. Narrow it, or use a routing preset');
+  }
+  return r;
+}
 function validateRoutingRules(rules) {
   if (!Array.isArray(rules)) throw new Error('Custom routing rules must be a list');
-  return rules.map((r, i) => (r && r.type === 'field') ? r : validateRoutingRule(r, i));
+  return rules.map((r, i) => (r && r.type === 'field') ? validateRawFieldRule(r, i) : validateRoutingRule(r, i));
 }
 /* Compile persisted rules to Xray field rules + balancers.
  * Disabled user rules are skipped; enabled invalid rules
@@ -1550,17 +1738,8 @@ function compileRoutingRules(rules, poolInfo) {
   (Array.isArray(rules) ? rules : []).forEach((r, i) => {
     const label = routingRuleLabel(r, i);
     if (r && r.type === 'field') {
-      const hasOut = typeof r.outboundTag === 'string' && r.outboundTag;
-      const hasBal = typeof r.balancerTag === 'string' && r.balancerTag;
-      if (!hasOut && !hasBal) throw new Error(label + ' has no outboundTag');
-      if (hasOut && hasBal) throw new Error(label + ' has both an outbound and a balancer tag — pick one');
-      if (hasOut && !ROUTING_OUTBOUND_TAGS.concat(['byedpi-hop', 'metrics', 'dns-out']).includes(r.outboundTag)) {
-        throw new Error(label + ': unknown outboundTag "' + r.outboundTag + '"');
-      }
-      const hasMatcher = ['domain', 'ip', 'port', 'network', 'protocol', 'inboundTag', 'source', 'sourcePort', 'user', 'attrs']
-        .some(k => r[k] != null && r[k] !== '' && !(Array.isArray(r[k]) && !r[k].length));
-      if (!hasMatcher) throw new Error(label + ' has no matcher — it would catch all traffic');
-      if (hasBal) addBalancer(r.balancerTag);
+      validateRawFieldRule(r, i); // H-R5: same checks as editor rules
+      if (typeof r.balancerTag === 'string' && r.balancerTag) addBalancer(r.balancerTag);
       out.push(r);
       return;
     }
@@ -1703,7 +1882,7 @@ function buildXrayConfig(profile, opts) {
    * not an Ember-added feature under the DEFAULT-OFF law. When
    * opts.trafficAccounting !== false the config gains stats:{},
    * the policy block, a metrics inbound (dokodemo-door on
-   * 127.0.0.1:49201, tag 'metrics', routed to the freedom outbound
+   * 127.0.0.1:<per-session metrics port>, tag 'metrics', routed to the freedom outbound
    * tagged 'metrics' that Xray's /debug/vars handler rides) and
    * its routing rule FIRST (before the preset rules, so preset
    * catch-alls never swallow it). When false, exactly the
@@ -1882,7 +2061,7 @@ function buildXrayConfig(profile, opts) {
     ensureDialerProxy(proxyOutbound, 'chain-hop');
     outbounds.push(chainOutbound);
     if ((chainProfile.params || {}).echOutbound && (chainProfile.security || 'none') === 'tls') {
-      outbounds.push(parseJsonObjectField(chainProfile.params.echOutbound));
+      outbounds.push(echOutboundObject(chainProfile.params));
     }
     memberDialer = 'chain-hop';
   } else if (o.hop && o.hop.host && o.hop.port) {
@@ -1903,7 +2082,7 @@ function buildXrayConfig(profile, opts) {
       if (memberDialer) ensureDialerProxy(ob, memberDialer);
       outbounds.push(ob);
       if ((mp.params || {}).echOutbound && (mp.security || 'none') === 'tls') {
-        outbounds.push(parseJsonObjectField(mp.params.echOutbound));
+        outbounds.push(echOutboundObject(mp.params));
       }
     });
   }
@@ -1913,7 +2092,7 @@ function buildXrayConfig(profile, opts) {
    * outbound, exactly as written (PattNG EchOutbound.serialize);
    * streamSettings already pointed echSockopt.dialerProxy at it. */
   if ((profile.params || {}).echOutbound && (profile.security || 'none') === 'tls') {
-    outbounds.push(parseJsonObjectField(profile.params.echOutbound));
+    outbounds.push(echOutboundObject(profile.params));
   }
   const logLevel = ['debug', 'info', 'warning', 'error', 'none'].includes(o.logLevel) ? o.logLevel : 'warning';
   /* BUILD 2063 (H-4 + PattNG lows): per-protocol sniffing
@@ -2198,14 +2377,14 @@ function buildSingboxConfig(profile, settings, opts) {
     if (sbRules.needsDirect) outbounds.push({ type: 'direct', tag: 'direct' });
   }
   /* BUILD 2062 (M-3): sing-box traffic accounting. The Xray
-   * metrics poller reads 127.0.0.1:49201/debug/vars, which
+   * metrics poller reads 127.0.0.1:<per-session port>/debug/vars, which
    * sing-box does not serve — sing-box sessions reported no
    * counters ("0 MB" for a live session). sing-box's clash API
    * (experimental.clash_api, official releases are built with
    * the with_clash_api tag) serves a one-shot JSON snapshot on
    * GET /connections — { downloadTotal, uploadTotal, ... } —
    * which the traffic poller reads instead. The API is bound to
-   * loopback on 127.0.0.1:49202 (next to Xray's 49201) with a
+   * loopback on 127.0.0.1:49202 (beside the per-session Xray metrics port) with a
    * per-session random secret the shell generates at connect
    * (o.clashSecret) — the poller sends it as
    * Authorization: Bearer <secret>, and the loopback-only
@@ -2667,7 +2846,7 @@ function profileEditorFields(protocol) {
     F.push(editorField('mode', 'Mode (gRPC multi / XHTTP)', 'Transport'));
     F.push(editorField('authority', 'gRPC authority', 'Transport'));
     F.push(editorField('xhttpMode', 'XHTTP mode', 'Transport'));
-    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json'));
+    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json', { secret: true }));
     F.push(editorField('seed', 'KCP seed', 'Transport', 'password', { secret: true }));
     F.push(editorField('kcpMtu', 'KCP MTU (0 = default)', 'Transport', 'number'));
     F.push(editorField('kcpTti', 'KCP TTI (0 = default)', 'Transport', 'number'));
@@ -2684,7 +2863,7 @@ function profileEditorFields(protocol) {
     F.push(editorField('spiderX', 'Reality spiderX', 'TLS', 'password', { secret: true }));
     F.push(editorField('mldsa65Verify', 'ML-DSA-65 verify (pqv)', 'TLS'));
     F.push(editorField('echConfigList', 'ECH config list', 'TLS'));
-    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json'));
+    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json', { secret: true }));
     F.push(editorField('verifyPeerCertByName', 'Verify peer cert by name (vcn)', 'TLS'));
     F.push(editorField('pinnedPeerCertSha256', 'Pinned peer cert SHA-256 (pcs)', 'TLS'));
     F.push(editorField('cipherSuites', 'Cipher suites (cs)', 'TLS'));
@@ -2700,11 +2879,11 @@ function profileEditorFields(protocol) {
     F.push(editorField('mode', 'Mode', 'Transport'));
     F.push(editorField('authority', 'Authority', 'Transport'));
     F.push(editorField('xhttpMode', 'XHTTP mode', 'Transport'));
-    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json'));
+    F.push(editorField('xhttpExtra', 'XHTTP extra (JSON)', 'Transport', 'json', { secret: true }));
     F.push(editorField('kcpMtu', 'KCP MTU (0 = default)', 'Transport', 'number'));
     F.push(editorField('kcpTti', 'KCP TTI (0 = default)', 'Transport', 'number'));
     F.push(editorField('echConfigList', 'ECH config list', 'TLS'));
-    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json'));
+    F.push(editorField('echOutbound', 'ECH outbound (JSON)', 'TLS', 'json', { secret: true }));
     F.push(editorField('verifyPeerCertByName', 'Verify peer cert by name (vcn)', 'TLS'));
     F.push(editorField('pinnedPeerCertSha256', 'Pinned peer cert SHA-256 (pcs)', 'TLS'));
     F.push(editorField('mldsa65Verify', 'ML-DSA-65 verify (pqv)', 'TLS'));
@@ -2713,7 +2892,7 @@ function profileEditorFields(protocol) {
     F.push(editorField('enableSessionResumption', 'Enable session resumption (esr)', 'TLS', 'bool'));
   };
   const advanced = () => {
-    F.push(editorField('finalMask', 'FinalMask (JSON)', 'Advanced', 'json'));
+    F.push(editorField('finalMask', 'FinalMask (JSON)', 'Advanced', 'json', { secret: true }));
     F.push(editorField('dialMode', 'Dial mode', 'Advanced'));
     F.push(editorField('tcpUserTimeout', 'TCP user timeout (tut, 0 = default)', 'Advanced', 'number'));
     F.push(editorField('muxOverride', 'Mux override', 'Advanced', 'select',
@@ -2766,7 +2945,7 @@ function profileEditorFields(protocol) {
       F.push(editorField('publicKey', 'Public key', 'Credentials'));
       F.push(editorField('localAddress', 'Local addresses', 'Transport'));
       F.push(editorField('remoteDNS', 'Remote DNS (IPs)', 'Transport'));
-      F.push(editorField('headers', 'Headers (JSON)', 'Transport', 'json'));
+      F.push(editorField('headers', 'Headers (JSON)', 'Transport', 'json', { secret: true }));
       F.push(editorField('host', 'Host', 'Transport'));
       F.push(editorField('path', 'Path', 'Transport', 'text', { secret: true }));
       F.push(editorField('sni', 'SNI', 'TLS'));

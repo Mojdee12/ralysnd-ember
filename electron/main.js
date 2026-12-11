@@ -208,6 +208,12 @@ async function sysproxyRun(verb, target) {
   return r;
 }
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog,
+  /* H-R3: quit/session-end cancels ping batches + throwaway
+   * cores through the same svc verb the Stop button uses.
+   * svcRouter is constructed below; the closure runs at quit,
+   * after construction. Leaves behind: nothing. */
+  ping: { cancel: () => svcRouter('v2ray.cancelPingRun', {}).catch(() => {}),
+    cancelSync: () => { try { svcRouter('v2ray.cancelPingRun', {}); } catch {} } },
   killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) },
   sysproxy: { restore: () => (sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false })),
     restoreSync: () => (sysproxyServer ? sysproxyRestoreSync(sysproxyExe, sysproxyServer) : true) } });
@@ -359,7 +365,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
   }
 });
 const svcRouter = createSvcRouter({
-  corePaths, boundary: hostBoundary,
+  corePaths, boundary: hostBoundary, job: jobBackend,
   managers: { tun: tunManager, lantern: lanternManager },
   killswitchRun, sysproxyRun,
 });
@@ -1142,6 +1148,32 @@ function tcpPingProbe(opts) { return new Promise((resolve) => {
  * by CORS, which subscription hosts do not grant; the main process is
  * not. GET only, bounded size and time. {url} → {ok:true, text} |
  * {ok:false, error}. */
+/* BUILD 2063 fix (M-R11): read a response body with the cap
+ * enforced DURING the read (streaming, abort on overflow) —
+ * never res.text() first and measure after. The caller's
+ * abort timer stays armed across the body read. */
+async function readBodyCapped(res, capBytes, ctl) {
+  if (!res.body || typeof res.body.getReader !== 'function') {
+    const text = await res.text();
+    if (text.length > capBytes) throw new Error('body exceeds the ' + Math.round(capBytes / 1048576) + ' MiB cap');
+    return text;
+  }
+  const reader = res.body.getReader();
+  const chunks = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.length;
+    if (size > capBytes) {
+      try { ctl.abort(); } catch {}
+      try { await reader.cancel(); } catch {}
+      throw new Error('body exceeds the ' + Math.round(capBytes / 1048576) + ' MiB cap');
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
 async function fetchTextNet(opts) {
   const url = String((opts && opts.url) || '');
   if (!/^https?:\/\//i.test(url)) return { ok: false, error: 'net:fetchText needs an http(s) URL.' };
@@ -1171,11 +1203,13 @@ async function fetchTextNet(opts) {
       }
     }
     const res = await fetch(url, { signal: ctl.signal, redirect: 'follow', headers });
-    clearTimeout(timer);
-    if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
-    const text = await res.text();
-    if (text.length > 8 * 1024 * 1024) return { ok: false, error: 'Subscription body too large.' };
-    return { ok: true, text };
+    if (!res.ok) { clearTimeout(timer); return { ok: false, error: 'HTTP ' + res.status }; }
+    try {
+      const text = await readBodyCapped(res, 8 * 1024 * 1024, ctl); // M-R11: timer covers body
+      return { ok: true, text };
+    } catch (e) {
+      return { ok: false, error: /cap/.test(String(e.message || e)) ? 'Subscription body too large.' : String(e.message || e) };
+    } finally { clearTimeout(timer); }
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }
 /* BUILD 2063 (PattNG low): WebDAV backup transport. PUT/GET
@@ -1201,18 +1235,24 @@ async function webdavNet(opts) {
     const ctl = new AbortController();
     const timer = setTimeout(() => ctl.abort(), 30000);
     const res = await fetch(url, { method, headers, body, signal: ctl.signal, redirect: 'manual' });
-    clearTimeout(timer);
-    if (res.status >= 300 && res.status < 400) {
-      return { ok: false, error: 'WebDAV server redirected (' + res.status + ') — use the final https URL directly.' };
-    }
-    if (method === 'PUT') {
-      if (res.status === 200 || res.status === 201 || res.status === 204) return { ok: true, status: res.status };
-      return { ok: false, error: 'WebDAV upload failed: HTTP ' + res.status };
-    }
-    if (!res.ok) return { ok: false, error: 'WebDAV download failed: HTTP ' + res.status };
-    const text = await res.text();
-    if (text.length > 8 * 1024 * 1024) return { ok: false, error: 'WebDAV backup exceeds the 8 MiB cap.' };
-    return { ok: true, text };
+    try {
+      if (res.status >= 300 && res.status < 400) {
+        return { ok: false, error: 'WebDAV server redirected (' + res.status + ') — use the final https URL directly.' };
+      }
+      if (method === 'PUT') {
+        if (res.status === 200 || res.status === 201 || res.status === 204) return { ok: true, status: res.status };
+        return { ok: false, error: 'WebDAV upload failed: HTTP ' + res.status };
+      }
+      if (!res.ok) return { ok: false, error: 'WebDAV download failed: HTTP ' + res.status };
+      /* M-R11: cap during read, timer armed across body. */
+      try {
+        const text = await readBodyCapped(res, 8 * 1024 * 1024, ctl);
+        return { ok: true, text };
+      } catch (e) {
+        return { ok: false, error: /cap/.test(String(e.message || e))
+          ? 'WebDAV backup exceeds the 8 MiB cap.' : String(e.message || e) };
+      }
+    } finally { clearTimeout(timer); }
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }
 /* ---------- UI-S-B2 loopback + diagnostics ---------- */

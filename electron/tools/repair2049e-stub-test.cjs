@@ -131,7 +131,14 @@ async function startHost() {
     hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async opts => speedTestFake(opts),
-    fetchText: async () => ({ ok: true, text: 'x' }),
+    fetchText: (() => { let traceCalls = 0; return async (opts) => {
+      const url = String((opts && opts.url) || '');
+      if (/cdn-cgi\/trace/.test(url)) {
+        traceCalls++;
+        return { ok: true, text: 'ip=' + (traceCalls % 2 ? '198.51.100.10' : '203.0.113.20') + '\n' };
+      }
+      return { ok: true, text: 'x' };
+    }; })(), /* H-6 trace-aware: baseline IP != exit IP */
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     mozillaDashboard: async (opts) => httpLocal(opts.method, opts.path, opts.body),
@@ -305,6 +312,15 @@ function extractFn(src, marker) {
        * live outside the donor chunk, so pull them verbatim too
        * (H-6b/H-6c died with "Bootstrap via v2ray failed" without
        * them). */
+      extractFn(appSrc, 'function perAppOpts'),
+      extractFn(appSrc, 'function perAppShellDirect'),
+      extractFn(appSrc, 'function customRulesList'),
+      extractFn(appSrc, 'function poolProfilesForConnect'),
+      extractFn(appSrc, 'function chainProfileForConnect'),
+      extractFn(appSrc, 'function allocateMetricsPort'),
+      extractFn(appSrc, 'function noteMetricsPortConnected'),
+      extractFn(appSrc, 'function xrayConnectOpts'),
+      extractFn(appSrc, 'function singboxConnectOpts'),
       extractFn(appSrc, 'function v2rayProofOpts'),
       extractFn(appSrc, 'function newClashSecret'),
       extractFn(appSrc, 'async function startV2rayDonorFace'),
@@ -321,6 +337,7 @@ function extractFn(src, marker) {
      * build2062-stub-test); this section tests the donor
      * ordering, not the proof. */
     CTRLS.fetchThroughSocksProof = async () => ({ ok: true, ms: 1, exitIp: '1.2.3.4' });
+    CTRLS.fetchThroughTunProof = async () => ({ ok: true, ms: 1, exitIp: '1.2.3.4', via: 'tun' });
     const EP = {
       buildXrayConfig: () => ({}),
       buildSingboxConfig: () => ({}),

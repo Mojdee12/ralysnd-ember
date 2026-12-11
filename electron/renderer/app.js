@@ -628,8 +628,11 @@ async function syncSubsProfilesToStore() {
     reselected = true;
   }
   if (reselected) await storeSet('selectedProfileId', store.selectedProfileId);
-  if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
+  /* M-R10: persist FIRST, delete after — a crash between must
+   * not leave old profiles on disk with credentials deleted.
+   * Orphaned entries are swept by persistProfiles' backstop. */
   await persistProfiles();
+  if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
   if (currentScreen === 'servers') renderServersPage();
   return added;
 }
@@ -904,8 +907,8 @@ async function syncOneSubToStore(subId) {
       await storeSet('selectedProfileId', same.id);
     }
   }
+  await persistProfiles(); // NEW-1 vault split; M-R10 persist before delete
   if (old.length) await deleteManyProfileCredentials(old.map(x => x.id));
-  await persistProfiles(); // NEW-1 vault split
   return fresh.length;
 }
 async function autoUpdateOneSubscription(rec) {
@@ -2044,19 +2047,21 @@ function poolProfilesForConnect(profile) {
   if (settingGet('poolEnabled') !== true) return null;
   const subId = String(settingGet('poolSubId') || '') || (profile && profile.subId) || '';
   const count = Math.max(2, Math.min(32, Number(settingGet('poolCount')) || 8));
+  /* M-R7: ONLY measured members — unmeasured/failed profiles
+   * never enter the observatory pool on a "fastest measured"
+   * claim. */
+  const measuredMs = x => (typeof x.ping === 'number' ? x.ping
+    : (typeof x.lastPingMs === 'number' ? x.lastPingMs : null));
   const members = (store.profiles || [])
     .filter(x => x && x.engine !== 'singbox' && !x.quarantined &&
+      measuredMs(x) !== null &&
       (!profile || x.id !== profile.id) &&
       (subId ? x.subId === subId : true))
-    .sort((a, b) => {
-      const ma = typeof a.ping === 'number' ? a.ping : Infinity;
-      const mb = typeof b.ping === 'number' ? b.ping : Infinity;
-      return ma - mb;
-    })
+    .sort((a, b) => measuredMs(a) - measuredMs(b))
     .slice(0, count);
   if (members.length < 2) {
     throw new Error('Balancer pool is on but only ' + members.length +
-      ' eligible Xray profile(s) are available' + (subId ? ' in the chosen subscription' : '') +
+      ' measured eligible Xray profile(s) are available' + (subId ? ' in the chosen subscription' : '') +
       ' — update/ping a subscription first, pick another pool source in Settings, or turn the pool off.');
   }
   return { profiles: members, strategy: settingGet('poolStrategy') || 'leastPing' };
@@ -2080,9 +2085,18 @@ function chainProfileForConnect(profile) {
  * session's accounting endpoint. The traffic poller reads
  * window.__emberMetricsPort (controllers.js). */
 function allocateMetricsPort() {
-  const port = 20000 + Math.floor(Math.random() * 40000);
-  try { window.__emberMetricsPort = port; } catch {}
+  /* M-R8: never the ping slot range (10950-10981), the SOCKS/
+   * HTTP inbounds, or the sing-box clash port; and the poller
+   * global is set only after a SUCCESSFUL connect (callers),
+   * so a failed/second connect cannot repoint accounting. */
+  const excluded = new Set([10808, 10810, 10811, 20862, 49201, 49202]);
+  let port = 0;
+  do { port = 20000 + Math.floor(Math.random() * 40000); }
+  while (excluded.has(port) || (port >= 10950 && port <= 10981));
   return port;
+}
+function noteMetricsPortConnected(port) {
+  try { window.__emberMetricsPort = port; } catch {}
 }
 function xrayConnectOpts(extra, profile) {
   return Object.assign({
@@ -2112,7 +2126,8 @@ function xrayConnectOpts(extra, profile) {
     sniffRouteOnly: settingGet('sniffRouteOnly') === true,
     blockQuic: settingGet('blockQuic') === true,
     httpInbound: settingGet('httpInbound') === true,
-    httpPort: Number(settingGet('httpPort')) || 10811,
+    httpPort: (() => { const hp = Number(settingGet('httpPort')) || 10811;
+      return (hp >= 10950 && hp <= 10981) || hp === 10808 ? 10811 : hp; })(), // M-R8 slot-range collision
     muxXudpConcurrency: Number(settingGet('muxXudpConcurrency')) || 0,
     muxXudpProxyUdp443: settingGet('muxXudpProxyUdp443') || 'reject',
     metricsPort: allocateMetricsPort(),
@@ -2132,6 +2147,16 @@ function singboxConnectOpts(extra) {
     customRules: customRulesList(), // BUILD 2063 (F-1): translated, untranslatable fails by name
   }, extra || {});
 }
+/* H-R6: does per-app routing send Ember's own process (the
+ * proof fetch runs in the main process) direct? Include mode
+ * tunnels only listed apps; exclude mode bypasses listed. */
+function perAppShellDirect() {
+  const perApp = perAppOpts();
+  if (!perApp) return false;
+  const shellNames = ['ralysnd ember.exe', 'ember.exe', 'electron.exe'];
+  const listed = (perApp.apps || []).some(a => shellNames.includes(String(a).toLowerCase()));
+  return perApp.mode === 'include' ? !listed : listed;
+}
 function v2rayProofOpts(socksPort) {
   const port = Number(socksPort) || 10808;
   return {
@@ -2141,9 +2166,12 @@ function v2rayProofOpts(socksPort) {
       try { window.__emberV2rayProof = { ok: true, ms: (r && r.ms) || null, exitIp: (r && r.exitIp) || null, at: Date.now() }; } catch {}
       return r;
     },
-    /* BUILD 2063 (K-2): through-TUN proof after the bridge rises. */
+    /* BUILD 2063 (K-2) + fix H-R6: through-TUN proof after
+     * the bridge rises, exit-IP compared against the SOCKS
+     * exit; per-app shell-direct replaces (never fakes) it. */
     tunProof: async () => {
-      const r = await CTRLS.fetchThroughTunProof('V2Ray');
+      const r = await CTRLS.fetchThroughTunProof('V2Ray',
+        { socksPort: port, shellDirect: perAppShellDirect() });
       try { window.__emberV2rayTunProof = { ok: true, ms: (r && r.ms) || null, exitIp: (r && r.exitIp) || null, at: Date.now() }; } catch {}
       return r;
     },
@@ -2198,12 +2226,14 @@ async function startV2rayDonorFace() {
     hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
   }
   try {
-    const cfg = EP.buildXrayConfig(p, xrayConnectOpts({
+    const connectOpts = xrayConnectOpts({
       socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
       hop,
-    }, p)); // BUILD 2063 (F-1/F-5)
+    }, p); // BUILD 2063 (F-1/F-5)
+    const cfg = EP.buildXrayConfig(p, connectOpts);
     await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
+    noteMetricsPortConnected(connectOpts.metricsPort); // M-R8: only on success
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     throw e;
@@ -2545,6 +2575,8 @@ function toggleBinding(label, ctx) {
    * leaks around the VPN) — one key, shown in two cards. */
   if (/block outside the tunnel/.test(l)) return { key: 'killSwitch' };
   if (/in-tunnel dns only/.test(l)) return { key: 'inTunnelDnsOnly' };
+  if (/dns split/.test(l)) return { key: 'dnsSplit' }; // M-R6 C-3 UI, default OFF
+  if (/hijack port 53/.test(l)) return { key: 'dnsHijack53' }; // M-R6
   if (/clear connection log on exit/.test(l)) return { key: 'clearLogOnExit' };
   if (/check for updates/.test(l)) return { key: 'updateCheckOnLaunch' };
   if (/^minimize to tray/.test(l)) return { key: 'closeToTray' };
@@ -3053,7 +3085,7 @@ function openProfileEditor(original) {
   wrap.id = 'profile-editor-wrap';
   const panel = document.createElement('div');
   panel.className = 'ember-dialog';
-  panel.style.cssText = 'width:min(760px,94vw);max-height:88vh;overflow:auto';
+  panel.style.cssText = 'width:min(760px,94vw);max-height:88vh;overflow:auto;scrollbar-color:#3a3a3e transparent'; // matrix cosmetic Low
   wrap.appendChild(panel);
   document.body.appendChild(wrap);
   const close = () => { wrap.remove(); document.removeEventListener('keydown', onKey, true); };
@@ -3064,6 +3096,7 @@ function openProfileEditor(original) {
     const out = Object.assign({}, values);
     panel.querySelectorAll('[data-pe-key]').forEach(el => {
       const k = el.getAttribute('data-pe-key');
+      if (el.getAttribute('data-pe-masked') === '1') return; // M-R4: masked JSON keeps its real value
       out[k] = el.type === 'checkbox' ? el.checked : el.value;
     });
     return out;
@@ -3088,11 +3121,22 @@ function openProfileEditor(original) {
           '</select></label>';
       }
       if (f.type === 'json') {
+        /* M-R4: secret JSON (headers/finalMask/xhttpExtra/
+         * echOutbound) stays masked behind Show secrets; the
+         * placeholder never overwrites the real value. */
+        if (f.secret && !showSecrets) {
+          const has = v != null && v !== '' && !(typeof v === 'object' && !Object.keys(v).length);
+          return '<label class="note" style="grid-column:1 / -1">' + esc(f.label) + req +
+            '<textarea class="fieldbox" data-pe-key="' + f.key + '" data-pe-masked="1" rows="3" style="width:100%" autocomplete="off" spellcheck="false" readonly>' +
+            (has ? '•••••••• (hidden — Show secrets reveals)' : '') + '</textarea></label>';
+        }
         return '<label class="note" style="grid-column:1 / -1">' + esc(f.label) + req +
           '<textarea class="fieldbox" data-pe-key="' + f.key + '" rows="3" style="width:100%" autocomplete="off" spellcheck="false">' +
           esc(typeof v === 'object' && v ? JSON.stringify(v, null, 1) : (v || '')) + '</textarea></label>';
       }
-      const type = f.type === 'password' && !showSecrets ? 'password' : 'text';
+      /* M-R4: mask by the secret FLAG (path/serviceName are
+       * secret text fields), not only by type password. */
+      const type = (f.type === 'password' || f.secret) && !showSecrets ? 'password' : 'text';
       return '<label class="note">' + esc(f.label) + req +
         '<input class="fieldbox" data-pe-key="' + f.key + '" type="' + type + '" value="' +
         esc(v == null ? '' : v) + '" autocomplete="off" spellcheck="false"></label>';
@@ -4322,22 +4366,129 @@ function safeSubscriptionName(name, url) {
   try { return new URL(candidate).hostname || 'Subscription'; }
   catch { return 'Subscription'; }
 }
-function backupStrippedStore(whole) {
+/* M-R5: a PLAIN backup carries no credential-adjacent
+ * settings either — webdavUrl (may embed user:pass@/token
+ * path), webdavUser, hwid (settings + per-subscription) and
+ * lanAuthUser are stripped. The ENCRYPTED envelope keeps
+ * them (opts.encrypted), since the whole payload is sealed. */
+function backupStrippedStore(whole, opts) {
+  const encrypted = !!(opts && opts.encrypted);
   const out = {};
   const src = (whole && typeof whole === 'object') ? whole : {};
   for (const k of Object.keys(src)) out[k] = src[k];
+  if (src.settings && typeof src.settings === 'object') {
+    out.settings = Object.assign({}, src.settings);
+    if (!encrypted) {
+      delete out.settings.webdavUrl;
+      delete out.settings.webdavUser;
+      delete out.settings.hwid;
+      delete out.settings.lanAuthUser;
+    }
+  }
   out.profiles = (Array.isArray(src.profiles) ? src.profiles : [])
     .map(p => EP.splitProfileSecrets(p).pub);
   out.subscriptions = (Array.isArray(src.subscriptions) ? src.subscriptions : [])
     .map(s => {
       const pub = Object.assign({}, s);
       delete pub.url; delete pub.fallbackUrl;
+      if (!encrypted) delete pub.hwid;
       if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
         pub.name = safeSubscriptionName(pub.name, '');
       }
       return pub;
     });
   return out;
+}
+/* BUILD 2063 fix (H-R5): restored settings are VALIDATED,
+ * never transplanted verbatim. Allowlisted keys only, types
+ * checked against the defaults, enums clamped, custom rules
+ * run through the routing validator (invalid rules dropped
+ * and counted — a crafted backup cannot install a direct
+ * catch-all), and the dangerous flips (lanSharing,
+ * httpInbound, autoConnect, startOnBoot, killSwitch,
+ * perAppEnabled, pool/chain) are forced OFF on a PLAIN
+ * restore; an encrypted restore (passphrase-proven, the
+ * user's own complete backup) keeps them. Returns
+ * { settings, dropped, forcedOff }. Pure — suite-locked. */
+function sanitizeRestoredSettings(raw, opts) {
+  const encrypted = !!(opts && opts.encrypted);
+  const src = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? raw : {};
+  const defaults = Object.assign({}, SETTING_DEFAULTS,
+    { fragment: false, mux: false, dnsHosts: [], tunnelMtu: 0 });
+  const enums = {
+    routingPreset: ['global', 'bypass-lan', 'bypass-iran', 'direct-all'],
+    domainStrategy: ['AsIs', 'IPIfNonMatch', 'IPOnDemand'],
+    dnsPreset: ['google', 'cloudflare', 'custom'],
+    dnsTransport: ['doh', 'udp', 'tcp'],
+    poolStrategy: ['leastPing', 'leastLoad', 'random', 'roundRobin'],
+    serversSort: ['group', 'fastest'],
+    perAppMode: ['exclude', 'include'],
+    mozillaBootstrap: ['off', 'on', 'auto'],
+    muxXudpProxyUdp443: ['reject', 'allow', 'skip'],
+  };
+  const out = {};
+  let dropped = 0;
+  for (const k of Object.keys(src)) {
+    if (!(k in defaults)) { dropped++; continue; }
+    const v = src[k];
+    const d = defaults[k];
+    if (k === 'customRules') {
+      if (!Array.isArray(v)) { dropped++; continue; }
+      const kept = [];
+      for (const rule of v) {
+        try { kept.push(EP.validateRoutingRules([rule])[0]); }
+        catch { dropped++; }
+      }
+      out[k] = kept;
+      continue;
+    }
+    if (k === 'perAppApps') {
+      if (!Array.isArray(v)) { dropped++; continue; }
+      out[k] = v.filter(a => typeof a === 'string' &&
+        /^[A-Za-z0-9][A-Za-z0-9._-]*\.exe$/i.test(a)).slice(0, 128);
+      continue;
+    }
+    if (k === 'dnsHosts') {
+      if (!Array.isArray(v)) { dropped++; continue; }
+      out[k] = v.filter(h => h && typeof h === 'object' &&
+        typeof h.host === 'string' && Array.isArray(h.addresses) &&
+        h.addresses.every(a => typeof a === 'string')).slice(0, 256);
+      continue;
+    }
+    if (enums[k]) {
+      if (typeof v === 'string' && enums[k].includes(v)) out[k] = v;
+      else dropped++;
+      continue;
+    }
+    if (typeof d === 'boolean') { if (typeof v === 'boolean') out[k] = v; else dropped++; continue; }
+    if (typeof d === 'number') {
+      if (typeof v === 'number' && Number.isFinite(v)) out[k] = v; else dropped++;
+      continue;
+    }
+    if (typeof d === 'string') { if (typeof v === 'string') out[k] = v.slice(0, 2048); else dropped++; continue; }
+    if (Array.isArray(d)) { if (Array.isArray(v)) out[k] = v; else dropped++; continue; }
+    dropped++;
+  }
+  /* Port sanity: no ping-slot-range or out-of-range ports. */
+  for (const k of ['socksPort', 'httpPort']) {
+    if (k in out && (!Number.isInteger(out[k]) || out[k] < 1 || out[k] > 65535 ||
+        (out[k] >= 10950 && out[k] <= 10981))) { delete out[k]; dropped++; }
+  }
+  /* A restored webdavUrl must not carry userinfo. */
+  if (typeof out.webdavUrl === 'string' && out.webdavUrl) {
+    try {
+      const u = new URL(out.webdavUrl);
+      if (u.protocol !== 'https:' || u.username || u.password) { delete out.webdavUrl; dropped++; }
+    } catch { delete out.webdavUrl; dropped++; }
+  }
+  const forcedOff = [];
+  if (!encrypted) {
+    for (const k of ['lanSharing', 'httpInbound', 'autoConnect', 'startOnBoot',
+      'killSwitch', 'perAppEnabled', 'poolEnabled', 'chainEnabled', 'byedpiHop']) {
+      if (out[k] === true) { out[k] = false; forcedOff.push(k); }
+    }
+  }
+  return { settings: out, dropped, forcedOff };
 }
 async function exportBackup() {
   const whole = await storeGet();
@@ -4346,7 +4497,7 @@ async function exportBackup() {
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
   showSvcNote('Backup exported to ' + r.path + '. This plain backup contains settings and the profile/subscription lists WITHOUT credentials: ' +
-    'profile UUIDs/passwords/keys, share links, raw config text and subscription URLs are NOT included (they stay in the encrypted vault on this computer), ' +
+    'profile UUIDs/passwords/keys, share links, raw config text, subscription URLs, the WebDAV address/username and HWIDs are NOT included (they stay in the encrypted vault on this computer), ' +
     'and neither are the LAN-sharing password or the app-lock PIN. Restoring it on another computer gives profiles that cannot connect until their links or subscriptions are re-imported. ' +
     'For a complete copy, use "Export encrypted backup" in the Backup & restore menu.');
 }
@@ -4411,7 +4562,7 @@ async function promptBackupPassphrase() {
  * file export and WebDAV upload (one shape, one vault rule). */
 async function buildEncryptedBackupEnvelope(pass) {
   const whole = await storeGet();
-  const stripped = backupStrippedStore(whole);
+  const stripped = backupStrippedStore(whole, { encrypted: true }); // M-R5: sealed payload keeps webdav/hwid
   /* Vault section: profile credentials + subscription URLs only.
    * In-memory profiles/subs are the fallback source when a vault
    * read comes back empty (legacy inline / vault-failure copy). */
@@ -4509,10 +4660,12 @@ async function importBackup() {
 }
 /* BUILD 2063 (W-F): validate + transplant one backup payload
  * (file import and WebDAV download share this exact path). */
-async function applyBackupData(data) {
+async function applyBackupData(data, opts) {
   let d = data;
   let backupVault = null;
+  let wasEncrypted = false;
   if (d && typeof d === 'object' && !Array.isArray(d) && d.emberEncryptedBackup === 1) {
+    wasEncrypted = true;
     const pass = await emberPrompt('This backup is encrypted — type its passphrase:', '', 'password');
     if (pass == null) return;
     const payload = await decryptBackupEnvelope(d, pass);
@@ -4535,6 +4688,10 @@ async function applyBackupData(data) {
     if (!BACKUP_STORE_KEYS.includes(k)) { dropped++; continue; }
     clean[k] = d[k];
   }
+  /* H-R5: settings validated/sanitized before transplant. */
+  const sanitized = sanitizeRestoredSettings(clean.settings, { encrypted: wasEncrypted });
+  clean.settings = sanitized.settings;
+  dropped += sanitized.dropped;
   const profiles = [];
   for (const p of d.profiles) {
     if (backupProfileValid(p)) profiles.push(EP.normalizeProfile(p));
@@ -4615,6 +4772,9 @@ async function applyBackupData(data) {
   if (vaultWriteFailed) {
     note += ' ' + vaultWriteFailed + ' credential entr' + (vaultWriteFailed === 1 ? 'y' : 'ies') + ' from the backup could not be written to the vault — those profiles stay without credentials until re-imported.';
   }
+  if (sanitized.forcedOff.length) {
+    note += ' For safety these were restored OFF (plain backup): ' + sanitized.forcedOff.join(', ') + ' — turn them back on in Settings if you want them.';
+  }
   note += ' The LAN-sharing password and app-lock PIN are never part of a backup and must be re-entered if you use them.';
   showSvcNote(note);
 }
@@ -4633,6 +4793,18 @@ async function webdavSettingsFlow() {
   if (u && !/^https:\/\//i.test(u)) {
     showSvcError(new Error('WebDAV URL must start with https:// — plain http would send your password and backup unencrypted.'));
     return false;
+  }
+  if (u) {
+    try {
+      const parsed = new URL(u);
+      if (parsed.username || parsed.password) {
+        showSvcError(new Error('WebDAV URL must not embed a username/password — enter them in the next steps so the password stays in the vault.'));
+        return false;
+      }
+    } catch {
+      showSvcError(new Error('WebDAV URL is not a valid URL.'));
+      return false;
+    }
   }
   await persistSetting('webdavUrl', u);
   if (!u) { showSvcNote('WebDAV backup cleared.'); return false; }
@@ -4674,6 +4846,13 @@ async function webdavDownloadBackup() {
   let data;
   try { data = JSON.parse(r.text); }
   catch { throw new Error('The WebDAV file is not an Ember backup (not JSON).'); }
+  /* M-R11: WebDAV carries the ENCRYPTED envelope only — a
+   * plain file on the DAV server must not transplant
+   * settings (H-R5). Plain backups restore from a local
+   * file the user picks, never from the network. */
+  if (!data || typeof data !== 'object' || data.emberEncryptedBackup !== 1) {
+    throw new Error('The WebDAV file is not an encrypted Ember backup — plain backups are refused over WebDAV. Upload an encrypted backup first, or restore the plain file locally.');
+  }
   await applyBackupData(data);
 }
 /* ---------- DPI Lab strategy scan (BUILD 2047, item 11) ----------
@@ -5392,7 +5571,7 @@ function wireSettingsPage() {
  * tail (C3). The 2055 shape — every source merged into one pool
  * and sliced to the last 200 — let xray access spam evict every
  * decisive line from the owner's own report; it is gone. */
-const REPORT_SECRET_KEY_RE = /pass|secret|token|key|hwid/i;
+const REPORT_SECRET_KEY_RE = /pass|secret|token|key|hwid|session|bearer|cookie|signature|auth|credential|private|psk|uuid/i; // L-R1 widened
 /* BUILD 2056 (WS-C, C3): one report log section — a "Problems"
  * block first (the source's problem-class lines, retained
  * separately so access spam cannot evict them), then a "Recent
@@ -5539,7 +5718,7 @@ const SPEED_TEST_URL = 'https://speed.cloudflare.com/__down?bytes=2000000';
 /* BUILD 2047 (item 6): the scratch port is 10809, dedicated to
  * the speed test: every other port in the shell is taken by 10808
  * (V2Ray), 10810 (Mozilla), 20862 (sing-box), 20864 (ciadpi),
- * 10820 (Mozilla dashboard) and 49201 (Xray metrics) —
+ * 10820 (Mozilla dashboard) and the per-session Xray metrics port —
  * 10809 is none of them. */
 const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
@@ -7252,12 +7431,14 @@ async function toggleConnect(engine) {
           hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
         }
         try {
-          const cfg = EP.buildXrayConfig(p, xrayConnectOpts({
+          const connectOpts = xrayConnectOpts({
             socksPort: (c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
             lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
             hop,
-          }, p)); // BUILD 2063 (F-1/F-5)
+          }, p); // BUILD 2063 (F-1/F-5)
+          const cfg = EP.buildXrayConfig(p, connectOpts);
           await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
+          noteMetricsPortConnected(connectOpts.metricsPort); // M-R8
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
           throw e;

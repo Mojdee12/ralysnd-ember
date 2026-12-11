@@ -19,7 +19,8 @@
  *   - validateConfig: `xray run -test` over the ready-built config
  *     (temp file, deleted in a finally).
  *   - readStats: the live up/down counters from the running core's
- *     metrics endpoint (127.0.0.1:49201/debug/vars), for per-config
+ *     metrics endpoint (127.0.0.1:<per-session port>/debug/vars; 49201
+ *     is only the pre-allocation fallback), for per-config
  *     traffic accounting.
  *
  * The ready-built config TEXT comes from the caller (the renderer
@@ -55,7 +56,10 @@ const FETCH_TIMEOUT_MS = 20000;
 const PING_TIMEOUT_MS = 15000;
 const MAX_REDIRECTS = 3;
 const MAX_SUB_BODY_BYTES = 5 * 1024 * 1024;
-const METRICS_PORT = 49201;
+const METRICS_PORT = 49201; // fallback only; connects allocate per-session
+/* BUILD 2063 fix (owner order): per-sub ping is 16-concurrent,
+ * the PattNG shape. This default is LOCKED by the wb suite. */
+const PING_CONCURRENCY_DEFAULT = 16;
 
 /* parseMetricsVars(text) → { upBytes, downBytes } | null.
  * Xray's /debug/vars serves JSON whose "stats" object carries keys of
@@ -187,12 +191,33 @@ function createV2rayManager(deps) {
   const osImpl = deps.osImpl || nodeOs;
   const pathImpl = deps.pathImpl || nodePath;
   const hostDeps = { netImpl, tlsImpl };
+  /* BUILD 2063 fix (H-R3): every throwaway core this manager
+   * spawns (ping/speed/validate) joins the kill-on-host-death
+   * job, exactly like proc-manager children — quit/crash can
+   * no longer orphan up to 16 credential-holding cores. */
+  const job = deps.job || null;
+  const allChildren = new Set();
+  function assignToJob(child) {
+    allChildren.add(child);
+    if (child && typeof child.once === 'function') {
+      child.once('exit', () => allChildren.delete(child));
+    }
+    if (job && typeof job.assign === 'function') {
+      try { job.assign(child); } catch { /* logged by job backend; quit cancel is the backstop */ }
+    }
+  }
 
   function xrayPath() {
     if (!corePaths || typeof corePaths.path !== 'function') {
       throw new Error('v2ray: the Xray core path is not wired in this build');
     }
     return corePaths.path('xray');
+  }
+  function corePathFor(engine) {
+    if (!corePaths || typeof corePaths.path !== 'function') {
+      throw new Error('v2ray: the core path is not wired in this build');
+    }
+    return corePaths.path(engine === 'singbox' ? 'singbox' : 'xray');
   }
 
   /* Wait until something accepts TCP on 127.0.0.1:port (the scratch
@@ -216,20 +241,77 @@ function createV2rayManager(deps) {
     });
   }
 
-  function spawnThrowaway(configText, socksPort) {
-    const exe = xrayPath();
-    const child = spawnImpl(exe, ['run', '-config', 'stdin:'], { windowsHide: true });
+  /* M-R8 slot identity: the scratch port must be FREE before
+   * spawn — if something already accepts there (a dying slot
+   * core, a user port colliding with the pool range), measuring
+   * would attribute another core's tunnel to this profile. */
+  function assertPortFree(port) {
+    return new Promise((resolve, reject) => {
+      const sock = netImpl.connect({ host: '127.0.0.1', port });
+      let settled = false;
+      const done = (err) => { if (!settled) { settled = true; try { sock.destroy(); } catch {} err ? reject(err) : resolve(); } };
+      sock.once('connect', () => done(new Error('scratch SOCKS port ' + port +
+        ' is already in use — refusing to measure through a core this run did not start')));
+      sock.once('error', () => done(null));
+      sock.setTimeout(600, () => done(null));
+    });
+  }
+  function awaitChildExit(child, timeoutMs) {
+    if (!child || (child.exitCode !== null && child.exitCode !== undefined)) return Promise.resolve();
+    return new Promise((resolve) => {
+      let settled = false;
+      const done = () => { if (!settled) { settled = true; clearTimeout(t); resolve(); } };
+      const t = setTimeout(() => {
+        try { child.kill('SIGKILL'); } catch { /* gone */ }
+        setTimeout(done, 500);
+      }, timeoutMs);
+      if (typeof child.once === 'function') { child.once('exit', done); child.once('close', done); }
+      else done();
+    });
+  }
+  /* BUILD 2063 fix (H-R2): the exe follows the profile's
+   * engine. sing-box configs fed to xray.exe failed every
+   * hy2/tuic/snell/naive/anytls ping and poisoned failStreak.
+   * sing-box takes `run -c <file>` (no stdin: shape), so its
+   * config rides an ephemeral temp file deleted after the
+   * child exits — the same pattern as validateConfig and the
+   * sing-box connect config. Xray keeps stdin:. */
+  function spawnThrowaway(configText, socksPort, engine) {
+    const exe = corePathFor(engine);
+    let tmp = null;
+    let args;
+    if (engine === 'singbox') {
+      tmp = pathImpl.join(osImpl.tmpdir(),
+        'ember-singbox-ping-' + process.pid + '-' + Date.now() + '-' +
+        Math.floor(Math.random() * 1e9) + '.json');
+      fsImpl.writeFileSync(tmp, configText, 'utf8');
+      args = ['run', '-c', tmp];
+    } else {
+      args = ['run', '-config', 'stdin:'];
+    }
+    let child;
+    try {
+      child = spawnImpl(exe, args, { windowsHide: true });
+    } catch (e) {
+      if (tmp) { try { fsImpl.unlinkSync(tmp); } catch {} }
+      throw e;
+    }
+    assignToJob(child);
     let stderr = '';
     if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d).slice(-2000); });
+    const coreName = engine === 'singbox' ? 'sing-box' : 'xray';
     const ready = waitForPort(socksPort, child, 10000).catch((e) => {
-      if (stderr.trim()) e.message += ' — xray said: ' + stderr.trim().slice(0, 300);
+      if (stderr.trim()) e.message += ' — ' + coreName + ' said: ' + stderr.trim().slice(0, 300);
       throw e;
     });
-    try {
-      child.stdin.write(configText);
-      child.stdin.end();
-    } catch (e) { try { child.kill(); } catch { /* gone */ } throw new Error('could not feed the config to xray: ' + e.message); }
-    return { child, ready, stderr: () => stderr };
+    if (engine !== 'singbox') {
+      try {
+        child.stdin.write(configText);
+        child.stdin.end();
+      } catch (e) { try { child.kill(); } catch { /* gone */ } throw new Error('could not feed the config to xray: ' + e.message); }
+    }
+    const cleanup = () => { if (tmp) { try { fsImpl.unlinkSync(tmp); } catch {} tmp = null; } };
+    return { child, ready, stderr: () => stderr, cleanup };
   }
 
   function killChild(child) {
@@ -289,14 +371,13 @@ function createV2rayManager(deps) {
       const set = pingRuns.get(runId);
       if (set) for (const child of [...set]) { killChild(child); killed++; }
     } else {
-      /* No run named: cancel every ping child this manager holds.
-       * Only ping children are registered here — a connected
-       * session's core is never in this map. */
+      /* No run named (quit/session-end): cancel every batch
+       * and kill EVERY throwaway child this manager holds —
+       * ping, speed and validate alike (H-R3). A connected
+       * session's core is never spawned here. */
       for (const batch of pingBatches.values()) batch.cancelled = true;
-      for (const [id, set] of pingRuns) {
-        cancelledRuns.set(id, Date.now());
-        for (const child of [...set]) { killChild(child); killed++; }
-      }
+      for (const id of pingRuns.keys()) cancelledRuns.set(id, Date.now());
+      for (const child of [...allChildren]) { killChild(child); killed++; }
     }
     return { cancelled: killed };
   }
@@ -428,7 +509,9 @@ function createV2rayManager(deps) {
      * failed for a user stop), never a tunnel failure. */
     const runId = String((p && p.runId) || '');
     if (pingRunCancelled(runId)) throw new Error('ping cancelled');
-    const { child, ready } = spawnThrowaway(configText, socksPort);
+    await assertPortFree(socksPort);
+    if (pingRunCancelled(runId)) throw new Error('ping cancelled');
+    const { child, ready, cleanup } = spawnThrowaway(configText, socksPort, p && p.engine);
     const unregister = registerPingChild(runId, child);
     try {
       if (pingRunCancelled(runId)) throw new Error('ping cancelled');
@@ -443,6 +526,11 @@ function createV2rayManager(deps) {
     } finally {
       unregister();
       killChild(child);
+      /* M-R8: slot reuse waits for the actual exit (bounded,
+       * SIGKILL escalation) — the next core on this port can
+       * never be answered by the dying previous one. */
+      await awaitChildExit(child, 2500);
+      if (cleanup) cleanup();
     }
   }
 
@@ -464,7 +552,7 @@ function createV2rayManager(deps) {
 
   function clampConcurrency(n) {
     const v = Number(n);
-    if (!Number.isFinite(v) || v <= 0) return 16;
+    if (!Number.isFinite(v) || v <= 0) return PING_CONCURRENCY_DEFAULT;
     return Math.max(1, Math.min(32, Math.floor(v)));
   }
   /* The renderer builds each config with a placeholder SOCKS port;
@@ -513,8 +601,8 @@ function createV2rayManager(deps) {
             const socksPort = POOL_PORT_BASE + slot;
             const configText = rewriteSocksPort(item.configText, socksPort);
             const r = measureImpl
-              ? await measureImpl({ configText, socksPort, runId: batch.runId, key: item.key })
-              : await pingProfile({ configText, socksPort, runId: batch.runId });
+              ? await measureImpl({ configText, socksPort, runId: batch.runId, key: item.key, engine: item.engine })
+              : await pingProfile({ configText, socksPort, runId: batch.runId, engine: item.engine });
             if (batch.cancelled) return; // landed after Stop: not counted, profile untouched
             result = { key: item.key, ms: Number(r.ms), error: null, viaTunnel: true };
           } catch (e) {
@@ -528,12 +616,23 @@ function createV2rayManager(deps) {
       }
     } finally {
       batch.workersAlive--;
-      if (batch.workersAlive === 0) batch.finished = true;
+      if (batch.workersAlive === 0) { batch.finished = true; batch.finishedAt = Date.now(); }
     }
   }
   function pruneBatches() {
-    const cutoff = Date.now() - 5 * 60 * 1000;
-    for (const [id, b] of pingBatches) if (b.finished && b.createdAt < cutoff) pingBatches.delete(id);
+    const now = Date.now();
+    for (const [id, b] of pingBatches) {
+      /* M-R9: finished batches prune after 5 min; a batch
+       * nobody dispatches to or polls for 5 min (renderer
+       * died mid-run) is cancelled and pruned instead of
+       * polling its workers forever. A live DarkPX pass
+       * polls state every ~200 ms, so it never expires. */
+      if (b.finished && (b.finishedAt || b.createdAt) < now - 5 * 60 * 1000) pingBatches.delete(id);
+      else if (!b.finished && (b.lastSeenAt || b.createdAt) < now - 5 * 60 * 1000) {
+        b.cancelled = true;
+        pingBatches.delete(id);
+      }
+    }
   }
   /* Dispatch one chunk of a run. First chunk creates the batch and
    * starts the pool; `final:true` closes dispatch. Returns the
@@ -547,10 +646,19 @@ function createV2rayManager(deps) {
     let batch = pingBatches.get(runId);
     if (!batch) {
       if (pingRunCancelled(runId)) throw new Error('ping cancelled');
+      /* H-R3: ONE batch at a time. A reloaded renderer that
+       * lost its runId cannot start a second pool on the same
+       * slot ports while the first still measures. */
+      for (const other of pingBatches.values()) {
+        if (!other.finished && (!other.cancelled || activePingChildren() > 0)) {
+          throw new Error('another ping run is already running — stop it or wait for it to finish before starting a new one');
+        }
+      }
       batch = {
         runId, queue: [], results: [], done: 0, total: 0, measured: 0, failed: 0,
         cancelled: false, dispatchClosed: false, finished: false, workersAlive: 0,
         concurrency: clampConcurrency(p && p.concurrency), createdAt: Date.now(),
+        lastSeenAt: Date.now(), finishedAt: 0,
       };
       pingBatches.set(runId, batch);
       for (let slot = 0; slot < batch.concurrency; slot++) {
@@ -558,6 +666,11 @@ function createV2rayManager(deps) {
       }
     }
     if (batch.cancelled) throw new Error('ping cancelled');
+    /* M-R9: dispatching into a finished/closed batch used to
+     * queue items that never ran while state said finished. */
+    if (batch.finished) throw new Error('ping batch already finished — start a new ping run');
+    if (batch.dispatchClosed) throw new Error('ping batch dispatch is already closed — start a new ping run');
+    batch.lastSeenAt = Date.now();
     let accepted = 0;
     for (const it of items) {
       if (!it || typeof it.configText !== 'string' || !it.configText) continue;
@@ -566,6 +679,7 @@ function createV2rayManager(deps) {
         key: it.key, configText: it.configText,
         address: String(it.address || ''), port: Number(it.port) || 0,
         prefilter: it.prefilter === true,
+        engine: it.engine === 'singbox' ? 'singbox' : 'xray', // H-R2
       });
       batch.total++;
     }
@@ -576,6 +690,7 @@ function createV2rayManager(deps) {
     const runId = String((p && p.runId) || '');
     const batch = pingBatches.get(runId);
     if (!batch) throw new Error('v2ray ping batch: unknown run ' + JSON.stringify(runId.slice(0, 40)));
+    batch.lastSeenAt = Date.now();
     const since = Math.max(0, Math.floor(Number(p && p.since) || 0));
     return {
       done: batch.done, total: batch.total, measured: batch.measured, failed: batch.failed,
@@ -591,7 +706,8 @@ function createV2rayManager(deps) {
     if (!configText) throw new Error('v2ray speed test: no config text supplied');
     if (!Number.isInteger(socksPort) || socksPort < 1 || socksPort > 65535) throw new Error('v2ray speed test: no valid scratch SOCKS port supplied');
     if (!/^https?:\/\//i.test(url)) throw new Error('v2ray speed test: no valid test URL supplied');
-    const { child, ready } = spawnThrowaway(configText, socksPort);
+    await assertPortFree(socksPort);
+    const { child, ready, cleanup } = spawnThrowaway(configText, socksPort, p && p.engine);
     try {
       await ready;
       const started = Date.now();
@@ -601,6 +717,8 @@ function createV2rayManager(deps) {
       return { bytesPerSecond: Math.round(r.bytes / secs), bytes: r.bytes, ms: Date.now() - started, status: r.status };
     } finally {
       killChild(child);
+      await awaitChildExit(child, 2500);
+      if (cleanup) cleanup();
     }
   }
 
@@ -610,12 +728,16 @@ function createV2rayManager(deps) {
     let cfg;
     try { cfg = JSON.parse(configText); } catch (e) { throw new Error('v2ray validate: config is not valid JSON (' + e.message + ')'); }
     if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.outbounds)) throw new Error('v2ray validate: config has no outbounds list');
-    const exe = xrayPath();
+    /* H-R2 sibling: sing-box configs validate with sing-box
+     * (`check -c`), never xray run -test. */
+    const engine = p && p.engine === 'singbox' ? 'singbox' : 'xray';
+    const exe = corePathFor(engine);
     const tmp = pathImpl.join(osImpl.tmpdir(), 'ember-v2ray-test-' + process.pid + '-' + Date.now() + '.json');
     fsImpl.writeFileSync(tmp, configText, 'utf8');
     try {
       const out = await new Promise((resolve, reject) => {
-        const child = spawnImpl(exe, ['run', '-test', '-config', tmp], { windowsHide: true });
+        const child = spawnImpl(exe, engine === 'singbox' ? ['check', '-c', tmp] : ['run', '-test', '-config', tmp], { windowsHide: true });
+        assignToJob(child); // H-R3
         let stderr = '';
         if (child.stderr) child.stderr.on('data', (d) => { stderr += String(d); });
         const timer = setTimeout(() => { try { child.kill(); } catch { /* gone */ } reject(new Error('xray config test timed out')); }, 15000);
@@ -625,7 +747,7 @@ function createV2rayManager(deps) {
           resolve({ code, stderr: stderr.slice(-2000) });
         });
       });
-      if (out.code !== 0) throw new Error('xray rejected the config (exit ' + out.code + '): ' + (out.stderr.trim().slice(0, 500) || 'no detail'));
+      if (out.code !== 0) throw new Error((engine === 'singbox' ? 'sing-box' : 'xray') + ' rejected the config (exit ' + out.code + '): ' + (out.stderr.trim().slice(0, 500) || 'no detail'));
       return { valid: true };
     } finally {
       try { fsImpl.unlinkSync(tmp); } catch { /* already gone */ }
@@ -653,4 +775,4 @@ function createV2rayManager(deps) {
   return { fetchSubscription, pingProfile, pingBatch, pingBatchState, cancelPingRun, activePingChildren, speedTest, validateConfig, readStats };
 }
 
-module.exports = { createV2rayManager, parseMetricsVars, DELAY_TEST_URL, METRICS_PORT, FETCH_TIMEOUT_MS, PING_TIMEOUT_MS };
+module.exports = { createV2rayManager, parseMetricsVars, DELAY_TEST_URL, METRICS_PORT, FETCH_TIMEOUT_MS, PING_TIMEOUT_MS, PING_CONCURRENCY_DEFAULT };

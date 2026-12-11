@@ -129,7 +129,7 @@ function resolveKillSwitchTarget(engine, seams) {
     case 'mozilla': return byAdapterName(MOZILLA_ADAPTER_NAME, 'mozillaCore');
     case 'lantern': {
       const table = typeof s.ifTable === 'function' ? s.ifTable() : [];
-      const idx = identifyLanternAdapter(table, s.lanternBaseline);
+      const idx = identifyLanternAdapter(table, s.lanternBaseline, s.lanternPinnedIdentity || null);
       return { interfaceIndex: idx, programs: killSwitchPrograms(s.corePaths, 'lanternd') };
     }
     default:
@@ -147,13 +147,38 @@ function resolveKillSwitchTarget(engine, seams) {
  * named refusal: arming WFP on a guessed interface could
  * permit the physical NIC and block the tunnel, the exact
  * opposite of a kill switch. */
-function identifyLanternAdapter(table, baselineIndices) {
-  if (!baselineIndices || typeof baselineIndices.has !== 'function') {
+function adapterIdentity(r) {
+  return String((r && r.alias) || '') + '\u0000' + String((r && r.description) || '');
+}
+function identifyLanternAdapter(table, baseline, pinnedIdentity) {
+  const rows = Array.isArray(table) ? table : [];
+  /* L-R5: once identified, the adapter's alias+description
+   * identity is pinned — later identification matches the
+   * IDENTITY (even if Windows renumbered the index), and a
+   * foreign adapter reusing the old index never matches. */
+  if (pinnedIdentity) {
+    const hit = rows.filter(r => r && r.index > 0 && adapterIdentity(r) === pinnedIdentity);
+    if (hit.length === 1) return hit[0].index;
+    throw new Error('killswitch: cannot arm for engine "lantern": the previously identified Lantern adapter is no longer present — restart Lantern from Ember so its adapter can be re-identified');
+  }
+  if (!baseline || typeof baseline.has !== 'function') {
     throw new Error('killswitch: cannot arm for engine "lantern": no pre-connect adapter baseline was recorded ' +
       '(the daemon was already running when Ember started) — restart Lantern from Ember so its adapter can be identified');
   }
-  const rows = Array.isArray(table) ? table : [];
-  const fresh = rows.filter(r => r && r.index > 0 && !baselineIndices.has(r.index) &&
+  /* Baseline may be a Map index->identity (current) or a Set
+   * of indices (legacy fixtures). With identities, an index
+   * whose identity CHANGED since baseline is a different
+   * adapter reusing the index — it counts as fresh only
+   * alongside the identity check, never as the old adapter. */
+  const isBaselineRow = (r) => {
+    if (!baseline.has(r.index)) return false;
+    if (typeof baseline.get === 'function') {
+      const was = baseline.get(r.index);
+      return was == null || was === adapterIdentity(r);
+    }
+    return true;
+  };
+  const fresh = rows.filter(r => r && r.index > 0 && !isBaselineRow(r) &&
     String(r.alias || '').toLowerCase() !== MOZILLA_ADAPTER_NAME.toLowerCase() &&
     String(r.description || '').toLowerCase() !== MOZILLA_ADAPTER_NAME.toLowerCase());
   if (fresh.length === 0) {
@@ -219,17 +244,35 @@ function createSvcRouter(deps) {
    * life can never identify the wrong adapter. In-memory only: a crash loses it, and the boot
    * reconcile disarms any stale static block (app.js). */
   let lanternBaseline = null;
+  let lanternPinnedIdentity = null; // L-R5
   const snapshotLanternBaseline = () => {
     try {
       const rows = ifTable();
-      lanternBaseline = new Set((Array.isArray(rows) ? rows : []).map(r => r && r.index).filter(i => i > 0));
+      lanternBaseline = new Map((Array.isArray(rows) ? rows : [])
+        .filter(r => r && r.index > 0)
+        .map(r => [r.index, adapterIdentity(r)]));
     } catch { lanternBaseline = null; }
+  };
+  const identifyAndPinLantern = () => {
+    const table = ifTable();
+    const idx = identifyLanternAdapter(table, lanternBaseline, lanternPinnedIdentity);
+    const row = (Array.isArray(table) ? table : []).find(r => r && r.index === idx);
+    if (row) lanternPinnedIdentity = adapterIdentity(row);
+    return idx;
   };
   const lanternCall = wrap('lantern-manager', async (method, params) => {
     const p = params || {};
     switch (method) {
-      case 'lantern.start': snapshotLanternBaseline(); return m.lantern.start(withExeKey(p, corePaths));
-      case 'lantern.stop': lanternBaseline = null; return m.lantern.stop();
+      case 'lantern.start': {
+        /* L-R5: re-snapshotting while the daemon already runs
+         * would include its adapter in the baseline and make
+         * arming refuse — only snapshot for a fresh daemon. */
+        let running = false;
+        try { running = !!(m.lantern.state && m.lantern.state().running); } catch { running = false; }
+        if (!running || !lanternBaseline) snapshotLanternBaseline();
+        return m.lantern.start(withExeKey(p, corePaths));
+      }
+      case 'lantern.stop': lanternBaseline = null; lanternPinnedIdentity = null; return m.lantern.stop();
       case 'lantern.state': return m.lantern.state();
       case 'lantern.adapterStats': {
         /* BUILD 2063 (H-6): real session bytes for Lantern.
@@ -239,7 +282,7 @@ function createSvcRouter(deps) {
          * baseline-identified one the kill switch arms on;
          * unidentified = named refusal, never guessed bytes.
          * deps.adapterBytes is the test seam. */
-        const idx = identifyLanternAdapter(ifTable(), lanternBaseline);
+        const idx = identifyAndPinLantern();
         const read = typeof deps.adapterBytes === 'function' ? deps.adapterBytes : defaultAdapterBytes();
         const r = read(idx);
         if (!r || !r.ok) throw new Error('lantern: adapter counters unavailable for interface ' + idx);
@@ -268,7 +311,7 @@ function createSvcRouter(deps) {
   const v2rayCall = wrap('v2ray-manager', async (method, params) => {
     if (!cachedV2ray) {
       const { createV2rayManager } = require('./v2ray-manager');
-      cachedV2ray = createV2rayManager({ corePaths });
+      cachedV2ray = createV2rayManager({ corePaths, job: deps.job || null }); // H-R3: ping cores join the kill-on-host-death job
     }
     const p = params || {};
     switch (method) {
@@ -303,8 +346,12 @@ function createSvcRouter(deps) {
     switch (method) {
       case 'killswitch.arm': {
         const target = resolveKillSwitchTarget(p.engine, {
-          tunManager: m.tun, ifTable, corePaths, lanternBaseline,
+          tunManager: m.tun, ifTable, corePaths, lanternBaseline, lanternPinnedIdentity,
         });
+        if (p.engine === 'lantern') { // L-R5 pin identity on first identification
+          const row = ifTable().find(r => r && r.index === target.interfaceIndex);
+          if (row) lanternPinnedIdentity = adapterIdentity(row);
+        }
         return run('arm', target);
       }
       case 'killswitch.disarm': return run('disarm');

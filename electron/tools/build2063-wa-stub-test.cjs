@@ -216,10 +216,15 @@ for (const [label, outbound, sentinels] of [
   /* `store` is a free variable in app.js; bind it via a getter on
    * the context so the harness can swap it. */
   Object.defineProperty(ctx, 'store', { get: () => store, set: v => { store = v; } });
+  /* H-R5: sanitizeRestoredSettings reads SETTING_DEFAULTS —
+   * inject the real defaults object into the harness scope. */
+  const dStart = appSrc.indexOf('const SETTING_DEFAULTS = {');
+  const dEnd = appSrc.indexOf('};', dStart) + 2;
+  vm.runInContext(appSrc.slice(dStart, dEnd), ctx, { filename: 'app-defaults.js' });
   vm.runInContext(appSrc.slice(bStart, bEnd) +
-    '\n;({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName })',
+    '\n;({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings })',
     ctx, { filename: 'app-backup.js' });
-  const B = vm.runInContext('({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName })', ctx);
+  const B = vm.runInContext('({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings })', ctx);
 
   const profile = P.parseLink('snell://SENT-bk-psk@sn.example.net:443#BK');
   const { pub, secrets } = P.splitProfileSecrets(profile);

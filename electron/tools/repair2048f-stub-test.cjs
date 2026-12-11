@@ -178,7 +178,7 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
   ok(idxCapture >= 0 && idxPaint >= 0 && idxCapture < idxPaint,
     'F-8: wasConnected is captured BEFORE the synchronous pre-paint overwrites the word',
     'capture=' + idxCapture + ' paint=' + idxPaint);
-  ok(/if \(wasConnected\) await c\.disconnect\(\)/.test(toggleSlice),
+  ok(/if \(wasConnected\) \{\s*await c\.disconnect\(\);[\s\S]{0,300}?await killSwitchUserDisconnected\(engine\);/.test(toggleSlice),
     'F-8: the lantern branch disconnects on the captured wasConnected, not the pre-painted word');
 
   /* ================= F-17 — toggleConnect catch resolves from real state =================

@@ -102,7 +102,15 @@ async function startHost() {
     hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
-    fetchText: async () => (S.fetchOk ? { ok: true, text: 'x' } : { ok: false, error: 'HTTP 503' }),
+    fetchText: (() => { let traceCalls = 0; return async (opts) => {
+      if (!S.fetchOk) return { ok: false, error: 'HTTP 503' };
+      const url = String((opts && opts.url) || '');
+      if (/cdn-cgi\/trace/.test(url)) {
+        traceCalls++;
+        return { ok: true, text: 'ip=' + (traceCalls % 2 ? '198.51.100.10' : '203.0.113.20') + '\n' };
+      }
+      return { ok: true, text: 'x' };
+    }; })(), /* H-6 trace-aware */
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ProgramData\\Lantern' }),
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10821' }),
     mozillaDashboard: async () => ({ status: 200, json: { state: { phase: 'off' } }, text: '' }),

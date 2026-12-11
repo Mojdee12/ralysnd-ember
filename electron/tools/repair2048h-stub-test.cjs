@@ -164,7 +164,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   // the toggle→startForHop half is proven in B + locked in E.
   cfg = EP.buildXrayConfig(prof, { ...base, hop: { host: '127.0.0.1', port: 20864 } });
   ok(cfg.outbounds[0].tag === 'byedpi-hop' && cfg.outbounds[0].protocol === 'socks' &&
-     cfg.outbounds[0].settings.servers[0].address === '127.0.0.1' && cfg.outbounds[0].settings.servers[0].port === 20864 &&
+     cfg.outbounds[0].settings.address === '127.0.0.1' && cfg.outbounds[0].settings.port === 20864 &&
      cfg.outbounds[1].streamSettings.sockopt.dialerProxy === 'byedpi-hop',
     'A ByeDPI hop: the emitted config chains the proxy outbound through the ciadpi SOCKS (127.0.0.1:20864)',
     JSON.stringify(cfg.outbounds.slice(0, 2)));
@@ -422,7 +422,7 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
       R.out.report = { excludesHwid: !rep.includes('HWID-SECRET-1') && rep.includes('hwid: [excluded]'),
         excludesPinKey: !rep.includes('TOKEN-SECRET-9') && rep.includes('apiToken: [excluded]'),
         excludesLink: !rep.includes('SECRETKEY') && rep.includes('Seeded (vless)'),
-        keepsPlainSettings: rep.includes('fakeDns: true') && rep.includes('lanuser') };
+        keepsPlainSettings: rep.includes('fakeDns: true') && !rep.includes('lanuser') && rep.includes('lanAuthUser: [excluded]') }; // L-R1: auth username excluded too
       await saveProblemReport();
       R.out.reportSaved = saveTextCalls.length === 1 && saveTextCalls[0][0] === 'ember-problem-report.txt' &&
         saveTextCalls[0][1].includes('hwid: [excluded]') && !saveTextCalls[0][1].includes('HWID-SECRET-1') &&
@@ -525,9 +525,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(tb.lan.key === 'lanSharing' && tb.lanAuth.custom === 'lanAuth' && tb.budget.custom === 'sessionBudget' &&
      tb.hop.key === 'byedpiHop' && tb.subLaunch.key === 'subscriptionAutoUpdate' && tb.autoStartup.key === 'autoConnect',
     'C bindings: LAN / budget / ByeDPI hop / subscription-launch / Connect-on-startup bind their consumers');
-  ok(!!tb.browserFallback.disabled && !/no account sign-in/i.test(tb.browserFallback.disabled) &&
-     /sign-in view/.test(tb.browserFallback.disabled),
-    'C FIX F1: Browser sign-in fallback reason is TRUE now (sign-in exists; no fallback setting is consumed)', tb.browserFallback.disabled);
+  ok(!!tb.browserFallback.disabled && /No behaviour is bound/.test(tb.browserFallback.disabled),
+    'C FIX F1: Browser sign-in fallback row is GONE (H-4 removed unreachable disabled branches); an unknown label disables honestly', tb.browserFallback.disabled);
   /* BUILD 2062 FIX (Appearance-B/H-4): auto-reconnect IS implemented
    * now (the autoReconnectOnWord watcher re-dials after an
    * unexpected drop, bounded by reconnectAttempts/delay) — the old
@@ -537,8 +536,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     'C FIX F2: Advanced Auto-reconnect is a LIVE toggle on autoReconnect (implemented in 2062, the old disable is retired)', JSON.stringify(tb.autoReconnect));
   ok(!!tb.fragSb.disabled && /buildSingboxConfig has no fragmentation option/.test(tb.fragSb.disabled),
     'C FIX F5: Fragmentation (sing-box) reason states the verified builder fact', tb.fragSb.disabled);
-  ok(!!tb.rotateFp.disabled && /fixed per profile/.test(tb.rotateFp.disabled),
-    'C FIX F6: Rotate TLS fingerprint reason states the per-profile truth', tb.rotateFp.disabled);
+  ok(!!tb.rotateFp.disabled && /No behaviour is bound/.test(tb.rotateFp.disabled),
+    'C FIX F6: Rotate TLS fingerprint row is GONE (H-4); fingerprint is per-profile (F-2 editor), unknown labels disable honestly', tb.rotateFp.disabled);
   ok(R.out.lanInitiallyOff === true && R.out.lanOn.user === 'lanuser' && R.out.lanOn.pass === 'lanpass' && R.out.lanOn.cls === true,
     'C LAN auth toggle: turning ON prompts, persists the username and stores the password ONLY in the vault', JSON.stringify(R.out.lanOn));
   ok(R.out.lanDerivedOn === true, 'C LAN auth toggle: its ON state is DERIVED from username + vault password (not a stored flag)');
@@ -673,16 +672,17 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   // toggleConnect plumbing for the §6/§7 consumers.
   ok(toggleConnectSrc.includes("await secretsGet('lanAuthPass')") &&
      toggleConnectSrc.includes("lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null") &&
-     toggleConnectSrc.includes('lanSharing: settingGet(\'lanSharing\')'),
+     appSrc.includes("lanSharing: settingGet('lanSharing')") &&
+     toggleConnectSrc.includes('xrayConnectOpts('),
     'E LAN auth chain: toggleConnect reads the password from the vault ONLY, pairs it with settings.lanAuthUser, and passes lanAuth+lanSharing into buildXrayConfig (emitted auth proven in A)');
   ok(toggleConnectSrc.includes("if (settingGet('byedpiHop') === true) {") &&
      toggleConnectSrc.includes('await BYEDPI.startForHop();') &&
      toggleConnectSrc.includes('hop = { host: \'127.0.0.1\', port: BYEDPI.socksPort };') &&
      (toggleConnectSrc.match(/BYEDPI\.stopForHop\(\)/g) || []).length >= 2,
     'E ByeDPI hop chain: toggleConnect starts ciadpi BEFORE building the config, chains through 127.0.0.1:20864, and stops the hop on disconnect AND on connect failure');
-  ok(toggleConnectSrc.includes("fakeDns: settingGet('fakeDns')") && toggleConnectSrc.includes("domainStrategy: settingGet('domainStrategy')") &&
-     toggleConnectSrc.includes("sniffing: settingGet('sniffing')") && toggleConnectSrc.includes("remoteDns: settingGet('remoteDns')") &&
-     toggleConnectSrc.includes("localDns: settingGet('localDns')"),
+  ok(appSrc.includes("fakeDns: settingGet('fakeDns')") && appSrc.includes("domainStrategy: settingGet('domainStrategy')") &&
+     appSrc.includes("sniffing: settingGet('sniffing')") && appSrc.includes("remoteDns: settingGet('remoteDns')") &&
+     appSrc.includes("localDns: settingGet('localDns')") && toggleConnectSrc.includes('xrayConnectOpts('),
     'E Config chain: toggleConnect passes the persisted remoteDns/localDns/fakeDns/domainStrategy/sniffing settings into the builders (fields proven in A)');
   // LAN username / password rows.
   ok(wireSettings.includes("await persistSetting('lanAuthUser', u.trim());") &&
@@ -729,12 +729,12 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(dpiCardSrc.includes("v.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); wrap.scrollIntoView({ block: 'center' }); startScan().catch(() => {}); };"),
     'E DPI pointing rows: the Senpai row scrolls to the lab AND starts the scan');
   // FIX locks on the remaining corrected reasons (wireSettingsPage text).
-  ok(wireSettings.includes("dis('Arbitrary custom chains are not implemented on Windows yet — the only chain that exists is the fixed ByeDPI desync hop (Advanced card).')") &&
-     !wireSettings.includes("dis('Chained connects are not implemented on Windows yet.')"),
-    'E FIX F3: Custom chains reason is exactly true (arbitrary chains absent; the fixed ByeDPI hop is named)');
-  ok(wireSettings.includes("dis('No guided diagnostics ladder exists on Windows yet — the diagnostics that do exist are the Logs page and the problem report (Automation & diagnostics card).')") &&
-     !appSrc.includes('Diagnostics are not available on Windows yet.'),
-    'E FIX F4: Diagnostics reason is exactly true (ladder absent; Logs + problem report named as what exists)');
+  ok(appSrc.includes('Balancer pool &amp; proxy chain') && appSrc.includes('chainProfileForConnect') &&
+     !appSrc.includes('Arbitrary custom chains are not implemented'),
+    'E FIX F3: proxy chain EXISTS now (F-5 pool/chain panel + chainProfileForConnect); the old not-implemented reason is gone');
+  ok(appSrc.includes('exportDiagnostics') && !appSrc.includes('Diagnostics are not available on Windows yet.') &&
+     !appSrc.includes('No guided diagnostics ladder exists'),
+    'E FIX F4: diagnostics export EXISTS (exportDiagnostics); no stale not-available wording');
   ok(!appSrc.includes('There is no account sign-in in the Windows shell yet'),
     'E FIX F1: the STALE browser-fallback wording is gone from app.js entirely');
   // Daily report bridge chain (renderer half proven in C).

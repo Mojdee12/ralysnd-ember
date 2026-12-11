@@ -155,7 +155,14 @@ async function startHost() {
     hostCall: svcImpl,
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async opts => probeAware(opts, S.fetchSocks),
-    fetchText: async () => ({ ok: true, text: 'x' }),
+    fetchText: (() => { let traceCalls = 0; return async (opts) => {
+      const url = String((opts && opts.url) || '');
+      if (/cdn-cgi\/trace/.test(url)) {
+        traceCalls++;
+        return { ok: true, text: 'ip=' + (traceCalls % 2 ? '198.51.100.10' : '203.0.113.20') + '\n' };
+      }
+      return { ok: true, text: 'x' };
+    }; })(), /* H-6 trace-aware: baseline IP != exit IP */
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     mozillaRecordedListen: async () => null,
     mozillaDashboard: async (opts) => httpLocalImpl(opts.method, opts.path, opts.body),
@@ -179,7 +186,7 @@ async function startHost() {
   /* ================= P2 re-verification (closed-by-P2) ================= */
   const toggleSlice = sliceOf(appSrc, 'async function toggleConnect(engine)', '/* ---------- service bar');
   ok(toggleSlice.indexOf('wasConnected') >= 0 && toggleSlice.indexOf('wasConnected') < toggleSlice.indexOf("'Stopping' : 'Connecting'") &&
-     /if \(wasConnected\) await c\.disconnect\(\)/.test(toggleSlice),
+     /if \(wasConnected\) \{\s*await c\.disconnect\(\);[\s\S]{0,300}?await killSwitchUserDisconnected\(engine\);/.test(toggleSlice),
     'P2 re-verify: Lantern disconnect closed-by-P2 (repair2048f F-8 lock) — wasConnected captured before the pre-paint, branch uses it');
   ok(!appSrc.includes('systemProxy') && !ctrlSrc.includes('systemProxy'),
     'P2 re-verify: systemProxy closed-by-P2 (repair2048f F-15e lock) — no writer or default remains in app.js/controllers.js');
@@ -324,10 +331,10 @@ async function startHost() {
     const s = tpl[page] || '';
     if (/WFP rules hold the line|holds closed instead of leaking/.test(s)) ksBad.push(page);
     if (/Kill switch<\/div><div class="ds">Not wired on Windows yet/.test(s)) ksStale.push(page);
-    if (/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered\./.test(s)) ksWired++;
+    if (/Kill switch<\/div><div class="ds">Block traffic if the tunnel drops — guards V2Ray, Mozilla and Lantern sessions\./.test(s)) ksWired++;
   }
   ok(ksBad.length === 0 && ksStale.length === 0 && ksWired === 1,
-    'G-KILLSWITCH-COPY (2055): the lantern page states the wired kill switch with its true coverage (V2Ray + Mozilla only); no stale "not wired" claim, no overclaim phrases',
+    'G-KILLSWITCH-COPY (2055): the lantern page states the wired kill switch with its true coverage (V2Ray + Mozilla + Lantern, H-3); no stale "not wired" claim, no overclaim phrases',
     'bad=' + ksBad.join(',') + ' stale=' + ksStale.join(',') + ' wired=' + ksWired);
 
   console.log('---');

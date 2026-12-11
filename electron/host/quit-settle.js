@@ -50,6 +50,7 @@ class QuitSettle {
     this.lantern = deps.lantern || null;
     this.killswitch = deps.killswitch || null;
     this.sysproxy = deps.sysproxy || null;
+    this.ping = deps.ping || null; // H-R3: cancel ping batches/cores at quit
     this.log = deps.log || { log: () => {} };
     this.deadlineMs = deps.deadlineMs != null ? deps.deadlineMs : SETTLE_DEADLINE_MS;
     this._setTimeout = deps.setTimeoutImpl || setTimeout;
@@ -78,6 +79,13 @@ class QuitSettle {
       timer = this._setTimeout(() => resolve('deadline'), this.deadlineMs);
     });
     const work = (async () => {
+      // (0) BUILD 2063 fix (H-R3): cancel ping runs FIRST —
+      // throwaway ping cores die while the rest settles, and
+      // no batch keeps spawning during shutdown. Leaves
+      // behind: nothing (children killed + job object).
+      if (this.ping && typeof this.ping.cancel === 'function') {
+        try { await this.ping.cancel(); } catch {}
+      }
       // (1) Lantern: disconnect-then-stop (R-27).
       if (this.lantern && typeof this.lantern.settleForQuit === 'function') {
         try {
@@ -153,6 +161,9 @@ class QuitSettle {
    * records). */
   syncSettle() {
     this._settled = true;
+    if (this.ping && typeof this.ping.cancelSync === 'function') {
+      try { this.ping.cancelSync(); } catch {}
+    }
     if (this.proc && typeof this.proc.killAllSync === 'function') {
       try { this.proc.killAllSync(); } catch {}
     }

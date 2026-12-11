@@ -452,19 +452,39 @@
    * through its SOCKS (the host measures the through-tunnel fetch
    * time), stop the core in a finally. Returns {ms, viaTunnel:true}
    * or throws with the real error. */
-  async function pingViaThrowawayCore(profile, configText, socksPort, procName) {
-    var name = procName || PING_PROC_NAME;
+  /* H-R2: sing-box takes `run -c <file>`, xray takes stdin:.
+   * The fallback writes an ephemeral engine-config file for
+   * sing-box and deletes it after stop. */
+  async function startThrowawayCore(profile, configText, name) {
     var exeKey = profile.engine === 'singbox' ? 'singbox' : 'xray';
     await svc('proc.stop', { name: name }).catch(function () { /* nothing running: fine */ });
+    if (exeKey === 'singbox') {
+      var fileName = 'singbox-ping-' + name + '.json';
+      var written = await apiPost('/api/engine-configs', { name: fileName, text: configText });
+      await svc('proc.start', { name: name, exe: exeKey, args: ['run', '-c', written.path] });
+      return fileName;
+    }
     await svc('proc.start', { name: name, exe: exeKey, args: ['run', '-config', 'stdin:'], stdin: true });
+    await feedConfig(name, configText);
+    return null;
+  }
+  async function stopThrowawayCore(name, fileName) {
+    await svc('proc.stop', { name: name }).catch(function () { /* already gone */ });
+    if (fileName && CTRLS && typeof CTRLS.apiDelete === 'function') {
+      try { await CTRLS.apiDelete('/api/engine-configs/' + fileName); }
+      catch (e) { /* ephemeral file; next start overwrites */ }
+    }
+  }
+  async function pingViaThrowawayCore(profile, configText, socksPort, procName) {
+    var name = procName || PING_PROC_NAME;
+    var fileName = await startThrowawayCore(profile, configText, name);
     try {
-      await feedConfig(name, configText);
       await waitForSocks(socksPort, 10000, name);
       var r = await apiPost('/api/net/speed-test', { socksPort: socksPort, url: DELAY_TEST_URL });
       if (!r || r.ok === false) throw new Error((r && r.error) || 'no response through the tunnel');
       return { ms: Number(r.ms), viaTunnel: true };
     } finally {
-      await svc('proc.stop', { name: name }).catch(function () { /* already gone */ });
+      await stopThrowawayCore(name, fileName);
     }
   }
 
@@ -496,7 +516,7 @@
       return { ms: null, error: String(msg), viaTunnel: viaTunnel === true };
     };
     try {
-      var r = await svc('v2ray.pingProfile', { configText: configText, socksPort: port, runId: o.runId || '' });
+      var r = await svc('v2ray.pingProfile', { configText: configText, socksPort: port, runId: o.runId || '', engine: profile.engine === 'singbox' ? 'singbox' : 'xray' }); // H-R2
       result = { ms: Number(r.ms), status: r.status || 0, viaTunnel: true };
     } catch (e) {
       var msg0 = String((e && e.message) || e);
@@ -538,8 +558,10 @@
 
   function pingConcurrency(opts) {
     var o = opts || {};
-    var settings = window.__emberSettings || {};
-    var n = Number(o.concurrency != null ? o.concurrency : settings.pingConcurrency);
+    /* BUILD 2063 fix (L-R4 + owner order): 16-concurrent is
+     * the fixed PattNG shape — no hidden settings knob. Only
+     * an explicit caller option (tests) may override. */
+    var n = Number(o.concurrency != null ? o.concurrency : PING_CONCURRENCY_DEFAULT);
     if (!Number.isFinite(n) || n <= 0) n = PING_CONCURRENCY_DEFAULT;
     return Math.max(PING_CONCURRENCY_MIN, Math.min(PING_CONCURRENCY_MAX, Math.floor(n)));
   }
@@ -593,7 +615,8 @@
     ordered.forEach(function (profile, i) {
       try {
         items.push({ key: i, profile: profile, configText: buildProbeConfig(profile, POOL_PORT_BASE),
-          address: profile.address, port: profile.port, prefilter: needsTcpPrefilter(profile) });
+          address: profile.address, port: profile.port, prefilter: needsTcpPrefilter(profile),
+          engine: profile.engine === 'singbox' ? 'singbox' : 'xray' }); // H-R2
       } catch (e) {
         tally.apply(profile, { ms: null, error: String((e && e.message) || e), viaTunnel: true });
       }
@@ -605,12 +628,20 @@
     for (var off = 0; off < items.length; off += PING_BATCH_CHUNK) {
       if (stopRequested) break;
       var chunk = items.slice(off, off + PING_BATCH_CHUNK).map(function (it) {
-        return { key: it.key, configText: it.configText, address: it.address, port: it.port, prefilter: it.prefilter };
+        return { key: it.key, configText: it.configText, address: it.address, port: it.port, prefilter: it.prefilter, engine: it.engine };
       });
       var last = off + PING_BATCH_CHUNK >= items.length;
       try {
         await apiPost('/api/v2ray/ping-batch', { runId: runId, concurrency: concurrency, items: chunk, final: last });
       } catch (e) {
+        /* H-R3: a just-stopped run may still be draining its
+         * killed cores — one short retry, then honest error. */
+        if (dispatched === 0 && /another ping run is already running/.test(String((e && e.message) || e))) {
+          await sleep(700);
+          await apiPost('/api/v2ray/ping-batch', { runId: runId, concurrency: concurrency, items: chunk, final: last });
+          dispatched += chunk.length;
+          continue;
+        }
         if (dispatched === 0 && isMissingRouteError(e)) return null;
         if (/ping cancelled/i.test(String((e && e.message) || e))) break;
         throw e;
@@ -897,21 +928,18 @@
     var port = scratchPort();
     var configText = buildProbeConfig(profile, port);
     try {
-      return await svc('v2ray.speedTest', { configText: configText, socksPort: port, url: String(url) });
+      return await svc('v2ray.speedTest', { configText: configText, socksPort: port, url: String(url), engine: profile.engine === 'singbox' ? 'singbox' : 'xray' });
     } catch (e) {
       if (!isMissingRouteError(e)) throw e;
     }
-    var exeKey = profile.engine === 'singbox' ? 'singbox' : 'xray';
-    await svc('proc.stop', { name: PING_PROC_NAME }).catch(function () { /* nothing running */ });
-    await svc('proc.start', { name: PING_PROC_NAME, exe: exeKey, args: ['run', '-config', 'stdin:'], stdin: true });
+    var fileName = await startThrowawayCore(profile, configText, PING_PROC_NAME);
     try {
-      await feedConfig(PING_PROC_NAME, configText);
       await waitForSocks(port, 10000);
       var r = await apiPost('/api/net/speed-test', { socksPort: port, url: String(url) });
       if (!r || r.ok === false) throw new Error((r && r.error) || 'no response through the tunnel');
       return r;
     } finally {
-      await svc('proc.stop', { name: PING_PROC_NAME }).catch(function () { /* already gone */ });
+      await stopThrowawayCore(PING_PROC_NAME, fileName);
     }
   }
 
@@ -922,7 +950,7 @@
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var configText = buildProbeConfig(profile, scratchPort());
     try {
-      return await svc('v2ray.validateConfig', { configText: configText });
+      return await svc('v2ray.validateConfig', { configText: configText, engine: profile.engine === 'singbox' ? 'singbox' : 'xray' });
     } catch (e) {
       if (!isMissingRouteError(e)) throw e;
     }

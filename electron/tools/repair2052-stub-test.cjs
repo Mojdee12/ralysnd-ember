@@ -105,7 +105,14 @@ async function startHost() {
     hostCall: svcStub,
     meta: async () => ({ userData: 'C:\\ud' }),
     speedTest: async () => ({ ok: true, bytes: 1000, ms: 1 }),
-    fetchText: async () => ({ ok: true, text: 'x' }),
+    fetchText: (() => { let traceCalls = 0; return async (opts) => {
+      const url = String((opts && opts.url) || '');
+      if (/cdn-cgi\/trace/.test(url)) {
+        traceCalls++;
+        return { ok: true, text: 'ip=' + (traceCalls % 2 ? '198.51.100.10' : '203.0.113.20') + '\n' };
+      }
+      return { ok: true, text: 'x' };
+    }; })(), /* H-6 trace-aware: baseline IP != exit IP */
     prepareMozillaData: async () => ({ ok: true, dataDir: 'C:\\ud', listen: '127.0.0.1:10820' }),
     prepareLanternData: async () => ({ ok: true, dataDir: 'C:\\ld' }),
     mozillaDashboard: async (opts) => (S.httpLocalImpl
@@ -272,7 +279,7 @@ let EC = null, CTRLS = null;
     ok(/\.krow \.t\{[^}]*min-width:0/.test(cssSrc), 'W6: krow labels can shrink inside the frame (min-width:0)');
     ok(/\.krow \.val\{[^}]*text-overflow:ellipsis/.test(cssSrc), 'W6: krow values ellipsis instead of pushing labels off-frame');
     ok(!/\.ring\.pill\s*\{/.test(cssSrc) && !/\.ring-s\s*\{/.test(cssSrc), 'W6: the ring CONNECT CSS rules are deleted, not hidden (the .ring marker halo for map pins is a different, non-control rule and stays)');
-    ok(/\$BuildNumber = 2062/.test(buildSrc) || /BuildNumber = 2062/.test(buildSrc), 'W6/build: BuildNumber default is 2062 (BUILD 2062 re-pin — standard per-build bump)');
+    ok(/\$BuildNumber = 2063/.test(buildSrc) || /BuildNumber = 2063/.test(buildSrc), 'W6/build: BuildNumber default is 2063 (BUILD 2063 re-pin — standard per-build bump)');
     const backdrop = fs.readFileSync(path.join(rendererDir, '..', 'assets', 'map_backdrop_home.webp'));
     const crypto = require('crypto');
     const md5 = crypto.createHash('md5').update(backdrop).digest('hex');

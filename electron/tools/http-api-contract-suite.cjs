@@ -1891,7 +1891,11 @@ test('T15 WS push — proc.output in order, proc.exit causes, upgrade guard', as
     await api('POST', '/api/proc/xray/stdin', { line: '{"n":2}' });
     await api('POST', '/api/proc/xray/stdin', { line: '{"n":3}' });
     await api('POST', '/api/proc/xray/stdin-close', {});
-    await sleep(700); // past the 400 ms proc.output batch window
+    /* Wait for the third ECHO line (bounded) instead of a
+     * fixed sleep past the 400 ms batch window — under VM
+     * load the batch can land later than 700 ms. */
+    await ws.waitFor((e) => e.event === 'proc.output' && e.data && e.data.name === 'xray' &&
+      e.data.line === 'ECHO {"n":3}', 10000, 'third ECHO proc.output line');
     const outLines = ws.events
       .filter((e) => e.event === 'proc.output' && e.data && e.data.name === 'xray' && typeof e.data.line === 'string' && e.data.line.startsWith('ECHO '))
       .map((e) => e.data.line);

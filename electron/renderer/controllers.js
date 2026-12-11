@@ -575,22 +575,77 @@ async function fetchThroughSocksProof(socksPort, label) {
  * vendors, same as the SOCKS proof; both failing throws, and the
  * ProcEngine catch tears down TUN + proc and stamps Failed,
  * never Connected. */
-async function fetchThroughTunProof(label) {
+/* BUILD 2063 fix (H-R6): the TUN proof must not pass on
+ * DIRECT traffic. Fetch success over the system route proves
+ * nothing if the shell bypasses the TUN (per-app include with
+ * Ember unlisted, or exclude listing Ember) or routes silently
+ * fail to capture. The system-route exit IP is compared with
+ * the through-SOCKS exit IP fetched at proof time: mismatch =
+ * the system route is NOT exiting via the tunnel = fail.
+ * When per-app routing deliberately sends the shell direct,
+ * the system fetch is not run as proof at all — Connected
+ * rests on the SOCKS proof + bridge-up, and the result says
+ * so (via 'socks+bridge'), never on direct traffic. */
+function tunProofVerdict(v) {
+  const o = v || {};
+  if (o.shellDirect) {
+    return o.socksIp
+      ? { ok: true, via: 'socks+bridge', exitIp: o.socksIp }
+      : { ok: false, reason: 'per-app routing sends Ember itself direct, so the system route cannot prove the TUN, and the through-SOCKS exit IP could not be read' };
+  }
+  if (!o.systemOk) return { ok: false, reason: o.systemError || 'system-route fetch failed' };
+  if (o.systemIp && o.socksIp) {
+    return o.systemIp === o.socksIp
+      ? { ok: true, via: 'tun', exitIp: o.systemIp }
+      : { ok: false, reason: 'the system route exits at a different IP than the tunnel SOCKS — traffic is bypassing the TUN (direct), so Connected would be a lie' };
+  }
+  if (o.systemIp && !o.socksIp) {
+    return { ok: false, reason: 'the system route answered but the through-SOCKS exit IP could not be read, so the TUN route cannot be verified against the tunnel' };
+  }
+  /* Trace vendor down on the system route but the fallback
+   * host answered: the old two-vendor availability shape.
+   * No IP comparison is possible; stated in the result. */
+  return { ok: true, via: 'tun-fallback', exitIp: null };
+}
+async function fetchThroughTunProof(label, opts) {
+  const o = opts || {};
   const started = Date.now();
+  const traceIp = (r) => {
+    const m = r && r.ok && typeof r.text === 'string' ? /^ip=(.+)$/m.exec(r.text) : null;
+    return m ? m[1].trim() : null;
+  };
+  let socksIp = null;
+  if (o.socksPort) {
+    let t = await apiPost('/api/net/fetch-text-via-socks', { socksPort: o.socksPort, url: EXIT_IP_TRACE_URL })
+      .catch(() => null);
+    socksIp = traceIp(t);
+    if (!socksIp && !o.shellDirect) {
+      t = await apiPost('/api/net/fetch-text-via-socks', { socksPort: o.socksPort, url: EXIT_IP_TRACE_URL })
+        .catch(() => null);
+      socksIp = traceIp(t);
+    }
+  }
+  if (o.shellDirect) {
+    const verdict = tunProofVerdict({ shellDirect: true, socksIp });
+    if (!verdict.ok) throw new Error(label + ' TUN proof failed: ' + verdict.reason + '.');
+    return { ok: true, ms: Date.now() - started, exitIp: verdict.exitIp, via: verdict.via };
+  }
   let r = await apiPost('/api/net/fetch-text', { url: EXIT_IP_TRACE_URL })
     .catch(e => ({ ok: false, error: String(e.message || e) }));
-  if (!r || !r.ok) {
+  let systemIp = traceIp(r);
+  let systemOk = !!(r && r.ok);
+  let systemError = (r && r.error) || '';
+  if (!systemOk) {
     const f = await apiPost('/api/net/fetch-text', { url: SOCKS_PROOF_FALLBACK_URL })
       .catch(e => ({ ok: false, error: String(e.message || e) }));
-    if (f && f.ok) r = f;
-    else if (f && f.error) r = { ok: false, error: ((r && r.error) || 'unknown') + '; fallback: ' + f.error };
+    if (f && f.ok) { systemOk = true; systemIp = null; }
+    else if (f && f.error) systemError = (systemError || 'unknown') + '; fallback: ' + f.error;
   }
-  if (!r || !r.ok) {
-    throw new Error(label + ' TUN bridge reported up, but a real HTTPS fetch over the system route (through the TUN) failed on both proof hosts (Cloudflare, Google): ' +
-      ((r && r.error) || 'unknown error'));
+  const verdict = tunProofVerdict({ systemOk, systemIp, socksIp, systemError });
+  if (!verdict.ok) {
+    throw new Error(label + ' TUN bridge reported up, but the through-TUN proof failed: ' + verdict.reason + '.');
   }
-  const m = typeof r.text === 'string' ? /^ip=(.+)$/m.exec(r.text) : null;
-  return { ok: true, ms: Date.now() - started, exitIp: m ? m[1].trim() : null, via: 'tun' };
+  return { ok: true, ms: Date.now() - started, exitIp: verdict.exitIp, via: verdict.via };
 }
 /* shell.log from the controllers (app.js's shellLog is the same
  * verb): fire-and-forget instrumentation into service.log. */
@@ -2756,7 +2811,7 @@ class MozillaController extends ProcEngine {
 /* ---------- V2Ray traffic accounting poller (UI-S-B2 task 2) ----
  * While v2ray is
  * Connected, poll the core's metrics endpoint
- * http://127.0.0.1:49201/debug/vars every 5 s — bounded to the
+ * http://127.0.0.1:<per-session metrics port>/debug/vars every 5 s — bounded to the
  * connected session only, stopped on disconnect. Parses BOTH
  * stats shapes the core emits: the nested
  * stats.outbound.<tag>.{uplink,downlink} (verified live against
@@ -3251,7 +3306,7 @@ function wireServiceEvents() {
   subscribePush('proc.output', data => handleSvcEvent({ event: 'proc.output', data }));
   subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
-window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof, fetchThroughTunProof, bumpSocksProofGeneration,
+window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof, fetchThroughTunProof, tunProofVerdict, bumpSocksProofGeneration,
   /* BUILD 2062 (M-4): boot adoption left a running engine painted
    * Idle with no explanation — the record + its banner in app.js. */
   unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption,

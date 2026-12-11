@@ -173,7 +173,14 @@ async function startStubHost(opts) {
     portFilePath: path.join(portFileDir, 'ember2059-api.json'),
     hostCall: o.hostCall || (async () => { throw new Error('Ember service unreachable'); }),
     tcpPing: o.tcpPing || (async () => ({ ok: true, ms: 1 })),
-    fetchText: o.fetchText || (async () => ({ ok: true, text: 'x' })),
+    fetchText: o.fetchText || (() => { let traceCalls = 0; return async (opts) => {
+      const url = String((opts && opts.url) || '');
+      if (/cdn-cgi\/trace/.test(url)) {
+        traceCalls++;
+        return { ok: true, text: 'ip=' + (traceCalls % 2 ? '198.51.100.10' : '203.0.113.20') + '\n' };
+      }
+      return { ok: true, text: 'x' };
+    }; })(), /* H-6 trace-aware default */
     mozillaDashboard: o.mozillaDashboard || (async () => ({ status: 200, json: {}, text: '' })),
     mozillaDashboardStream: o.mozillaDashboardStream || (async () => ({ status: 200, streamed: true })),
     mozillaValidate: o.mozillaValidate || ((v) => ({
