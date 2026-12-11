@@ -262,15 +262,35 @@
       return p;
     });
     members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0 };
-    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0 };
+    /* BUILD 2062 (H-10): the fetched body's byte size rides the
+     * result — the Update button's progress callback reports it
+     * ("DarkPX: 1.2 MB → 2,143 configs"), so the first-run fetch
+     * is visible instead of a bare "Updating…". */
+    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0, bytes: body.length };
   }
 
-  async function updateAllSubscriptions() {
+  /* BUILD 2062 (H-10): onProgress (optional) is called per
+   * subscription — { sub, phase: 'fetching' | 'done' | 'failed',
+   * index, total, count?, bytes?, errors? } — so the caller can
+   * show WHICH subscription is fetching and what it yielded.
+   * A failure still reports (phase 'failed') and the run
+   * continues with the next subscription; the result carries the
+   * error like the pre-progress shape did. */
+  async function updateAllSubscriptions(onProgress) {
     var results = [];
     var all = allSubscriptions();
     for (var i = 0; i < all.length; i++) {
-      try { results.push(await updateSubscription(all[i].id)); }
-      catch (e) { results.push({ sub: all[i], count: 0, errors: [String((e && e.message) || e)] }); }
+      var sub = all[i];
+      if (typeof onProgress === 'function') { try { onProgress({ sub: sub, phase: 'fetching', index: i, total: all.length }); } catch (e) {} }
+      try {
+        var r = await updateSubscription(sub.id);
+        results.push(r);
+        if (typeof onProgress === 'function') { try { onProgress({ sub: sub, phase: 'done', index: i, total: all.length, count: r.count, bytes: r.bytes, errors: r.errors }); } catch (e) {} }
+      } catch (e) {
+        var err = String((e && e.message) || e);
+        results.push({ sub: sub, count: 0, errors: [err] });
+        if (typeof onProgress === 'function') { try { onProgress({ sub: sub, phase: 'failed', index: i, total: all.length, errors: [err] }); } catch (e2) {} }
+      }
     }
     return results;
   }

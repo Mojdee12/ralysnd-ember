@@ -234,6 +234,17 @@ function loadSubs(stub) {
   check('B-4 ping best is the real stub latency', ping.best && ping.best.ms === 84);
   check('B-4 unmeasured configs stay untested (no invented latency)', S.profilesOf('builtin-darkpx').filter(p => p.lastPingMs === null).length === 10);
 
+  /* ---------- H-10 (functional): per-subscription fetch progress ---------- */
+  check('H-10 updateSubscription result carries the fetched byte size', upd.bytes === bulkBodyB64.length, 'bytes ' + upd.bytes + ' vs body ' + bulkBodyB64.length);
+  const h10events = [];
+  const h10results = await S.updateAllSubscriptions((m) => h10events.push(m.phase + ':' + (m.sub && m.sub.id) + ':' + m.index + '/' + m.total));
+  check('H-10 updateAllSubscriptions reports fetching → done per subscription, in order', h10events.length >= 4 && h10events[0].startsWith('fetching:') && h10events[1].startsWith('done:') && h10events[0].endsWith(':0/2') && h10events[1].endsWith(':0/2'), h10events.join(' > '));
+  check('H-10 updateAllSubscriptions still returns one result per subscription', h10results.length === 2 && h10results.every(r => r.count === 60), 'results ' + h10results.length);
+  check('H-10 done events carry the count + bytes', h10events.some(e => e.startsWith('done:')) && h10results.every(r => r.bytes === bulkBodyB64.length));
+  check('H-10 Update button passes a progress callback (fetching/done/failed labels)', /updateAllSubscriptions\(\(m\) =>/.test(appSrc) && /Fetching /.test(appSrc) && /configs/.test(appSrc) && /failed — continuing/.test(appSrc));
+  check('H-10 V2Ray cards show first 6 + "+N more in Servers" (showing-first-N)', /\.slice\(0, 6\)/.test(appSrc) && /more in Servers/.test(appSrc));
+  check('H-10 first paint shows no-servers-yet, not a silent fetch (B-4, kept)', /No servers yet/.test(appSrc) && !/first-paint[\s\S]{0,200}updateSubscription/.test(appSrc));
+
   /* ---------- O-3 (functional): cert pin + fallback URL ---------- */
   const M = require(path.join(ROOT, 'host', 'v2ray-manager.js'));
   const GOOD_PIN = 'ab'.repeat(32);

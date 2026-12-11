@@ -1333,9 +1333,19 @@ async function paintV2raySubs() {
       if (v2raySubsUpdating) return;
       v2raySubsUpdating = true;
       const oldLabel = upd.textContent;
-      upd.textContent = 'Updating…'; // BUILD 2062 (B-4): the explicit fetch shows progress
+      /* BUILD 2062 (H-10): the button narrates the run — which
+       * subscription is fetching, what each one yielded — instead
+       * of a bare "Updating…" for a 1.2 MB / ~5,215-config fetch.
+       * The label is the only live element mid-run (the cards
+       * re-render on completion below). */
+      const fmtBytesShort = (n) => (n >= 1024 * 1024 ? (n / (1024 * 1024)).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
       try {
-        await S.updateAllSubscriptions();
+        await S.updateAllSubscriptions((m) => {
+          if (!m || !m.sub) return;
+          if (m.phase === 'fetching') upd.textContent = 'Fetching ' + m.sub.name + '… (' + (m.index + 1) + ' of ' + m.total + ')';
+          else if (m.phase === 'done') upd.textContent = m.sub.name + ': ' + fmtBytesShort(m.bytes || 0) + ' → ' + m.count + ' configs';
+          else if (m.phase === 'failed') upd.textContent = m.sub.name + ': failed — continuing…';
+        });
         await syncSubsProfilesToStore();
       } catch (e) { showSvcError(e); }
       v2raySubsUpdating = false;
