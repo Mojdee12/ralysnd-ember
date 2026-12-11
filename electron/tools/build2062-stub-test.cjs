@@ -609,6 +609,18 @@ function loadSubs(stub) {
     try { await run('bogus', {}); } catch (e) { badVerbErr = String((e && e.message) || e); }
     check('H-7 run refuses an unknown verb', /unknown verb/.test(badVerbErr), badVerbErr);
   } finally { fs.rmSync(h7tmp, { recursive: true, force: true }); }
+
+  /* ---------- H-9: geo dat packaging (verified by reading the CI path) ---------- */
+  const fetchPs1 = srcRepo('scripts/fetch-windows-sidecars.ps1');
+  check('H-9 fetch script copies geoip.dat + geosite.dat from the Xray zip into tools/sidecars/xray', /Copy-Item \(Join-Path \$xrayDir 'geoip\.dat'\) \$dest/.test(fetchPs1) && /Copy-Item \(Join-Path \$xrayDir 'geosite\.dat'\) \$dest/.test(fetchPs1) && /\$dest = Join-Path \$root 'tools\\sidecars\\xray'/.test(fetchPs1));
+  const wfYml = srcRepo('.github/workflows/windows.yml');
+  check('H-9 CI runs the fetch script before the Build stages', wfYml.indexOf('Fetch sidecars') >= 0 && wfYml.indexOf('Fetch sidecars') < wfYml.indexOf('name: Build'));
+  check('H-9 build stages the whole xray sidecar folder into the shipped tree (xray.exe REQUIRED)', ps1.includes('Copy-Item "$scDir\\*" "$out\\$($sc[0])" -Recurse -Force') && ps1.includes("@('xray', 'xray.exe'") && ps1.includes('REQUIRED sidecar missing'));
+  const iss = srcRepo('app/windows/installer/firefox-vpn.iss');
+  check('H-9 installer ships the whole staged tree recursively (the .dat files ride along)', /Source: "\{#SourceDir\}\\\*"; DestDir: "\{app\}"; Excludes: "user-data,portable"; Flags: ignoreversion recursesubdirs/.test(iss));
+  check('H-9 no XRAY_LOCATION_ASSET override anywhere (the default — assets beside the exe — applies)', !/XRAY_LOCATION_ASSET/.test(src('main.js')) && !/XRAY_LOCATION_ASSET/.test(appSrc) && !/XRAY_LOCATION_ASSET/.test(ps1) && !/XRAY_LOCATION_ASSET/.test(fetchPs1));
+  check('H-9 xray is launched with a stdin config and no workDir override (no config-dir confusion)', /args: \['run', '-config', 'stdin:'\]/.test(ctrlsSrc) && !/workDir: dirPath\(ENGINE_CFG\.v2ray/.test(ctrlsSrc));
+  check('H-9 bypass-iran emits geoip:ir + geosite:ir rules (the files the chain ships)', /geoip:ir/.test(src('renderer/profiles.js')) && /geosite:ir/.test(src('renderer/profiles.js')));
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
