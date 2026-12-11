@@ -375,6 +375,37 @@ function fakeCoreSpawn(record, behaviour) {
     /rec\.quota = grp\.quota/.test(src('renderer/app.js')) &&
     /pickSubscriptionQuota\(g, quotaRec/.test(src('renderer/app.js')) &&
     /last known/.test(src('renderer/app.js')));
+  /* F4 L-b residual: group->record sync must not clobber a
+   * fresher record (real helper extracted from app.js). */
+  {
+    const appSrc = src('renderer/app.js');
+    const hStart = appSrc.indexOf('function syncGroupQuotaToRecord');
+    const hEnd = appSrc.indexOf('async function syncSubsProfilesToStore', hStart);
+    check('F4 L-b sync helper extractable + both sync sites use it',
+      hStart >= 0 && hEnd > hStart &&
+      (appSrc.match(/if \(syncGroupQuotaToRecord\(grp, rec\)\)/g) || []).length === 2);
+    const syncGroupQuotaToRecord = eval(
+      '(function (EP) { ' + appSrc.slice(hStart, hEnd) +
+      ' return syncGroupQuotaToRecord; })')(EP);
+    const staleGrp = { quota: { upload: 1 }, quotaAt: 100, updatedAt: 100 };
+    const freshRec = { quota: { upload: 2 }, quotaAt: 200 };
+    check('F4 L-b stale group does not clobber fresher record',
+      syncGroupQuotaToRecord(staleGrp, freshRec) === false &&
+      freshRec.quota.upload === 2 && freshRec.quotaAt === 200);
+    const freshGrp = { quota: { upload: 3 }, quotaAt: 300, updatedAt: 300 };
+    check('F4 L-b fresher group writes through to the record',
+      syncGroupQuotaToRecord(freshGrp, freshRec) === true &&
+      freshRec.quota.upload === 3 && freshRec.quotaAt === 300);
+    const clearedRec = { quota: null, quotaAt: 400 };
+    check('F4 L-b fresher record clear is not resurrected by stale group',
+      syncGroupQuotaToRecord(freshGrp, clearedRec) === false &&
+      clearedRec.quota === null && clearedRec.quotaAt === 400);
+    const clearGrp = { quota: null, quotaAt: 500, updatedAt: 500 };
+    const oldRec = { quota: { upload: 9 }, quotaAt: 450 };
+    check('F4 L-b fresher group no-header clear writes through',
+      syncGroupQuotaToRecord(clearGrp, oldRec) === true &&
+      oldRec.quota === null && oldRec.quotaAt === 500);
+  }
 
   /* ================= L-3 Hysteria v1 ================= */
   const hy = EP.parseLink('hysteria://authsentinel@hy.example.net:8443?peer=cdn.example.net&insecure=1&upmbps=20&downmbps=100&obfs=obfssentinel&protocol=udp&alpn=h3#Hy1');

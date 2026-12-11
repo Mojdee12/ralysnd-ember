@@ -600,6 +600,23 @@ function carryTrafficCounters(freshList, oldList) {
   }
   return freshList;
 }
+/* BUILD 2064 fix F4 (adversarial L-b residual): group->record
+ * quota sync must not clobber a FRESHER record. A group
+ * fetched earlier this session used to overwrite a record
+ * refreshed later via importSubscription on any quotaAt
+ * mismatch. pickSubscriptionQuota decides freshness (the
+ * same pick the card renders); only a group-side win (or a
+ * tie) writes. Returns true when the record changed. */
+function syncGroupQuotaToRecord(grp, rec) {
+  if (!grp || !rec) return false;
+  if (EP.pickSubscriptionQuota(grp, rec).source !== 'group') return false;
+  const grpAt = Number(grp.quotaAt) || Number(grp.updatedAt) || 0;
+  if (JSON.stringify(rec.quota || null) === JSON.stringify(grp.quota || null) &&
+      (Number(rec.quotaAt) || 0) === grpAt) return false;
+  rec.quota = grp.quota || null;
+  rec.quotaAt = grpAt;
+  return true;
+}
 async function syncSubsProfilesToStore() {
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S || typeof S.allSubscriptions !== 'function' || typeof S.profilesOf !== 'function') return 0;
@@ -657,12 +674,7 @@ async function syncSubsProfilesToStore() {
           hwid: '', autoUpdate: false, lastFetchedAt: grp.updatedAt });
         store.subscriptions = [...(store.subscriptions || []), rec];
       }
-      if (rec && (JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null) ||
-          (Number(rec.quotaAt) || 0) !== (Number(grp.quotaAt) || Number(grp.updatedAt) || 0))) {
-        rec.quota = grp.quota || null;
-        rec.quotaAt = Number(grp.quotaAt) || Number(grp.updatedAt) || 0; // F2 L-b
-        quotaTouched = true;
-      }
+      if (syncGroupQuotaToRecord(grp, rec)) quotaTouched = true; // F4 L-b
     }
   }
   if (quotaTouched) await persistSubscriptions();
@@ -990,12 +1002,7 @@ async function syncOneSubToStore(subId) {
     ? (S.subscriptionGroups() || []).find(g => g.id === subId) : null;
   if (grp && grp.updatedAt) {
     const rec = (store.subscriptions || []).find(x => x && x.id === subId);
-    if (rec && (JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null) ||
-        (Number(rec.quotaAt) || 0) !== (Number(grp.quotaAt) || Number(grp.updatedAt) || 0))) {
-      rec.quota = grp.quota || null;
-      rec.quotaAt = Number(grp.quotaAt) || Number(grp.updatedAt) || 0; // F2 L-b
-      await persistSubscriptions();
-    }
+    if (syncGroupQuotaToRecord(grp, rec)) await persistSubscriptions(); // F4 L-b
   }
   return fresh.length;
 }

@@ -1218,40 +1218,76 @@ function lanternProofVerdict(v) {
    * post-connect fetch succeeded) stamped Connected on traffic
    * that may have gone direct — the exact lie RR-5 removed
    * from the TUN proof. The baseline is now retried once and
-   * read from a second vendor pre-connect (systemExitIp); if
+   * read from a second vendor pre-connect (systemExitIps); if
    * no baseline can be learned at all, the proof FAILS by
    * name and the user retries, never a silent Connected on
-   * unverified direct traffic. */
-  if (!o.baselineIp) {
+   * unverified direct traffic.
+   * BUILD 2064 fix F4 (adversarial M-2R): the baseline and
+   * the exit are learned PER FAMILY ({4, 6} maps from
+   * systemExitIps: trace is dual-stack, ipify is IPv4-only),
+   * and each exit family is compared only against the
+   * same-family baseline. F2's single-read compare
+   * false-failed systematically when the baseline read was
+   * IPv6 (trace) and the Lantern exit was IPv4 (ipify) —
+   * retry could never fix a systematic family split. Now:
+   * every family present on BOTH sides must have changed
+   * (one unchanged family is direct traffic for that
+   * family — fail); a family present on only one side is
+   * simply not compared; NO family present on both sides
+   * is unverified, never "changed" (F2 M-1). The singular
+   * baselineIp/exitIp shape still works (one-entry maps). */
+  const collect = (map, singular) => {
+    const out = {};
+    const put = (raw) => {
+      if (!raw) return;
+      const n = normalizeExitIp(raw);
+      if (!n) { out.bad = true; return; }
+      out[n.family] = n.canonical;
+    };
+    if (map && typeof map === 'object') { put(map[4]); put(map[6]); }
+    put(singular);
+    return out;
+  };
+  const baseline = collect(o.baselineIps, o.baselineIp);
+  const exit = collect(o.exitIps, o.exitIp);
+  const baselineFamilies = [4, 6].filter(f => baseline[f]);
+  const exitFamilies = [4, 6].filter(f => exit[f]);
+  if (!baselineFamilies.length && !baseline.bad) {
     return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
   }
-  if (!o.exitIp) return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
-  /* BUILD 2064 fix F2 (adversarial M-1): compare only
-   * same-family, canonicalised reads. A family mismatch (one
-   * vendor answered IPv6, the other IPv4 — possibly the same
-   * host direct) is UNVERIFIED, never "changed"; an
-   * unparseable read is unverified too. */
-  const baseline = normalizeExitIp(o.baselineIp);
-  const exit = normalizeExitIp(o.exitIp);
-  if (!baseline || !exit) {
+  if (!exitFamilies.length && !exit.bad) {
+    return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
+  }
+  if (baseline.bad || exit.bad) {
     return { ok: false, reason: 'an exit IP read could not be parsed, so the Lantern exit is unverified — Connected would be a guess. Try connecting again' };
   }
-  if (baseline.family !== exit.family) {
-    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' + baseline.family +
-      ' before, IPv' + exit.family + ' after), so the Lantern exit is unverified, not changed — ' +
+  const pairs = baselineFamilies.filter(f => exit[f]);
+  if (!pairs.length) {
+    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' +
+      baselineFamilies.join('/IPv') + ' before, IPv' + exitFamilies.join('/IPv') +
+      ' after), so the Lantern exit is unverified, not changed — ' +
       'the two reads may be the same host going direct. Try connecting again' };
   }
-  if (baseline.canonical === exit.canonical) {
-    return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
+  for (const f of pairs) {
+    if (baseline[f] === exit[f]) {
+      return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
+    }
   }
   return { ok: true, reason: 'exit IP changed and fetch succeeded' };
 }
-/* BUILD 2064 (L-10): system-route exit IP from vendor 1
- * (Cloudflare trace), then vendor 2 (ipify bare IP) — the same
- * two-vendor shape as the TUN proof (RR-5), so one blocked
- * vendor no longer leaves the Lantern proof baseline-less.
- * boundMs bounds EACH vendor attempt. */
-async function systemExitIp(boundMs) {
+/* BUILD 2064 (L-10) + fix F4 (adversarial M-2R):
+ * system-route exit IPs per family — BOTH vendors
+ * (Cloudflare trace + ipify, the TUN proof's two-vendor
+ * shape), in parallel, each bounded by
+ * boundMs. Trace (dual-stack) may answer IPv6 while ipify
+ * answers the same host's IPv4; learning both families
+ * pre-connect lets the proof compare a v4 Lantern exit
+ * against the v4 baseline instead of false-failing against
+ * a v6-only baseline. Returns { 4?: ip, 6?: ip } (first
+ * vendor wins per family, so baseline and exit prefer the
+ * same vendor); {} when neither vendor answers parseably.
+ * IPs are compared in memory only, never persisted. */
+async function systemExitIps(boundMs) {
   const parseIp = (t) => {
     if (!t || !t.ok || typeof t.text !== 'string') return null;
     const m = /^ip=(.+)$/m.exec(t.text);
@@ -1260,15 +1296,20 @@ async function systemExitIp(boundMs) {
     return (/^\d+\.\d+\.\d+\.\d+$/.test(bare) ||
       (bare.includes(':') && /^[0-9a-fA-F:]+$/.test(bare))) ? bare : null;
   };
-  for (const url of [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL]) {
-    const fetchIp = apiPost('/api/net/fetch-text', { url })
-      .then(parseIp).catch(() => null);
-    const ip = boundMs
-      ? await Promise.race([fetchIp, sleep(boundMs).then(() => null)])
-      : await fetchIp;
-    if (ip) return ip;
+  const reads = await Promise.all(
+    [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL].map(url => {
+      const fetchIp = apiPost('/api/net/fetch-text', { url })
+        .then(parseIp).catch(() => null);
+      return boundMs
+        ? Promise.race([fetchIp, sleep(boundMs).then(() => null)])
+        : fetchIp;
+    }));
+  const out = {};
+  for (const ip of reads) {
+    const n = ip ? normalizeExitIp(ip) : null;
+    if (n && !out[n.family]) out[n.family] = ip;
   }
-  return null;
+  return out;
 }
 const LANTERN_CONNECT_BUDGET_MS = 240000;
 const LANTERN_DISCONNECT_BUDGET_MS = 30000;
@@ -1435,9 +1476,13 @@ class LanternEngine {
        * otherwise good connect. Still bounded (worst case
        * 2 rounds x 2 vendors x 6 s) and never blocks forever;
        * if no baseline can be learned the connect proceeds and
-       * the proof fails by name instead of guessing. */
-      let baselineIp = await systemExitIp(6000);
-      if (!baselineIp && !this._gen.stale(gen)) baselineIp = await systemExitIp(6000);
+       * the proof fails by name instead of guessing.
+       * F4 M-2R: the baseline is per-family (trace + ipify in
+       * parallel); retry only when NO family was learned. */
+      let baselineIps = await systemExitIps(6000);
+      if (!baselineIps[4] && !baselineIps[6] && !this._gen.stale(gen)) {
+        baselineIps = await systemExitIps(6000);
+      }
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       const connectCall = this.call('POST', '/vpn/connect', {});
       /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
@@ -1468,7 +1513,7 @@ class LanternEngine {
           if (word === 'connected') {
             /* BUILD 2063 (H-6): daemon word is necessary, not
              * sufficient — prove traffic before Connected. */
-            const proof = await this._trafficProof(baselineIp, gen);
+            const proof = await this._trafficProof(baselineIps, gen);
             if (!proof.ok) {
               shellLogSvc('shell lantern proof FAILED: ' + proof.reason + ' — disconnecting, not stamping Connected');
               await this.call('POST', '/vpn/disconnect', {}).catch(() => null);
@@ -1512,13 +1557,15 @@ class LanternEngine {
   }
   /* BUILD 2063 (H-6): up to 3 proof attempts (routes may
    * settle a moment after the daemon word flips). */
-  async _trafficProof(baselineIp, gen) {
+  async _trafficProof(baselineIps, gen) {
     const attempts = this.proofAttempts || 3;
     let verdict = { ok: false, reason: 'no proof attempt ran' };
     for (let i = 0; i < attempts; i++) {
       if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
-      const exitIp = await systemExitIp(12000);
-      verdict = lanternProofVerdict({ fetchOk: !!exitIp, baselineIp, exitIp });
+      /* F4 M-2R: per-family exit reads, compared same-family. */
+      const exitIps = await systemExitIps(12000);
+      verdict = lanternProofVerdict({
+        fetchOk: !!(exitIps[4] || exitIps[6]), baselineIps, exitIps });
       if (verdict.ok) return verdict;
       if (i + 1 < attempts) await sleep(this.pollPauseMs || 1500);
     }

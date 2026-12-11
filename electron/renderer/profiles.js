@@ -3689,7 +3689,28 @@ function assertCustomCompatible(profile, opts) {
  *       see it).
  * Unknown keys pass untouched (verbatim means verbatim);
  * exact-case configs are unaffected. Applied to the full
- * custom config AND the custom outbound. */
+ * custom config AND the custom outbound.
+ * BUILD 2064 fix F4 (adversarial B-1R/M-1R + header Low):
+ * Go's fold also equates long s (U+017F) with s and the
+ * Kelvin sign (U+212A) with k — JS toLowerCase catches only
+ * the Kelvin sign, so "acceſs"/"liſten"/"ſettings" sailed
+ * past F1 and the core honoured them (access log + LAN
+ * SOCKS, binary-proven). No Xray key is non-ASCII, so ANY
+ * non-ASCII key anywhere in a custom config/outbound now
+ * refuses by name (free-form header maps included: a
+ * unicode header name is not a real shape). The duplicate
+ * and known-key comparisons additionally fold ſ->s and
+ * Kelvin->k, so the refusal names the folded key even if
+ * the non-ASCII check is ever relaxed. The same walk
+ * refuses a non-empty masterKeyLog anywhere (M-1R: TLS
+ * traffic secrets to an arbitrary path, the log.access
+ * privacy class; empty string is the core's disable and
+ * builds). One exemption: the immediate keys of a
+ * "headers" object are free-form HTTP header names, not
+ * Xray keys — a header literally named "Path" builds; the
+ * duplicate-variant and non-ASCII refusals still apply
+ * inside header maps, and nested objects under a header
+ * value are walked normally. */
 const CUSTOM_KNOWN_KEYS = (() => {
   const exact = ['log', 'access', 'error', 'loglevel', 'dnsLog', 'api',
     'reverse', 'metrics', 'stats', 'listen', 'protocol', 'tag', 'settings',
@@ -3734,7 +3755,14 @@ const CUSTOM_KNOWN_KEYS = (() => {
   for (const k of exact) map.set(k.toLowerCase(), k);
   return map;
 })();
-function assertNoCaseVariantKeys(value, pathLabel, depth) {
+/* F4 B-1R: fold exactly the characters Go encoding/json
+ * folds — ASCII case, long s U+017F -> s, Kelvin U+212A
+ * -> k (JS toLowerCase already maps the Kelvin sign; the
+ * explicit replace keeps the fold independent of that). */
+function foldCustomKey(k) {
+  return k.replace(/ſ/g, 's').replace(/K/g, 'k').toLowerCase();
+}
+function assertNoCaseVariantKeys(value, pathLabel, depth, inHeaderMap) {
   if ((depth || 0) > 200) {
     throw new Error('Custom config refused: JSON nested deeper than 200 levels at ' +
       (pathLabel || 'the top level') + ' — Ember cannot gate it safely.');
@@ -3745,9 +3773,19 @@ function assertNoCaseVariantKeys(value, pathLabel, depth) {
     return;
   }
   if (!isPlainJsonObject(value)) return;
-  const seen = new Map(); // lowercase -> first spelling
+  const seen = new Map(); // folded -> first spelling
   for (const k of Object.keys(value)) {
-    const lower = k.toLowerCase();
+    /* F4 B-1R: no Xray key is non-ASCII; a unicode key can
+     * only be a Go-fold disguise (ſ/Kelvin) or meaningless.
+     * Refuse by name everywhere, header maps included. */
+    if (/[^\x00-\x7F]/.test(k)) {
+      throw new Error('Custom config refused: key "' + k.slice(0, 80) + '" at ' +
+        (pathLabel || 'the top level') + ' contains non-ASCII characters — ' +
+        'the core folds some of them onto real Xray keys (long s onto "s", ' +
+        'the Kelvin sign onto "k"), so Ember cannot gate it safely. ' +
+        'Spell keys in plain ASCII, exactly as Xray documents them.');
+    }
+    const lower = foldCustomKey(k);
     const first = seen.get(lower);
     if (first !== undefined && first !== k) {
       throw new Error('Custom config refused: "' + first.slice(0, 80) + '" and "' +
@@ -3756,17 +3794,35 @@ function assertNoCaseVariantKeys(value, pathLabel, depth) {
         'case-insensitively, so Ember cannot gate it safely. Keep one exact spelling.');
     }
     seen.set(lower, k);
-    const canonical = CUSTOM_KNOWN_KEYS.get(lower);
-    if (canonical && canonical !== k) {
-      throw new Error('Custom config refused: key "' + k.slice(0, 80) + '" at ' +
-        (pathLabel || 'the top level') + ' is a case variant of the Xray key "' +
-        canonical + '" — the core matches keys case-insensitively, so Ember ' +
-        'cannot gate it safely. Spell it exactly "' + canonical + '".');
+    /* F4 Low: immediate "headers" keys are free-form HTTP
+     * header names ("Path", "Host", …), exempt from the
+     * known-key walk; duplicates/non-ASCII above still bite. */
+    if (!inHeaderMap) {
+      const canonical = CUSTOM_KNOWN_KEYS.get(lower);
+      if (canonical && canonical !== k) {
+        throw new Error('Custom config refused: key "' + k.slice(0, 80) + '" at ' +
+          (pathLabel || 'the top level') + ' is a case variant of the Xray key "' +
+          canonical + '" — the core matches keys case-insensitively, so Ember ' +
+          'cannot gate it safely. Spell it exactly "' + canonical + '".');
+      }
+      /* F4 M-1R: masterKeyLog writes TLS traffic secrets to
+       * an arbitrary path — refuse non-empty anywhere, like
+       * log.access. (A case/ſ variant already refused above;
+       * a header named masterKeyLog is just a header.) */
+      if (k === 'masterKeyLog') {
+        const v = value[k];
+        const nonEmpty = typeof v === 'string' ? !!v.trim() : !!v;
+        if (nonEmpty) {
+          throw new Error('Custom config refused: masterKeyLog is set at ' +
+            (pathLabel || 'the top level') + ' — it writes TLS traffic ' +
+            'secrets to a file. Remove "masterKeyLog" or set it to "" (privacy).');
+        }
+      }
     }
   }
   for (const k of Object.keys(value)) {
     assertNoCaseVariantKeys(value[k], pathLabel ? pathLabel + '.' + k : k,
-      (depth || 0) + 1);
+      (depth || 0) + 1, k === 'headers' && isPlainJsonObject(value[k]));
   }
 }
 /* BUILD 2064 fix F1 (L-d): a custom outbound rides Ember's
@@ -3814,12 +3870,44 @@ function assertCustomOutboundDialerProxy(raw) {
  * everything-else-default-direct is the same lie without a
  * universal rule. Legit split routing (geoip:ir -> direct
  * with a proxy default / universal proxy rule) builds.
- * Residual (documented, editor-visible): non-universal
- * tiling sets (IP halves, TLD enumerations under the FV-3
- * threshold, attrs-narrowed halves) can still cover most
- * traffic direct across several rules — the same recorded
- * class as FV-1..3/L-f; no finite check separates them from
- * a deliberate multi-country direct rule. */
+ * BUILD 2064 fix F4 (adversarial H-1R + tiling residual):
+ * (4) RE-ENTRY outbounds refuse by name before routing is
+ * even read: a "loopback" outbound (re-injects into the
+ * dispatcher under a chosen inboundTag, where a narrowed
+ * rule sends it freedom — binary-proven direct), and a
+ * socks/http outbound (flat settings.address/port, the
+ * 26.12.8 shape, or the removed servers[] shape) or a
+ * freedom settings.redirect addressed to loopback at one
+ * of this config's own inbound ports (proof inbound
+ * included) — dialling your own inbound is the same loop
+ * with a socket. A socks/http outbound to loopback at any
+ * OTHER port (a local proxy chain) and to any remote host
+ * builds. (5) TILING POOLING: direct rules that are
+ * universal in every dimension except the pooled one(s)
+ * are unioned — network x port as a grid (tcp-direct +
+ * udp-direct, port halves, and their mixes), sourcePort
+ * ranges, sniffed-protocol sets, destination-IP tokens
+ * and source-IP tokens (IP halves, attrs-narrowed or not:
+ * attrs count universal, as in ruleIsUniversal). A pooled
+ * union covering everything refuses by name.
+ * Residual (documented precisely, editor-visible): what
+ * pooling still cannot see — (i) DOMAIN tiling under the
+ * FV-3 probe threshold (TLD enumerations like
+ * regexp:\.[a-z]{2}$, domain:com/org/net/io sets): domain
+ * coverage is a probe heuristic, not a finite exact set,
+ * so pooled domain rules are not unioned; (ii) CROSS-
+ * dimension tilings outside the network x port grid
+ * (IP-half x network, domain-rule + IP-rule covering
+ * sniffed vs unsniffed traffic, protocol x port mixes);
+ * (iii) user-split rules (a "user" matcher cannot cover
+ * the no-auth proof/TUN inbound, so it cannot earn the
+ * proof by itself); (iv) inbound-split rules (covering
+ * every inbound means naming the proof inbound, refused
+ * by (2); an untagged proof inbound is matched by no
+ * inboundTag rule, and inboundTag:[""] collapses to
+ * universal, refused by (1)). Freedom-only configs still
+ * build — documented, editor-visible, direct-all preset
+ * parity. Same recorded class as FV-1..3/L-f. */
 function customRulePortRanges(spec) {
   const out = [];
   const toks = Array.isArray(spec) ? spec : [spec];
@@ -3832,8 +3920,71 @@ function customRulePortRanges(spec) {
   }
   return out;
 }
+/* F4 H-1R: loopback-dial test for outbound addresses —
+ * isLoopbackListen plus the wildcard forms a dial turns
+ * into loopback (0.0.0.0 / ::) and localhost spellings. */
+function isLoopbackDialAddress(address) {
+  const s = String(address == null ? '' : address).trim().toLowerCase()
+    .replace(/^\[(.*)\]$/, '$1');
+  return isLoopbackListen(s) || s === '0.0.0.0' || s === '::' ||
+    /^([a-z0-9-]+\.)*localhost\.?$/.test(s) ||
+    /* inet shorthand a Windows resolver may still honour:
+     * 127.1, bare 127, decimal/hex integer forms. */
+    /^127(\.\d{1,3}){0,3}$/.test(s) || /^\d{7,10}$/.test(s) ||
+    /^0x[0-9a-f]{7,8}$/.test(s);
+}
+/* F4 H-1R: refuse direct-capable re-entry outbounds.
+ * inboundPorts = this config's own inbound ports (proof
+ * inbound included for a full config; Ember's proof port
+ * for a custom outbound). */
+function assertNoReentryOutbounds(outbounds, inboundPorts) {
+  const ownPorts = new Set((inboundPorts || [])
+    .map(p => Number(p)).filter(p => Number.isInteger(p) && p >= 1 && p <= 65535));
+  for (const o of outbounds || []) {
+    if (!o || typeof o !== 'object') continue;
+    const proto = String(o.protocol || '').trim().toLowerCase();
+    const label = 'outbound "' + (o.tag || proto || '?') + '"';
+    if (proto === 'loopback') {
+      throw new Error('Custom config refused: ' + label + ' is a "loopback" ' +
+        'outbound — it re-injects traffic into the dispatcher under a chosen ' +
+        'inboundTag, where a narrowed rule can send it direct (freedom) while ' +
+        'the proof hosts ride the proxy. Remove the loopback outbound.');
+    }
+    const st = isPlainJsonObject(o.settings) ? o.settings : {};
+    const targets = [];
+    if (proto === 'socks' || proto === 'http') {
+      if (st.address !== undefined || st.port !== undefined) {
+        targets.push({ address: st.address, port: st.port });
+      }
+      if (Array.isArray(st.servers)) {
+        for (const srv of st.servers) {
+          if (srv && typeof srv === 'object') {
+            targets.push({ address: srv.address, port: srv.port });
+          }
+        }
+      }
+    }
+    if (proto === 'freedom' && typeof st.redirect === 'string' && st.redirect.trim()) {
+      const m = /^(?:\[(.+)\]|([^:]+)):(\d+)$/.exec(st.redirect.trim());
+      if (m) targets.push({ address: m[1] || m[2], port: Number(m[3]) });
+    }
+    for (const t of targets) {
+      if (isLoopbackDialAddress(t.address) && ownPorts.has(Number(t.port))) {
+        throw new Error('Custom config refused: ' + label + ' (' + proto + ') ' +
+          'dials loopback port ' + Number(t.port) + ', one of this config\'s ' +
+          'own inbound ports — traffic re-enters through that inbound, where ' +
+          'a narrowed rule can send it direct (freedom) while the proof hosts ' +
+          'ride the proxy. Point it at the real proxy, or remove it.');
+      }
+    }
+  }
+}
 function assertCustomRoutingNotDirectAll(cfg, proofTag) {
   const outbounds = Array.isArray(cfg.outbounds) ? cfg.outbounds : [];
+  /* F4 H-1R: re-entry outbounds refuse outright (the proof
+   * inbound is already in cfg.inbounds at this point). */
+  assertNoReentryOutbounds(outbounds,
+    (Array.isArray(cfg.inbounds) ? cfg.inbounds : []).map(ib => ib && ib.port));
   const byTag = new Map();
   for (const o of outbounds) if (o && o.tag) byTag.set(String(o.tag), o);
   const isDirectOutbound = (o, seen) => {
@@ -3926,6 +4077,100 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
         'profile with Ember\'s direct-all routing preset.');
     }
   });
+  /* F4 tiling pooling: union direct rules that are
+   * universal in every dimension except the pooled one(s).
+   * A rule narrowed in any other dimension (domain/IP/port/
+   * network/protocol/source/sourcePort, inboundTag, user)
+   * is ineligible — cross-dimension tilings outside the
+   * network x port grid stay the documented residual. */
+  const dimState = r => {
+    const portRanges = (r.port !== undefined && r.port !== null && String(r.port) !== '')
+      ? customRulePortRanges(r.port) : null;
+    const sourcePortRanges = (r.sourcePort !== undefined && r.sourcePort !== null &&
+      String(r.sourcePort) !== '') ? customRulePortRanges(r.sourcePort) : null;
+    return {
+      domain: ruleList(r.domain), ip: ruleList(r.ip), source: ruleList(r.source),
+      portRanges, portPresent: portRanges !== null,
+      sourcePortRanges, sourcePortPresent: sourcePortRanges !== null,
+      network: ruleList(r.network).map(s => s.toLowerCase()),
+      protocol: ruleList(r.protocol).map(s => s.toLowerCase()),
+      inboundTag: ruleList(r.inboundTag), user: ruleList(r.user),
+    };
+  };
+  const universalExcept = (d, except) => {
+    const ok = (name, present, universal) =>
+      except.includes(name) || !present || universal;
+    return ok('domain', d.domain.length > 0, domainTokensCoverAll(d.domain)) &&
+      ok('ip', d.ip.length > 0, ipTokensCoverAll(d.ip)) &&
+      ok('source', d.source.length > 0, ipTokensCoverAll(d.source)) &&
+      ok('port', d.portPresent, !!d.portRanges && portRangesCoverAll(d.portRanges)) &&
+      ok('sourcePort', d.sourcePortPresent,
+        !!d.sourcePortRanges && portRangesCoverAll(d.sourcePortRanges)) &&
+      ok('network', d.network.length > 0,
+        d.network.includes('tcp') && d.network.includes('udp')) &&
+      ok('protocol', d.protocol.length > 0,
+        ROUTING_PROTOCOLS.every(x => d.protocol.includes(x))) &&
+      d.inboundTag.length === 0 && d.user.length === 0;
+    /* attrs: treated universal, exactly as ruleIsUniversal. */
+  };
+  const directDims = [];
+  rules.forEach((r, i) => {
+    if (isPlainJsonObject(r) && routesDirect(r)) {
+      directDims.push({ i: i + 1, d: dimState(r) });
+    }
+  });
+  const tilingRefusal = (what, members) => {
+    throw new Error('Custom config refused: routing rules ' +
+      members.map(m => m.i).join(', ') + ' together match all traffic (' +
+      what + ') and route it direct (freedom) — a tiled direct-all is still ' +
+      'direct-all, and Ember will not stamp Connected on it. Narrow the ' +
+      'rules (for example geoip:ir) with the proxy as the default, or use ' +
+      'a regular profile with Ember\'s direct-all routing preset.');
+  };
+  /* network x port grid: for each network, the port ranges
+   * of eligible rules covering it must tile 1-65535. */
+  {
+    const eligible = directDims.filter(m =>
+      universalExcept(m.d, ['network', 'port']) &&
+      m.d.network.every(n => n === 'tcp' || n === 'udp') &&
+      (!m.d.portPresent || m.d.portRanges));
+    const covered = net => {
+      const ranges = [];
+      for (const m of eligible) {
+        if (m.d.network.length && !m.d.network.includes(net)) continue;
+        if (m.d.portPresent) ranges.push(...m.d.portRanges);
+        else ranges.push({ lo: 1, hi: 65535 });
+      }
+      return portRangesCoverAll(ranges);
+    };
+    if (eligible.length > 1 && covered('tcp') && covered('udp')) {
+      tilingRefusal('network/port tiling', eligible);
+    }
+  }
+  /* Single-dimension unions: sourcePort, protocol, ip, source. */
+  {
+    const sp = directDims.filter(m => universalExcept(m.d, ['sourcePort']) &&
+      m.d.sourcePortPresent && m.d.sourcePortRanges);
+    if (sp.length > 1 &&
+        portRangesCoverAll(sp.flatMap(m => m.d.sourcePortRanges))) {
+      tilingRefusal('source-port tiling', sp);
+    }
+    const pr = directDims.filter(m => universalExcept(m.d, ['protocol']) &&
+      m.d.protocol.length > 0);
+    if (pr.length > 1 && ROUTING_PROTOCOLS.every(x =>
+        pr.some(m => m.d.protocol.includes(x)))) {
+      tilingRefusal('sniffed-protocol tiling', pr);
+    }
+    for (const dim of ['ip', 'source']) {
+      const members = directDims.filter(m =>
+        universalExcept(m.d, [dim]) && m.d[dim].length > 0);
+      if (members.length > 1 &&
+          ipTokensCoverAll(members.flatMap(m => m.d[dim]))) {
+        tilingRefusal(dim === 'ip' ? 'destination-IP tiling' : 'source-IP tiling',
+          members);
+      }
+    }
+  }
   const first = outbounds[0];
   const hasProxyOutbound = outbounds.some(o => o &&
     !['freedom', 'blackhole', 'dns'].includes(String(o.protocol || '').toLowerCase()));
@@ -4090,6 +4335,11 @@ function buildCustomXrayConfig(profile, opts) {
     const rawOutbound = JSON.parse(profile.configText);
     assertNoCaseVariantKeys(rawOutbound, '');
     assertCustomOutboundDialerProxy(rawOutbound);
+    /* F4 H-1R: same re-entry class against Ember's own
+     * proof SOCKS inbound (loopback outbound, or a
+     * socks/http/freedom-redirect dial to 127.0.0.1 at the
+     * proof port, re-enters the generated config). */
+    assertNoReentryOutbounds([rawOutbound], [proofPort]);
     const config = buildXrayConfig(profile, o);
     const accounting = o.trafficAccounting !== false;
     return { config,

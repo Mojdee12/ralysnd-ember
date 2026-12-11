@@ -23,7 +23,7 @@ const srcRepo = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
 const ctrl = src('renderer/controllers.js');
 {
   const vStart = ctrl.indexOf('function normalizeExitIp'); // F2 M-1 helper rides the extraction
-  const vEnd = ctrl.indexOf('async function systemExitIp', vStart);
+  const vEnd = ctrl.indexOf('async function systemExitIps', vStart);
   check('L-10 verdict extractable', vStart >= 0 && vEnd > vStart);
   const verdict = eval(ctrl.slice(vStart, vEnd) + ';lanternProofVerdict');
   check('L-10 fetch failed -> fail',
@@ -43,8 +43,9 @@ const ctrl = src('renderer/controllers.js');
     verdict().ok === false && verdict({}).ok === false);
   /* Baseline acquisition: retry once + second vendor, by source
    * tripwire (the connect path itself needs the daemon). */
-  check('L-10 baseline retried once pre-connect',
-    /let baselineIp = await systemExitIp\(6000\);\s*\n\s*if \(!baselineIp && !this\._gen\.stale\(gen\)\) baselineIp = await systemExitIp\(6000\);/.test(ctrl));
+  check('F4 M-2R baseline per-family, retried once when no family learned',
+    /let baselineIps = await systemExitIps\(6000\);\s*\n\s*if \(!baselineIps\[4\] && !baselineIps\[6\] && !this\._gen\.stale\(gen\)\) \{\s*\n\s*baselineIps = await systemExitIps\(6000\);/.test(ctrl) &&
+    ctrl.includes('const exitIps = await systemExitIps(12000);'));
   check('L-10 no fetch-only pass text remains',
     !ctrl.includes('no baseline exit IP to compare'));
   /* F2 adversarial M-1: cross-family / representation mismatch
@@ -69,40 +70,89 @@ const ctrl = src('renderer/controllers.js');
   check('F2 M-1 unparseable read -> fail unverified, never pass',
     verdict({ fetchOk: true, baselineIp: '999.1.1.1', exitIp: '5.6.7.8' }).ok === false &&
     verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: 'not-an-ip' }).ok === false);
+  /* F4 M-2R: dual-family baseline — v6 trace baseline + v4
+   * ipify baseline, v4 Lantern exit compares same-family. */
+  check('F4 M-2R v6+v4 baseline, v4 exit changed -> pass (systematic split fixed)',
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 4: '198.51.100.9' } }).ok === true);
+  check('F4 M-2R v6+v4 baseline, v4 exit == v4 baseline -> fail (direct)',
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 4: '203.0.113.7' } }).ok === false);
+  check('F4 M-2R one family changed + other unchanged -> fail (partial direct)',
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 6: '2001:db8::2', 4: '203.0.113.7' } }).ok === false &&
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 6: '2001:db8::1', 4: '198.51.100.9' } }).ok === false);
+  check('F4 M-2R both families changed -> pass; v6-only pair changed -> pass',
+    verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1', 4: '203.0.113.7' },
+      exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).ok === true &&
+    verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
+      exitIps: { 6: '2001:db8::2', 4: '198.51.100.9' } }).ok === true);
+  check('F4 M-2R exit family has NO baseline -> fail unverified, never pass',
+    verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
+      exitIps: { 4: '198.51.100.9' } }).ok === false &&
+    /unverified, not changed/.test(verdict({ fetchOk: true,
+      baselineIps: { 6: '2001:db8::1' }, exitIps: { 4: '198.51.100.9' } }).reason) &&
+    verdict({ fetchOk: true, baselineIps: { 4: '203.0.113.7' },
+      exitIps: { 6: '2001:db8::2' } }).ok === false);
+  check('F4 M-2R empty baseline/exit maps -> fail by name',
+    verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: '1.2.3.4' } }).ok === false &&
+    verdict({ fetchOk: true, baselineIps: { 4: '1.2.3.4' }, exitIps: {} }).ok === false &&
+    verdict({ fetchOk: false, baselineIps: { 4: '1.2.3.4' },
+      exitIps: { 4: '5.6.7.8' } }).ok === false);
 }
 
-/* ---------- L-10: systemExitIp two vendors (real code) ---------- */
+/* ---------- L-10/F4 M-2R: systemExitIps per-family (real code) ---------- */
 (async () => {
-  const sStart = ctrl.indexOf('async function systemExitIp');
+  const sStart = ctrl.indexOf('async function systemExitIps');
   const sEnd = ctrl.indexOf('const LANTERN_CONNECT_BUDGET_MS', sStart);
   const calls = [];
-  let answers = [];
+  let answers = {};
   const sandbox = {
     console,
     EXIT_IP_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace',
     EXIT_IP_FALLBACK_URL: 'https://api.ipify.org',
     sleep: () => new Promise(r => setTimeout(r, 1)),
-    apiPost: async (url, body) => { calls.push(body.url); return answers.shift() || null; },
+    apiPost: async (url, body) => { calls.push(body.url); return answers[body.url] || null; },
   };
   vm.createContext(sandbox);
-  vm.runInContext(ctrl.slice(sStart, sEnd), sandbox, { filename: 'systemExitIp.js' });
-  const systemExitIp = sandbox.systemExitIp;
+  /* normalizeExitIp rides along (systemExitIps uses it). */
+  const nStart = ctrl.indexOf('function normalizeExitIp');
+  const nEnd = ctrl.indexOf('function lanternProofVerdict', nStart);
+  vm.runInContext(ctrl.slice(nStart, nEnd), sandbox, { filename: 'normalizeExitIp.js' });
+  vm.runInContext(ctrl.slice(sStart, sEnd), sandbox, { filename: 'systemExitIps.js' });
+  const systemExitIps = sandbox.systemExitIps;
+  const TRACE = 'https://www.cloudflare.com/cdn-cgi/trace';
+  const IPIFY = 'https://api.ipify.org';
 
   calls.length = 0;
-  answers = [{ ok: true, text: 'fl=1\nip=9.9.9.9\nloc=DE\n' }];
-  check('L-10 vendor 1 trace IP parsed, vendor 2 not needed',
-    (await systemExitIp(6000)) === '9.9.9.9' && calls.length === 1, calls.join(','));
+  answers = { [TRACE]: { ok: true, text: 'fl=1\nip=2001:db8::1\nloc=DE\n' },
+    [IPIFY]: { ok: true, text: '203.0.113.7\n' } };
+  const both = await systemExitIps(6000);
+  check('F4 M-2R trace v6 + ipify v4 -> both families learned, both vendors asked',
+    both[6] === '2001:db8::1' && both[4] === '203.0.113.7' && calls.length === 2,
+    JSON.stringify(both) + ' ' + calls.join(','));
 
-  calls.length = 0;
-  answers = [{ ok: false }, { ok: true, text: '8.8.4.4\n' }];
-  check('L-10 vendor 1 fails -> vendor 2 bare IP parsed',
-    (await systemExitIp(6000)) === '8.8.4.4' && calls.length === 2 &&
-    calls[1] === 'https://api.ipify.org', calls.join(','));
+  answers = { [TRACE]: { ok: true, text: 'ip=9.9.9.9\n' },
+    [IPIFY]: { ok: true, text: '8.8.4.4\n' } };
+  const v4only = await systemExitIps(6000);
+  check('F4 M-2R trace v4 wins its family (same vendor preference as exit read)',
+    v4only[4] === '9.9.9.9' && !v4only[6], JSON.stringify(v4only));
 
-  calls.length = 0;
-  answers = [{ ok: false }, { ok: true, text: 'not-an-ip' }];
-  check('L-10 both vendors fail/garbage -> null (proof then fails by name)',
-    (await systemExitIp(6000)) === null && calls.length === 2);
+  answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: '8.8.4.4\n' } };
+  const fallback = await systemExitIps(6000);
+  check('L-10 vendor 1 fails -> vendor 2 bare IP still learned',
+    fallback[4] === '8.8.4.4' && !fallback[6], JSON.stringify(fallback));
+
+  answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: 'not-an-ip' } };
+  const none = await systemExitIps(6000);
+  check('L-10 both vendors fail/garbage -> {} (proof then fails by name)',
+    !none[4] && !none[6], JSON.stringify(none));
 
   /* ---------- L-5: plain restore resets omitted sections ---------- */
   const profilesSandbox = { console, URL, URLSearchParams, TextDecoder, TextEncoder,
