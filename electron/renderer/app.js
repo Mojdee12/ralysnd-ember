@@ -2824,7 +2824,7 @@ function injectPoolChainRow() {
       '<div class="pchips">' + stratChip('leastPing') + stratChip('leastLoad') + stratChip('random') + stratChip('roundRobin') + '</div>' +
       '<div class="kv"><span class="k">Pool size</span><span class="v" id="pool-count" style="cursor:pointer">up to ' + count + ' ›</span></div>' +
       '<div class="kv"><span class="k">Pool source</span><span class="v" id="pool-source" style="cursor:pointer">' +
-        esc(subId ? (subRec ? subRec.name : subId) : 'Selected config\'s subscription') + ' ›</span></div>' +
+        esc(subId ? (subRec ? subRec.name : subId) : 'Selected config\'s sub') + ' ›</span></div>' +
       '<div class="srow" style="justify-content:space-between"><div><div class="t">Pool carries all traffic</div>' +
       '<div class="d note">Off = the pool serves only routing rules with a balancer tag; the selected config carries the rest.</div></div>' +
       '<span class="tgl' + (settingGet('poolCatchAll') !== false ? ' on' : '') + '" id="pool-catchall" style="cursor:pointer"></span></div>' +
