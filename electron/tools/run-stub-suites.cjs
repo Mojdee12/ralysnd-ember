@@ -106,6 +106,8 @@ const SUITES = [
   // suite and runs wherever the build is verified).
   'build2062-stub-test.cjs',
   'build2063-wa-stub-test.cjs',
+  'build2063-wb-stub-test.cjs', // BUILD 2063 (W-B STRICTC-1/P-1; registration added W-F, suite already green)
+  'build2063-wd-stub-test.cjs', // BUILD 2063 (W-D C-1..C-5/K-1/K-2; registration added W-F)
   'build2063-we-stub-test.cjs',
   'build2063-wc-stub-test.cjs', // BUILD 2063 (W-C F-1/F-2/F-3 editors + share/QR)
   'build2063-wf-stub-test.cjs', // BUILD 2063 (W-F F-4/F-5/NEW-2/NEW-5/H-4/lows/bump)
