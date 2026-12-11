@@ -1657,6 +1657,9 @@ function buildXrayConfig(profile, opts) {
     ? o.pool.strategy : 'leastPing';
   const poolTag = (o.pool && typeof o.pool.tag === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(o.pool.tag))
     ? o.pool.tag : POOL_TAG;
+  if (poolOn && poolProfiles.length < 2) {
+    throw new Error('Balancer pool needs at least 2 profiles to balance between — add another measured profile or turn the pool off');
+  }
   if (poolProfiles.length > POOL_MAX_MEMBERS) {
     throw new Error('Balancer pool has ' + poolProfiles.length + ' profiles — the limit is ' + POOL_MAX_MEMBERS + ' (each member is probed by the observatory)');
   }
