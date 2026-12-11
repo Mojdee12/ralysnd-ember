@@ -633,6 +633,30 @@ async function syncSubsProfilesToStore() {
    * Orphaned entries are swept by persistProfiles' backstop. */
   await persistProfiles();
   if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
+  /* BUILD 2064 (L-2): persist each fetched quota on its store
+   * record — built-ins included (a record is created for a
+   * built-in only when its panel actually sent a header, so
+   * no phantom records appear). A fetch with no header clears
+   * a stale quota. Only subs fetched this session (group with
+   * updatedAt) write; untouched subs keep their record. */
+  let quotaTouched = false;
+  const quotaGroups = (typeof S.subscriptionGroups === 'function') ? (S.subscriptionGroups() || []) : [];
+  for (const sub of S.allSubscriptions()) {
+    const grp = quotaGroups.find(g => g.id === sub.id) || null;
+    if (grp && grp.updatedAt) {
+      let rec = (store.subscriptions || []).find(x => x && x.id === sub.id);
+      if (!rec && grp.quota) {
+        rec = normalizeSubscription({ id: sub.id, name: sub.name, updatedAt: grp.updatedAt,
+          hwid: '', autoUpdate: false, lastFetchedAt: grp.updatedAt });
+        store.subscriptions = [...(store.subscriptions || []), rec];
+      }
+      if (rec && JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null)) {
+        rec.quota = grp.quota || null;
+        quotaTouched = true;
+      }
+    }
+  }
+  if (quotaTouched) await persistSubscriptions();
   if (currentScreen === 'servers') renderServersPage();
   return added;
 }
@@ -694,6 +718,9 @@ function normalizeSubscription(s) {
   if (s.nextAutoAt === undefined) s.nextAutoAt = 0;
   if (s.autoFailures === undefined) s.autoFailures = 0;
   if (s.lastAutoError === undefined) s.lastAutoError = '';
+  /* BUILD 2064 (L-2): panel quota/expiry from the last fetch's
+   * subscription-userinfo header; null = none reported. */
+  if (s.quota === undefined) s.quota = null;
   return s;
 }
 async function fetchSubscriptionBody(url, hwid, opts) {
@@ -705,7 +732,11 @@ async function fetchSubscriptionBody(url, hwid, opts) {
   if (o.pin || o.fallbackUrl) {
     try {
       const r = await CTRLS.svc('v2ray.fetchSubscription', { url, hwid: hwid || '', pin: o.pin || '', fallbackUrl: o.fallbackUrl || '', fallbackPin: o.fallbackPin || '' });
-      if (r && typeof r.text === 'string') return r.text;
+      /* BUILD 2064 (L-2): {text, quota} — quota parsed from the
+       * host fetch's subscription-userinfo header. */
+      if (r && typeof r.text === 'string') {
+        return { text: r.text, quota: EP.parseSubscriptionUserinfo(r.subscriptionUserinfo) };
+      }
       throw new Error('Subscription fetch returned no text');
     } catch (e) {
       const m = String((e && e.message) || e);
@@ -719,7 +750,9 @@ async function fetchSubscriptionBody(url, hwid, opts) {
   const headers = hwid ? { 'x-hwid': hwid } : undefined;
   const r = await apiPost('/api/net/fetch-text', { url, headers });
   if (!r.ok) throw new Error('Subscription fetch failed: ' + r.error);
-  return r.text;
+  /* BUILD 2064 (L-2): main surfaces only subscription-userinfo. */
+  const hdr = r.headers && (r.headers['subscription-userinfo'] || r.headers['Subscription-Userinfo']);
+  return { text: r.text, quota: EP.parseSubscriptionUserinfo(hdr) };
 }
 /* BUILD 2062 (B-3): subscription URLs may carry tokens, so they are
  * credentials too — they live in the DPAPI vault under 'suburl:<id>'
@@ -827,7 +860,12 @@ async function importSubscription(url, existing) {
   if (!url) url = await subscriptionUrl(sub);
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const fallbackUrl = await subscriptionFallbackUrl(sub);
-  const body = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl, fallbackPin: sub.fallbackPin || '' });
+  const fetchedSub = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl, fallbackPin: sub.fallbackPin || '' });
+  const body = fetchedSub.text;
+  /* BUILD 2064 (L-2): persist the panel quota on the record; a
+   * fetch with no header clears a stale quota instead of
+   * presenting it as current. */
+  sub.quota = fetchedSub.quota || null;
   const { profiles, errors, duplicates } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
@@ -909,6 +947,16 @@ async function syncOneSubToStore(subId) {
   }
   await persistProfiles(); // NEW-1 vault split; M-R10 persist before delete
   if (old.length) await deleteManyProfileCredentials(old.map(x => x.id));
+  /* BUILD 2064 (L-2): quota from the auto-update fetch. */
+  const grp = (typeof S.subscriptionGroups === 'function')
+    ? (S.subscriptionGroups() || []).find(g => g.id === subId) : null;
+  if (grp && grp.updatedAt) {
+    const rec = (store.subscriptions || []).find(x => x && x.id === subId);
+    if (rec && JSON.stringify(rec.quota || null) !== JSON.stringify(grp.quota || null)) {
+      rec.quota = grp.quota || null;
+      await persistSubscriptions();
+    }
+  }
   return fresh.length;
 }
 async function autoUpdateOneSubscription(rec) {
@@ -1730,8 +1778,15 @@ async function paintV2raySubs() {
         (autoRec.nextAutoAt ? ', next ' + fmtTime(autoRec.nextAutoAt) : '') +
         (autoRec.autoFailures ? ' \u00b7 ' + autoRec.autoFailures + ' failed attempt(s), backing off' : '')
       : '';
+    /* BUILD 2064 (L-2): quota/expiry from the panel header —
+     * live group first, persisted record as the boot fallback;
+     * no header ever = no quota text (never invented). */
+    const quotaRec = (store.subscriptions || []).find(x => x && x.id === g.id);
+    const quotaText = EP.subscriptionQuotaText(g.quota || (quotaRec && quotaRec.quota) || null, Date.now());
     const meta = (g.profiles || []).length + ' server' + ((g.profiles || []).length === 1 ? '' : 's') +
-      ' \u00b7 Updated ' + fmtTime(g.updatedAt) + autoMeta + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
+      ' \u00b7 Updated ' + fmtTime(g.updatedAt) + autoMeta +
+      (quotaText ? ' \u00b7 ' + esc(quotaText) : '') +
+      (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
     const foot = '<div class="sgfoot"><span>Best: ' + (g.best ? '<b>' + esc(g.best.name) + ' \u2014 ' + g.best.ms + ' ms</b>' : '<b>not measured yet</b>') +
       '</span><span>' + (extra ? '+' + extra + ' more in Servers' : 'Servers holds the full list') + '</span></div>';
     /* BUILD 2063 (P-1/NEW-4): while this subscription's ping run is
@@ -5384,7 +5439,76 @@ function injectAdvancedRows() {
     paint443();
   };
 }
+/* BUILD 2064 (L-1): geo data row in the Routing card (win-fresh
+ * srow shape, injected like injectAdvancedRows). User-initiated
+ * only: nothing fetches until Update is clicked; the status line
+ * is read from the host (bundled vs updated + date) and the copy
+ * states the update applies on the next connect. Reset returns
+ * to the bundled pair. */
+function injectGeoRows() {
+  const card = findCard('Routing');
+  if (!card || card.querySelector('#geo-update-row')) return;
+  const row = document.createElement('div');
+  row.className = 'srow'; row.id = 'geo-update-row';
+  row.innerHTML = '<div><div class="t">Geo data (geoip / geosite)</div>' +
+    '<div class="d" id="geo-status-line">Checking geo data status…</div></div>' +
+    '<span class="val" style="cursor:pointer">Update ›</span>';
+  card.appendChild(row);
+  const resetRow = document.createElement('div');
+  resetRow.className = 'srow'; resetRow.id = 'geo-reset-row';
+  resetRow.innerHTML = '<div><div class="t">Reset geo data to bundled</div>' +
+    '<div class="d">Deletes the updated geoip/geosite pair; the pair shipped with the app is used again from the next connect.</div></div>' +
+    '<span class="val" style="cursor:pointer">Reset ›</span>';
+  card.appendChild(resetRow);
+  const line = row.querySelector('#geo-status-line');
+  const paint = (st) => {
+    if (!st) { line.textContent = 'Geo data status is unavailable in this build.'; return; }
+    if (st.source === 'updated') {
+      const when = st.updatedAt ? new Date(st.updatedAt).toISOString().slice(0, 10) : 'unknown date';
+      line.textContent = 'Updated geo data ' + (st.version || '') + ' · downloaded ' + when +
+        ' · applies on the next connect.';
+    } else {
+      line.textContent = st.detail || 'Bundled geo data is in use.';
+    }
+  };
+  const refresh = async () => { try { paint(await apiGet('/api/geo/status')); } catch (e) { paint(null); } };
+  refresh();
+  let busy = false;
+  const runUpdate = async () => {
+    if (busy) return;
+    busy = true;
+    const val = row.querySelector('.val');
+    const old = val.textContent;
+    val.textContent = 'Updating…';
+    line.textContent = 'Downloading the pinned geo data release and verifying it…';
+    try {
+      const st = await apiPost('/api/geo/update', {});
+      paint(st);
+      showSvcNote('Geo data updated (' + (st.version || '') + ')' +
+        (st.coreTest === 'passed' ? ', verified by the Xray core' : '') +
+        ' — it applies on the next connect.');
+    } catch (e) {
+      showSvcError(e);
+      await refresh();
+    } finally { busy = false; val.textContent = old; }
+  };
+  row.style.cursor = 'pointer';
+  row.onclick = () => { runUpdate().catch(e => showSvcError(e)); };
+  const runReset = async () => {
+    if (busy) return;
+    busy = true;
+    try {
+      const st = await apiPost('/api/geo/reset', {});
+      paint(st);
+      showSvcNote('Geo data reset to the bundled pair — it applies on the next connect.');
+    } catch (e) { showSvcError(e); }
+    finally { busy = false; }
+  };
+  resetRow.style.cursor = 'pointer';
+  resetRow.onclick = () => { runReset().catch(e => showSvcError(e)); };
+}
 function wireSettingsPage() {
+  injectGeoRows(); // BUILD 2064 (L-1): geo data update + reset rows
   injectRoutingRulesRow(); // BUILD 2063 (F-1): custom-rules row + editor in the Routing card
   injectPoolChainRow(); // BUILD 2063 (F-5): balancer pool + proxy chain panel
   injectAdvancedRows(); // BUILD 2063 (W-F): HTTP port + mux xudp rows
@@ -5489,7 +5613,7 @@ function wireSettingsPage() {
   });
   /* --- chevron .val rows, per card --- */
   document.querySelectorAll('#app .srow').forEach(row => {
-    if (['custom-rules-row', 'pool-chain-row', 'http-port-row', 'mux-xudp-row', 'mux-udp443-row'].includes(row.id)) return; // BUILD 2063 (F-1/F-5/W-F): self-wired injected rows
+    if (['custom-rules-row', 'pool-chain-row', 'http-port-row', 'mux-xudp-row', 'mux-udp443-row', 'geo-update-row', 'geo-reset-row'].includes(row.id)) return; // BUILD 2064 (L-1) geo rows self-wired // BUILD 2063 (F-1/F-5/W-F): self-wired injected rows
     if (row.closest('.engine-section')) return; // wired by wireEngineSection
     const card = cardTitleOf(row);
     if (card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
@@ -5991,7 +6115,7 @@ function speedResultText(r) {
 }
 
 /* ---------- Servers page (B-3/H-5) ---------- */
-const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria2: 'Hysteria2' };
+const PROTO_LABEL = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan', ss: 'Shadowsocks', hysteria: 'Hysteria', hysteria2: 'Hysteria2' }; // BUILD 2064 (L-3)
 function protoGlyph(p) { return (PROTO_LABEL[p.protocol] || p.protocol || '??').slice(0, 2).toUpperCase(); }
 /* BUILD 2060 win-fresh (P20): security display label for the subs rows
  * (sample: TLS, Reality — never the raw lowercase value). */
@@ -6438,7 +6562,7 @@ function wireServersPage() {
         { label: 'Sort: fastest first' + (settingGet('serversSort') === 'fastest' ? ' ✓' : ''),
           fn: async () => { await persistSetting('serversSort', 'fastest'); renderServersPage(); } },
         { label: 'All protocols', fn: () => { serversFilter = 'all'; renderServersPage(); } }];
-      for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria2', 'hysteria2']]) {
+      for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria', 'hysteria'], ['Hysteria2', 'hysteria2']]) {
         items.push({ label, fn: () => { serversFilter = key; renderServersPage(); } });
       }
       showMenu(b, items);

@@ -738,6 +738,10 @@ async function svc(method, params) {
     case 'v2ray.speedTest': return apiPost('/api/v2ray/speed-test', p);
     case 'v2ray.validateConfig': return apiPost('/api/v2ray/validate-config', p);
     case 'v2ray.readStats': return apiPost('/api/v2ray/stats', p);
+    /* BUILD 2064 (L-1): geo data update verbs. */
+    case 'geo.status': return apiGet('/api/geo/status');
+    case 'geo.update': return apiPost('/api/geo/update', p);
+    case 'geo.reset': return apiPost('/api/geo/reset', p);
     case 'shell.log': return apiPost('/api/shell/log', p);
     case 'shell.logTail': return apiGet('/api/shell/log-tail');
     default: throw new Error('Unknown service method: ' + method);

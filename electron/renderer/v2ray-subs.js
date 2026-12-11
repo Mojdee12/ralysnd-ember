@@ -278,7 +278,8 @@
         var vr = await svc('v2ray.fetchSubscription', { url: url, pin: pin, fallbackUrl: fallbackUrl, fallbackPin: (sub && sub.fallbackPin) || '' });
         var vtext = (vr && vr.text) || '';
         if (!vtext) throw new Error(sub.name + ': subscription fetch returned no text');
-        return vtext;
+        /* BUILD 2064 (L-2): quota from the host fetch's header. */
+        return { text: vtext, quota: P && P.parseSubscriptionUserinfo ? P.parseSubscriptionUserinfo(vr.subscriptionUserinfo) : null };
       } catch (e) {
         if (!isMissingRouteError(e)) throw e;
         throw new Error(sub.name + ': certificate pin / fallback URL cannot be checked — the host fetch is not available in this build');
@@ -287,26 +288,30 @@
     var r = await apiPost('/api/net/fetch-text', { url: url });
     var text = (r && (r.text || r.body)) || '';
     if (!text) throw new Error(sub.name + ': subscription fetch returned no text');
-    return text;
+    /* BUILD 2064 (L-2): quota from the fetch-text headers (main
+     * surfaces only subscription-userinfo). */
+    var hdr = r && r.headers && (r.headers['subscription-userinfo'] || r.headers['Subscription-Userinfo']);
+    return { text: text, quota: P && P.parseSubscriptionUserinfo ? P.parseSubscriptionUserinfo(hdr) : null };
   }
 
   async function updateSubscription(id) {
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var sub = findSubscription(id);
     if (!sub) throw new Error('No such subscription: ' + String(id));
-    var body = await fetchBody(sub);
+    var fetched = await fetchBody(sub);
+    var body = fetched.text;
     var parsed = P.parseSubscriptionBody(body);
     var profiles = parsed.profiles.map(function (p) {
       p.subId = sub.id;
       p.group = sub.name;
       return p;
     });
-    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0 };
+    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0, quota: fetched.quota || null }; // BUILD 2064 (L-2)
     /* BUILD 2062 (H-10): the fetched body's byte size rides the
      * result — the Update button's progress callback reports it
      * ("DarkPX: 1.2 MB → 2,143 configs"), so the first-run fetch
      * is visible instead of a bare "Updating…". */
-    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0, bytes: body.length };
+    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0, bytes: body.length, quota: fetched.quota || null }; // BUILD 2064 (L-2)
   }
 
   /* BUILD 2062 (H-10): onProgress (optional) is called per
@@ -380,6 +385,7 @@
         updatedAt: (rec && (rec.updatedAt || rec.lastFetchedAt)) || null,
         error: null,
         hydrated: true,
+        quota: (rec && rec.quota && typeof rec.quota === 'object') ? rec.quota : null, // BUILD 2064 (L-2)
       };
       hydrated += mine.length;
     });
@@ -860,6 +866,7 @@
         count: (m.profiles || []).length,
         updatedAt: m.updatedAt || null, error: m.error || null,
         lastPingAt: m.lastPingAt || null,
+        quota: m.quota || null, // BUILD 2064 (L-2)
         best: best ? { name: best.profile.name, ms: best.ms } : null,
         profiles: (m.profiles || []).map(function (p) {
           return {

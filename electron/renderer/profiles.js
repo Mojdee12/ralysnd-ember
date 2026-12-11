@@ -236,6 +236,40 @@ function parseHysteria2(u) {
   };
   return p;
 }
+/* BUILD 2064 (L-3): Hysteria v1 (hysteria://) via sing-box.
+ * Link shape (v2rayN/Hiddify): auth as userinfo or ?auth=,
+ * peer/sni, insecure, upmbps/downmbps (up/down aliases), obfs
+ * (the obfuscation string itself — a credential, vault-split),
+ * protocol udp|wechat-video|faketcp, alpn. Auth may be empty
+ * (a server without auth); everything else validates by name. */
+const HYSTERIA_PROTOCOLS = ['udp', 'wechat-video', 'faketcp'];
+function hysteriaMbps(v, label) {
+  if (v == null || v === '') return 0;
+  const n = Number(String(v).replace(/\s*mbps$/i, ''));
+  if (!Number.isFinite(n) || n < 0) throw new Error('Hysteria link has an invalid ' + label + ' value');
+  return Math.floor(n);
+}
+function parseHysteria(u) {
+  const q = Object.fromEntries(u.searchParams.entries());
+  const p = singboxBase(u, 'hysteria', 443);
+  const hyProtocol = String(q.protocol || 'udp').toLowerCase();
+  if (!HYSTERIA_PROTOCOLS.includes(hyProtocol)) {
+    throw new Error('Hysteria link protocol must be udp, wechat-video or faketcp (got "' + hyProtocol + '")');
+  }
+  p.security = 'tls';
+  p.params = {
+    auth: credOf(u) || q.auth || q['auth-str'] || '',
+    sni: q.peer || q.sni || '', alpn: (q.alpn || '').replace(/\\,/g, ','),
+    upMbps: hysteriaMbps(q.upmbps != null ? q.upmbps : q.up, 'upmbps'),
+    downMbps: hysteriaMbps(q.downmbps != null ? q.downmbps : q.down, 'downmbps'),
+    obfs: q.obfs || '', hyProtocol,
+    recvWindowConn: Number(q.recv_window_conn || q['recv-window-conn']) || 0,
+    recvWindow: Number(q.recv_window || q['recv-window']) || 0,
+    disableMtuDiscovery: truthyQ(q.disable_mtu_discovery ?? q['disable-mtu-discovery']),
+    allowInsecure: truthyQ(q.insecure) || truthyQ(q.allowInsecure) || truthyQ(q['skip-cert-verify']),
+  };
+  return p;
+}
 function parseTuic(u) {
   const uuid = decodeURIComponent(u.username || '');
   const password = decodeURIComponent(u.password || '');
@@ -442,7 +476,11 @@ function parseShadowTlsPlugin(plugin) {
  * electron/tools/build2063-wa-stub-test.cjs). Callers must persist
  * ONLY pub and vault the secrets under the credRef key
  * (app.js persistProfiles). */
-const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey',
+/* BUILD 2064 (L-3): 'auth' is Hysteria v1's credential; its
+ * 'obfs' string is credential-segment generic (collectExtra-
+ * Secrets) — both vault-split, proven by sentinel. (Hysteria2's
+ * obfs type name vaults+restores losslessly by the same rule.) */
+const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'psk', 'obfsPassword', 'quicKey', 'auth',
   'seed', 'username', 'path', 'serviceName', 'shortId', 'spiderX'];
 const CREDENTIAL_TOP_KEYS = ['link', 'configText', 'confText'];
 /* BUILD 2063 fix (H-R1/L-R1): credential-class is decided by
@@ -805,7 +843,7 @@ function parseLink(raw) {
   if (!link) throw new Error('Empty link');
   if (link.startsWith('vmess://')) return normalizeProfile(Object.assign(parseVmess(link), { id: newId(), link }));
   if (link.startsWith('vless://') || link.startsWith('trojan://') || link.startsWith('ss://') ||
-      link.startsWith('hy2://') || link.startsWith('hysteria2://') || link.startsWith('tuic://') ||
+      link.startsWith('hy2://') || link.startsWith('hysteria2://') || link.startsWith('hysteria://') || link.startsWith('tuic://') ||
       link.startsWith('naive+https://') || link.startsWith('naive://') ||
       link.startsWith('snell://') || link.startsWith('anytls://') ||
       link.startsWith('socks://') || link.startsWith('socks5://') || link.startsWith('socks4://') ||
@@ -816,6 +854,7 @@ function parseLink(raw) {
       : link.startsWith('trojan://') ? parseTrojan(u)
       : link.startsWith('ss://') ? parseSs(link)
       : (link.startsWith('hy2://') || link.startsWith('hysteria2://')) ? parseHysteria2(u)
+      : link.startsWith('hysteria://') ? parseHysteria(u)
       : link.startsWith('tuic://') ? parseTuic(u)
       : (link.startsWith('naive+https://') || link.startsWith('naive://')) ? parseNaive(u)
       : link.startsWith('snell://') ? parseSnell(u)
@@ -826,7 +865,7 @@ function parseLink(raw) {
       : parseMasque(u);
     return normalizeProfile(Object.assign(p, { id: newId(), link }));
   }
-  throw new Error('Unsupported link scheme (vless://, vmess://, trojan://, ss://, socks://, http://, wireguard://, masque://, hy2://, hysteria2://, tuic://, naive+https://, snell://, anytls:// only)');
+  throw new Error('Unsupported link scheme (vless://, vmess://, trojan://, ss://, socks://, http://, wireguard://, masque://, hy2://, hysteria2://, hysteria://, tuic://, naive+https://, snell://, anytls:// only)');
 }
 
 /* BUILD 2062 (H-1): subscription dedup. A duplicate is the
@@ -841,7 +880,7 @@ function dedupeProfiles(profiles) {
   let duplicates = 0;
   for (const p of (profiles || [])) {
     const pr = (p && p.params) || {};
-    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.username || ''].join('|');
+    const key = [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.auth || pr.username || ''].join('|');
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
     out.push(p);
@@ -1057,7 +1096,27 @@ function clashEntryToProfile(e) {
     const ui = b64EncodeText(String(e.cipher) + ':' + String(e.password));
     return parseLink('ss://' + ui + '@' + server + ':' + port + (name ? '#' + enc(name) : ''));
   }
-  if (type === 'hysteria2' || type === 'hysteria') {
+  /* BUILD 2064 (L-3): Clash type:hysteria is Hysteria v1 — it
+   * used to be silently built as Hysteria2 (wrong wire protocol).
+   * Fields: auth/auth-str, up/down, obfs, protocol, sni,
+   * skip-cert-verify, alpn, recv-window*. */
+  if (type === 'hysteria') {
+    const q = new URLSearchParams();
+    const auth = String(e.auth || e['auth-str'] || e.password || '');
+    if (sni) q.set('peer', sni);
+    if (e.alpn) q.set('alpn', Array.isArray(e.alpn) ? e.alpn.join(',') : String(e.alpn));
+    if (e.up != null && e.up !== '') q.set('upmbps', String(e.up));
+    if (e.down != null && e.down !== '') q.set('downmbps', String(e.down));
+    if (e.obfs) q.set('obfs', String(e.obfs));
+    if (e.protocol) q.set('protocol', String(e.protocol));
+    if (e['recv-window-conn']) q.set('recv_window_conn', String(e['recv-window-conn']));
+    if (e['recv-window']) q.set('recv_window', String(e['recv-window']));
+    if (e['disable-mtu-discovery']) q.set('disable_mtu_discovery', '1');
+    if (e['skip-cert-verify']) q.set('insecure', '1');
+    const qs = q.toString();
+    return parseLink('hysteria://' + (auth ? enc(auth) + '@' : '') + server + ':' + port + (qs ? '?' + qs : '') + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'hysteria2') {
     if (!e.password) throw new Error('no password');
     const q = new URLSearchParams();
     if (sni) q.set('sni', sni);
@@ -2582,6 +2641,41 @@ function singboxOutboundFor(p) {
     o.tls = singboxTlsBlock(pr, p.address, ['h3']);
     return o;
   }
+  if (p.protocol === 'hysteria') {
+    /* BUILD 2064 (L-3): sing-box outbound type hysteria (v1).
+     * auth_str only when set (auth-less servers exist); obfs is
+     * the plain obfuscation string in v1, not an object. */
+    const hyProtocol = String(pr.hyProtocol || 'udp').toLowerCase();
+    if (!HYSTERIA_PROTOCOLS.includes(hyProtocol)) {
+      throw new Error('This Hysteria config protocol must be udp, wechat-video or faketcp.');
+    }
+    /* sing-box's hysteria outbound has no wechat-video/faketcp
+     * transport (its network field is tcp/udp only) — refuse by
+     * name instead of silently dialling plain UDP to a server
+     * expecting the disguised transport. The field still parses
+     * and round-trips in share links for other clients. */
+    if (hyProtocol !== 'udp') {
+      throw new Error('This Hysteria config uses protocol "' + hyProtocol + '", which the sing-box core cannot run (udp only) — it cannot connect in Ember.');
+    }
+    /* sing-box marks up/down REQUIRED for hysteria; inventing a
+     * bandwidth would mis-shape congestion control, so a link
+     * without upmbps/downmbps fails here by name. */
+    if (!(pr.upMbps > 0) || !(pr.downMbps > 0)) {
+      throw new Error('This Hysteria config needs up/down bandwidth (upmbps/downmbps) — the sing-box core requires it.');
+    }
+    const o = Object.assign({ type: 'hysteria' }, base);
+    o.up_mbps = pr.upMbps;
+    o.down_mbps = pr.downMbps;
+    if (pr.obfs) o.obfs = pr.obfs;
+    if (pr.auth) o.auth_str = pr.auth;
+    if (pr.recvWindowConn > 0) o.recv_window_conn = pr.recvWindowConn;
+    if (pr.recvWindow > 0) o.recv_window = pr.recvWindow;
+    if (pr.disableMtuDiscovery) o.disable_mtu_discovery = true;
+    /* Hysteria v1's ALPN is 'hysteria' (Clash's default) when
+     * the link carries none. */
+    o.tls = singboxTlsBlock(pr, p.address, ['hysteria']);
+    return o;
+  }
   if (p.protocol === 'tuic') {
     if (!pr.uuid) throw new Error('This TUIC config has no UUID.');
     const o = Object.assign({ type: 'tuic' }, base, {
@@ -2724,6 +2818,63 @@ function buildSingboxConfig(profile, settings, opts) {
     cfg.route.default_domain_resolver = servers[0].tag;
   }
   return cfg;
+}
+
+/* ---------- subscription quota/expiry (BUILD 2064, L-2) ----------
+ * Panels (3x-ui / Marzban / Remnawave / Clash shape, PattNG
+ * SubscriptionInfoParser) report account state in the
+ * `subscription-userinfo` response header:
+ *   upload=<bytes>; download=<bytes>; total=<bytes>; expire=<unix s>
+ * parseSubscriptionUserinfo returns null when the header is absent
+ * or carries no recognised numeric field — the UI then shows NO
+ * quota, never an invented one. Malformed fields are ignored,
+ * negatives clamp to 0, an expire at/above 1e11 is epoch
+ * milliseconds and normalises to seconds (PattNG's threshold). */
+function parseSubscriptionUserinfo(header) {
+  const raw = String(header || '').trim();
+  if (!raw) return null;
+  const fields = {};
+  for (const part of raw.split(';')) {
+    const i = part.indexOf('=');
+    if (i <= 0) continue;
+    const key = part.slice(0, i).trim().toLowerCase();
+    if (!['upload', 'download', 'total', 'expire'].includes(key)) continue;
+    const n = Number(part.slice(i + 1).trim());
+    if (!Number.isFinite(n)) continue;
+    fields[key] = Math.max(0, Math.floor(n));
+  }
+  if (!Object.keys(fields).length) return null;
+  let expire = fields.expire || 0;
+  if (expire >= 100000000000) expire = Math.floor(expire / 1000);
+  return {
+    upload: fields.upload || 0, download: fields.download || 0,
+    total: fields.total || 0, expire,
+  };
+}
+function quotaBytesText(n) {
+  const v = Math.max(0, Number(n) || 0);
+  if (v < 1024) return v + ' B';
+  if (v < 1024 * 1024) return (v / 1024).toFixed(1) + ' KB';
+  if (v < 1024 * 1024 * 1024) return (v / (1024 * 1024)).toFixed(1) + ' MB';
+  return (v / (1024 * 1024 * 1024)).toFixed(2) + ' GB';
+}
+/* subscriptionQuotaText(quota, nowMs) -> '' when there is no quota
+ * to show; otherwise the honest card line: used/total (total 0 in
+ * a real header = the panel's unlimited), expiry date, EXPIRED. */
+function subscriptionQuotaText(quota, nowMs) {
+  if (!quota || typeof quota !== 'object') return '';
+  const used = (Number(quota.upload) || 0) + (Number(quota.download) || 0);
+  const total = Number(quota.total) || 0;
+  const expire = Number(quota.expire) || 0;
+  const parts = [];
+  parts.push('Used ' + quotaBytesText(used) + ' / ' + (total > 0 ? quotaBytesText(total) : 'unlimited'));
+  if (expire > 0) {
+    const d = new Date(expire * 1000);
+    const date = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') +
+      '-' + String(d.getUTCDate()).padStart(2, '0');
+    parts.push(expire * 1000 <= (Number(nowMs) || Date.now()) ? 'EXPIRED ' + date : 'expires ' + date);
+  }
+  return parts.join(' · ');
 }
 
 /* ---------- built-in subscriptions (BUILD 2060) ----------
@@ -2894,6 +3045,19 @@ function buildShareLink(p) {
     if (pr.downMbps) q.set('down', String(pr.downMbps));
     if (pr.allowInsecure) q.set('insecure', '1');
     return withQ('hysteria2://' + encodeURIComponent(pr.password || '') + '@' + p.address + ':' + p.port);
+  }
+  if (p.protocol === 'hysteria') {
+    if (pr.sni) q.set('peer', pr.sni);
+    if (pr.alpn) q.set('alpn', pr.alpn);
+    if (pr.upMbps) q.set('upmbps', String(pr.upMbps));
+    if (pr.downMbps) q.set('downmbps', String(pr.downMbps));
+    if (pr.obfs) q.set('obfs', pr.obfs);
+    if (pr.hyProtocol && pr.hyProtocol !== 'udp') q.set('protocol', pr.hyProtocol);
+    if (pr.recvWindowConn) q.set('recv_window_conn', String(pr.recvWindowConn));
+    if (pr.recvWindow) q.set('recv_window', String(pr.recvWindow));
+    if (pr.disableMtuDiscovery) q.set('disable_mtu_discovery', '1');
+    if (pr.allowInsecure) q.set('insecure', '1');
+    return withQ('hysteria://' + (pr.auth ? encodeURIComponent(pr.auth) + '@' : '') + p.address + ':' + p.port);
   }
   if (p.protocol === 'tuic') {
     if (pr.congestionControl) q.set('congestion_control', pr.congestionControl);
@@ -3113,12 +3277,12 @@ function parseMetricsVars(text) {
  *    can still fail on the wire, and the editor says so.
  *  - blankProfile(protocol) for manual add. */
 const PROFILE_PROTOCOLS = ['vless', 'vmess', 'trojan', 'ss', 'socks', 'http',
-  'wireguard', 'masque', 'hysteria2', 'tuic', 'naive', 'snell', 'anytls'];
+  'wireguard', 'masque', 'hysteria', 'hysteria2', 'tuic', 'naive', 'snell', 'anytls']; // BUILD 2064 (L-3)
 const PROFILE_PROTOCOL_LABELS = { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan',
   ss: 'Shadowsocks', socks: 'SOCKS', http: 'HTTP', wireguard: 'WireGuard',
-  masque: 'MASQUE', hysteria2: 'Hysteria2', tuic: 'TUIC', naive: 'NaiveProxy',
+  masque: 'MASQUE', hysteria: 'Hysteria', hysteria2: 'Hysteria2', tuic: 'TUIC', naive: 'NaiveProxy',
   snell: 'Snell', anytls: 'AnyTLS' };
-const SINGBOX_PROTOCOLS = ['hysteria2', 'tuic', 'naive', 'snell', 'anytls'];
+const SINGBOX_PROTOCOLS = ['hysteria', 'hysteria2', 'tuic', 'naive', 'snell', 'anytls']; // BUILD 2064 (L-3)
 function editorField(key, label, section, type, extra) {
   return Object.assign({ key, label, section, type: type || 'text' }, extra || {});
 }
@@ -3251,6 +3415,21 @@ function profileEditorFields(protocol) {
       F.push(editorField('alpn', 'ALPN', 'TLS', 'select', { options: [['h3', 'h3'], ['h2', 'h2']] }));
       F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
       streamAdvanced(); advanced(); break;
+    case 'hysteria': // BUILD 2064 (L-3)
+      server(null);
+      F.push(editorField('auth', 'Auth string (empty = no auth)', 'Credentials', 'password', { secret: true }));
+      F.push(editorField('sni', 'SNI / peer', 'TLS'));
+      F.push(editorField('alpn', 'ALPN', 'TLS'));
+      F.push(editorField('allowInsecure', 'Allow insecure', 'TLS', 'bool'));
+      F.push(editorField('hyProtocol', 'Protocol', 'Transport', 'select',
+        { options: [['udp', 'udp'], ['wechat-video', 'wechat-video'], ['faketcp', 'faketcp']] }));
+      F.push(editorField('obfs', 'Obfuscation string', 'Transport', 'password', { secret: true }));
+      F.push(editorField('upMbps', 'Up Mbps (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('downMbps', 'Down Mbps (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('recvWindowConn', 'Recv window conn (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('recvWindow', 'Recv window (0 = unset)', 'Transport', 'number'));
+      F.push(editorField('disableMtuDiscovery', 'Disable MTU discovery', 'Transport', 'bool'));
+      break;
     case 'hysteria2':
       server(null);
       F.push(editorField('password', 'Password', 'Credentials', 'password', { secret: true, required: true }));
@@ -3328,11 +3507,11 @@ function profileEditorValues(p) {
 function blankProfile(protocol) {
   const proto = PROFILE_PROTOCOLS.includes(protocol) ? protocol : 'vless';
   const ports = { vless: 443, vmess: 443, trojan: 443, ss: 8388, socks: 1080,
-    http: 8080, wireguard: 51820, masque: 443, hysteria2: 443, tuic: 443,
+    http: 8080, wireguard: 51820, masque: 443, hysteria: 443, hysteria2: 443, tuic: 443,
     naive: 443, snell: 443, anytls: 443 };
   const p = normalizeProfile({
     id: newId(), name: '', protocol: proto, address: '', port: ports[proto],
-    security: ['trojan', 'masque', 'hysteria2', 'tuic', 'naive', 'anytls'].includes(proto) ? 'tls' : 'none',
+    security: ['trojan', 'masque', 'hysteria', 'hysteria2', 'tuic', 'naive', 'anytls'].includes(proto) ? 'tls' : 'none',
     engine: SINGBOX_PROTOCOLS.includes(proto) ? 'singbox' : 'v2ray', group: '', params: {},
   });
   if (proto === 'vless') p.params = { uuid: '', encryption: 'none', flow: '', network: 'tcp' };
@@ -3341,6 +3520,7 @@ function blankProfile(protocol) {
   if (proto === 'wireguard') p.params = { secretKey: '', publicKey: '', mtu: 1420, reserved: '0,0,0' };
   if (proto === 'masque') p.params = { alpn: 'h3', network: 'masque' };
   if (proto === 'snell') p.params = { psk: '', version: 4 };
+  if (proto === 'hysteria') p.params = { auth: '', hyProtocol: 'udp' }; // BUILD 2064 (L-3)
   return p;
 }
 /* Merge editor values into a profile. Unknown params and
@@ -3427,10 +3607,13 @@ function validateProfile(p) {
   if (p.protocol === 'snell' && pr.version && (!Number.isInteger(pr.version) || pr.version < 1 || pr.version > 6)) {
     throw new Error('Snell version must be an integer in 1-6');
   }
+  if (p.protocol === 'hysteria' && pr.hyProtocol && !HYSTERIA_PROTOCOLS.includes(String(pr.hyProtocol).toLowerCase())) {
+    throw new Error('Hysteria protocol must be udp, wechat-video or faketcp');
+  }
   if (p.protocol === 'hysteria2' && pr.mport && !singboxServerPorts(pr.mport).length) {
     throw new Error('Hysteria2 port hopping (mport) is not a valid port list/range');
   }
-  for (const k of ['alterId', 'kcpMtu', 'kcpTti', 'tcpUserTimeout', 'upMbps', 'downMbps', 'insecureConcurrency']) {
+  for (const k of ['alterId', 'kcpMtu', 'kcpTti', 'tcpUserTimeout', 'upMbps', 'downMbps', 'insecureConcurrency', 'recvWindowConn', 'recvWindow']) {
     if (pr[k] != null && pr[k] !== '' && (!Number.isInteger(pr[k]) || pr[k] < 0)) {
       throw new Error(label + ' field ' + k + ' must be a non-negative integer');
     }
@@ -3450,4 +3633,5 @@ window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedup
   validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS, safeDisplayName,
   BALANCER_STRATEGIES, POOL_TAG, POOL_MEMBER_PREFIX, POOL_MAX_MEMBERS,
   profileEditorFields, profileEditorValues, applyProfileEdits, validateProfile, blankProfile,
-  PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS };
+  PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS,
+  parseSubscriptionUserinfo, subscriptionQuotaText };

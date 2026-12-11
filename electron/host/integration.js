@@ -311,7 +311,7 @@ function createSvcRouter(deps) {
   const v2rayCall = wrap('v2ray-manager', async (method, params) => {
     if (!cachedV2ray) {
       const { createV2rayManager } = require('./v2ray-manager');
-      cachedV2ray = createV2rayManager({ corePaths, job: deps.job || null }); // H-R3: ping cores join the kill-on-host-death job
+      cachedV2ray = createV2rayManager({ corePaths, job: deps.job || null, geoAssets: deps.geoAssets || null }); // H-R3 job; BUILD 2064 (L-1) geo env
     }
     const p = params || {};
     switch (method) {
@@ -410,6 +410,20 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown sysproxy method ' + String(method));
     }
   });
+  /* BUILD 2064 (L-1): geo.* — user-initiated geoip/geosite
+   * update (host/geo-assets.js). status is read-only; update
+   * fetches the pinned release zip; reset returns to bundled.
+   * No verb here runs on a timer or at boot. */
+  const geoCall = wrap('geo-assets', async (method) => {
+    const g = deps.geoAssets || null;
+    if (!g) throw new Error('geo: geo data update is not wired in this build');
+    switch (method) {
+      case 'geo.status': return g.status();
+      case 'geo.update': return g.update();
+      case 'geo.reset': return g.reset();
+      default: throw new Error('unknown geo method ' + String(method));
+    }
+  });
   return async function svcRouter(method, params) {
     if (typeof method !== 'string') throw new Error('unknown method ' + String(method));
     const family = method.split('.')[0];
@@ -419,6 +433,7 @@ function createSvcRouter(deps) {
       case 'v2ray': return v2rayCall(method, params);
       case 'killswitch': return killswitchCall(method, params);
       case 'sysproxy': return sysproxyCall(method, params);
+      case 'geo': return geoCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
   };

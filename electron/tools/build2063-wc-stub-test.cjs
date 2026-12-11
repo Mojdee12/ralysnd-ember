@@ -172,7 +172,7 @@ check('F-2 C-5 fields in schema (xhttpExtra/finalMask/ech/pcs/vcn/dialMode/tut/m
 /* ---- F-2: manual add per protocol ---- */
 const REQUIRED = { vless: { uuid: UUID }, vmess: { uuid: UUID }, trojan: { password: 'pw' },
   ss: { password: 'pw' }, socks: {}, http: {}, wireguard: { secretKey: 'SK', publicKey: 'PK' },
-  masque: {}, hysteria2: { password: 'pw' }, tuic: { uuid: UUID },
+  masque: {}, hysteria: { upMbps: 10, downMbps: 50 }, hysteria2: { password: 'pw' }, tuic: { uuid: UUID }, // BUILD 2064 (L-3): hysteria v1 manual add; sing-box requires up/down
   naive: { username: 'u', password: 'pw' }, snell: { psk: 'psk' }, anytls: { password: 'pw' } };
 for (const proto of P.PROFILE_PROTOCOLS) {
   const vals = P.profileEditorValues(P.blankProfile(proto));

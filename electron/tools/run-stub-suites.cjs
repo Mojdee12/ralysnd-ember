@@ -111,6 +111,7 @@ const SUITES = [
   'build2063-we-stub-test.cjs',
   'build2063-wc-stub-test.cjs', // BUILD 2063 (W-C F-1/F-2/F-3 editors + share/QR)
   'build2063-wf-stub-test.cjs', // BUILD 2063 (W-F F-4/F-5/NEW-2/NEW-5/H-4/lows/bump)
+  'build2064-wc-stub-test.cjs', // BUILD 2064 (W-C L-1 geo / L-2 quota / L-3 Hysteria v1)
   // HTTP contract suites (the ps1 runs http-api-contract
   // separately, deliberately outside the 52-count; the matrix
   // runs both — keep them here so one command is the sweep).

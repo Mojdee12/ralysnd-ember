@@ -41,6 +41,11 @@ const { createTestControl, isTestMode } = require('./host/test-control');
 const { createHttpApi } = require('./host/http-api');
 const { createBoundary, installUncaughtPolicy } = require('./host/manager-boundary');
 const { ProcManager } = require('./host/proc-manager');
+/* BUILD 2064 (L-1): geo user-asset update (pinned zip, hash-
+ * verified, atomic activate under userData/geo-assets). The
+ * userData dir is read lazily — the packaged setPath below runs
+ * after this construction. */
+const { createGeoAssets } = require('./host/geo-assets');
 const { TunManager } = require('./host/tun-manager');
 const { LanternManager, isLanternDataPath } = require('./host/lantern-manager');
 /* BUILD 2060 (engine phase): the Mozilla tailer is DELETED —
@@ -94,6 +99,7 @@ function logNoSystem(effect) {
 }
 const hostBoundary = createBoundary(hostLog);
 const corePaths = createCorePaths(appRoot());
+const geoAssets = createGeoAssets({ corePaths, userDataDir: () => app.getPath('userData') }); // BUILD 2064 (L-1)
 const jobBackend = createJobBackend({ log: hostLog });
 /* FIX ROUND 1 (W-1): the backend's availability is proven, not
  * announced — probe() loads koffi, creates/configures the job
@@ -135,7 +141,7 @@ const emitSvcEvent = (ev) => { try { if (typeof wsBroadcast === 'function') wsBr
  * mozillaStartViaDriver). proc-manager's emit sink is the
  * plain R-33 sink now. */
 const procManager = new ProcManager({
-  corePaths, log: hostLog, boundary: hostBoundary,
+  corePaths, log: hostLog, boundary: hostBoundary, geoAssets, // BUILD 2064 (L-1)
   job: jobBackend, reaper: createReaper({ log: hostLog }),
   emit: emitSvcEvent,
   /* R-07 exception + WS-B §5 item 1: Lantern paths are NEVER
@@ -372,7 +378,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
   }
 });
 const svcRouter = createSvcRouter({
-  corePaths, boundary: hostBoundary, job: jobBackend,
+  corePaths, boundary: hostBoundary, job: jobBackend, geoAssets, // BUILD 2064 (L-1)
   managers: { tun: tunManager, lantern: lanternManager },
   killswitchRun, sysproxyRun,
 });
@@ -1213,7 +1219,13 @@ async function fetchTextNet(opts) {
     if (!res.ok) { clearTimeout(timer); return { ok: false, error: 'HTTP ' + res.status }; }
     try {
       const text = await readBodyCapped(res, 8 * 1024 * 1024, ctl); // M-R11: timer covers body
-      return { ok: true, text };
+      /* BUILD 2064 (L-2): surface ONLY the subscription quota
+       * header to the renderer (its own subscription fetch);
+       * no other response header is exposed. */
+      const userinfo = res.headers && typeof res.headers.get === 'function'
+        ? res.headers.get('subscription-userinfo') : null;
+      return { ok: true, text,
+        headers: userinfo ? { 'subscription-userinfo': userinfo } : {} };
     } catch (e) {
       return { ok: false, error: /cap/.test(String(e.message || e)) ? 'Subscription body too large.' : String(e.message || e) };
     } finally { clearTimeout(timer); }
