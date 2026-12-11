@@ -163,6 +163,13 @@ check('APP-A version stamps are 2062 (templates + app.js)', !/v2061|BUILD 2061|>
     /const SOCKS_PROOF_FALLBACK_URL = 'https:\/\/www\.google\.com\/generate_204'/.test(ctrlSrc));
   check('REVIEW W-1 fetchThroughSocksProof tries the fallback before throwing (both hosts named in the error)',
     /SOCKS_PROOF_FALLBACK_URL/.test(ctrlSrc) && /failed on both proof hosts \(Cloudflare, Google\)/.test(ctrlSrc));
+  // ---------- BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches sing-box + Mozilla ----------
+  check('REVIEW W-2 both sing-box connect sites pass the Tunnel MTU (was dropped: tun.start defaulted to 0)',
+    (appSrc.match(/startWithConfig\(JSON\.stringify\(sbCfg, null, 1\), \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0, \.\.\.v2rayProofOpts\(20862\) \}\)/g) || []).length === 2);
+  check('REVIEW W-2 the Mozilla connect toggle passes the Tunnel MTU',
+    /await c\.toggle\(undefined, undefined, \{ proxyMode, mtu: Number\(settingGet\('tunnelMtu'\)\) \|\| 0 \}\);/.test(appSrc));
+  check('REVIEW W-2 ProcEngine forwards opts.mtu to tun.start (0 = Automatic -> service default 1400)',
+    /mtu: \(opts && Number\.isInteger\(opts\.mtu\)\) \? opts\.mtu : 0/.test(ctrlSrc));
 check('APP-A exit-IP probe exists (host verb + trace URL)', src('main.js').includes('fetchTextViaSocksNet') && src('host/http-api.js').includes("pattern: ['api', 'net', 'fetch-text-via-socks']") && src('renderer/controllers.js').includes('cdn-cgi/trace'));
 check('APP-A proof attaches exitIp, paint reads it', src('renderer/controllers.js').includes('r.exitIp') && appSrc.includes('__emberExitIp'));
 check('APP-A V2Ray has one merged Routing & DNS card', src('renderer/templates.json').includes('Routing &amp; DNS') && appSrc.includes("getElementById('v2ray-routing-val')") && appSrc.includes("getElementById('v2ray-dns-val')"));

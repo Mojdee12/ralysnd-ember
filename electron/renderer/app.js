@@ -1754,7 +1754,7 @@ async function startV2rayDonorFace() {
       clashSecret,
     });
     CTRLS.singbox.clashSecret = clashSecret;
-    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
+    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
   }
@@ -5864,7 +5864,7 @@ async function toggleConnect(engine) {
             clashSecret,
           });
           CTRLS.singbox.clashSecret = clashSecret;
-          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
+          await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
           refreshRailStates(); refreshConnectBar();
           return;
@@ -5927,7 +5927,11 @@ async function toggleConnect(engine) {
         refreshRailStates(); refreshConnectBar();
         return;
       }
-      await c.toggle(undefined, undefined, { proxyMode });
+      /* BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches
+       * Mozilla too — toggle forwards opts to ProcEngine.start,
+       * which forwards opts.mtu to tun.start. Without this the
+       * Settings row was dead for Mozilla (and for sing-box). */
+      await c.toggle(undefined, undefined, { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0 });
     } else {
       // mozilla disconnect (ProcEngine family)
       const ksWasConnected = wasConnected;
