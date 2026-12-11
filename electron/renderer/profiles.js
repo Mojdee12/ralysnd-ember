@@ -956,7 +956,12 @@ function streamSettings(p) {
     ss.security = security;
     const tls = {
       serverName: pr.sni || (security === 'tls' ? p.address : ''),
-      fingerprint: pr.fp || 'chrome',
+      /* BUILD 2063 (PattNG low): the uTLS fingerprint is emitted
+       * ONLY when the profile carries one (PattNG
+       * fingerPrint.nullIfBlank()) — forcing 'chrome' on every
+       * profile changed the wire shape of links that never asked
+       * for it. Absent = the core's own default. */
+      ...(pr.fp ? { fingerprint: pr.fp } : {}),
       /* K-1: allowInsecure=true is REMOVED in the v26.12.8 core
        * (error by name; pcs/vcn are the replacement). PattNG rule:
        * a pin present forces it off. Without a pin, fail the build
@@ -1351,12 +1356,22 @@ function parseDnsHostsText(text) {
  * meant to steer) and never silently applied. Disabled rules
  * are skipped at compile (the editor validates on save and
  * on enable, so a disabled invalid rule cannot sneak in).
- * Balancer tags compile to routing.balancers with a
- * single-outbound selector (['proxy']) until F-5 lands a
- * real pool — the editor says so; the core shape is real. */
+ * Balancer tags compile to routing.balancers. BUILD 2063
+ * (F-5): when a real pool is supplied (compileRoutingRules'
+ * second argument, from buildXrayConfig opts.pool) every
+ * balancer tag resolves to that pool — member-prefix
+ * selector, chosen strategy, fallbackTag = first member
+ * (PattNG handlePolicyGroupResolvedOutbound shape). With no
+ * pool enabled the selector stays the single selected
+ * outbound (['proxy']) and the editor says to enable the
+ * pool — never a silent claim of balancing. */
 const ROUTING_OUTBOUND_TAGS = ['proxy', 'direct', 'block'];
 const ROUTING_PROTOCOLS = ['http', 'tls', 'quic', 'bittorrent'];
-const ROUTING_INBOUND_TAGS = ['socks-in'];
+const ROUTING_INBOUND_TAGS = ['socks-in', 'http-in']; // BUILD 2063 (F-5/low): http-in exists only when the HTTP inbound is enabled
+const BALANCER_STRATEGIES = ['leastPing', 'leastLoad', 'random', 'roundRobin'];
+const POOL_MEMBER_PREFIX = 'pool-';
+const POOL_TAG = 'ember-pool';
+const POOL_MAX_MEMBERS = 32;
 function routingRuleLabel(r, i) {
   const n = r && typeof r.name === 'string' ? r.name.trim() : '';
   return n ? 'Routing rule "' + n + '"' : 'Custom routing rule ' + (i + 1);
@@ -1518,11 +1533,18 @@ function validateRoutingRules(rules) {
  * Disabled user rules are skipped; enabled invalid rules
  * throw. Raw {type:'field'} rules (2060 shape) pass verbatim
  * after the same outbound/matcher checks. */
-function compileRoutingRules(rules) {
+function compileRoutingRules(rules, poolInfo) {
   const out = [], balancers = [];
   const addBalancer = tag => {
     if (!balancers.some(b => b.tag === tag)) {
-      balancers.push({ tag, selector: ['proxy'], strategy: { type: 'random' } });
+      if (poolInfo && poolInfo.selector && poolInfo.selector.length) {
+        const b = { tag, selector: poolInfo.selector.slice(),
+          strategy: { type: BALANCER_STRATEGIES.includes(poolInfo.strategy) ? poolInfo.strategy : 'leastPing' } };
+        if (poolInfo.fallbackTag) b.fallbackTag = poolInfo.fallbackTag;
+        balancers.push(b);
+      } else {
+        balancers.push({ tag, selector: ['proxy'], strategy: { type: 'random' } });
+      }
     }
   };
   (Array.isArray(rules) ? rules : []).forEach((r, i) => {
@@ -1618,7 +1640,38 @@ function buildXrayConfig(profile, opts) {
   const socksPort = o.socksPort || 10808;
   const lanSharing = o.lanSharing === true;
   const listen = lanSharing ? '0.0.0.0' : (o.listenAddress || '127.0.0.1');
-  const socksSettings = { udp: true, auth: 'noauth' };
+  /* BUILD 2063 (H-4): UDP relay is a real switch now (Settings
+   * Engine section). Default ON = the pre-2063 behaviour and
+   * v2rayNG's; opts.udpRelay === false turns SOCKS UDP off. */
+  const socksSettings = { udp: o.udpRelay !== false, auth: 'noauth' };
+  /* BUILD 2063 (F-5): balancer pool + proxy chain inputs.
+   * opts.pool {profiles, strategy, tag} — member profiles are
+   * full Xray profiles; sing-box-engine profiles cannot run in
+   * this core and fail by name. opts.chainProfile — one hop
+   * profile the selected outbound (and pool members) dial
+   * through via sockopt.dialerProxy (PattNG chain shape).
+   * Both default OFF: absent opts = byte-identical config. */
+  const poolProfiles = (o.pool && Array.isArray(o.pool.profiles)) ? o.pool.profiles : [];
+  const poolOn = poolProfiles.length > 0;
+  const poolStrategy = BALANCER_STRATEGIES.includes(o.pool && o.pool.strategy)
+    ? o.pool.strategy : 'leastPing';
+  const poolTag = (o.pool && typeof o.pool.tag === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]*$/.test(o.pool.tag))
+    ? o.pool.tag : POOL_TAG;
+  if (poolProfiles.length > POOL_MAX_MEMBERS) {
+    throw new Error('Balancer pool has ' + poolProfiles.length + ' profiles — the limit is ' + POOL_MAX_MEMBERS + ' (each member is probed by the observatory)');
+  }
+  for (const mp of poolProfiles) {
+    if (!mp || mp.engine === 'singbox') {
+      throw new Error('Balancer pool member "' + ((mp && mp.name) || '?') + '" runs on the sing-box core and cannot join an Xray pool — pick Xray profiles for the pool');
+    }
+  }
+  const chainProfile = o.chainProfile || null;
+  if (chainProfile && chainProfile.engine === 'singbox') {
+    throw new Error('Chain hop "' + (chainProfile.name || '?') + '" runs on the sing-box core and cannot be an Xray chain hop — pick an Xray profile');
+  }
+  const poolInfo = poolOn
+    ? { selector: [POOL_MEMBER_PREFIX], strategy: poolStrategy, fallbackTag: POOL_MEMBER_PREFIX + '1' }
+    : null;
   if (lanSharing && o.lanAuth && o.lanAuth.user && o.lanAuth.pass) {
     socksSettings.auth = 'password';
     socksSettings.accounts = [{ user: String(o.lanAuth.user), pass: String(o.lanAuth.pass) }];
@@ -1636,7 +1689,7 @@ function buildXrayConfig(profile, opts) {
    * disabled) compiles to nothing: the default config is
    * byte-identical to the pre-editor shape. */
   const customRules = Array.isArray(o.customRules) ? o.customRules : [];
-  const compiledCustom = compileRoutingRules(customRules);
+  const compiledCustom = compileRoutingRules(customRules, poolInfo); // BUILD 2063 (F-5): balancer tags resolve to the real pool
   /* BUILD 2060 — log level (v2rayNG completeness 9.1): 'warning' is the
    * v2rayNG default; anything outside the allowlist falls back to it
    * rather than emitting a level Xray rejects. */
@@ -1674,6 +1727,11 @@ function buildXrayConfig(profile, opts) {
   const dnsSplit = o.dnsSplit === true;
   const dnsHijack = dnsSplit || o.dnsHijack53 === true;
   if (o.inTunnelDnsOnly && !dnsHijack) rules.push({ type: 'field', port: '53', outboundTag: 'proxy' });
+  /* BUILD 2063 (H-4): Block QUIC is a real switch now —
+   * UDP/443 to the blackhole so apps fall back to TCP.
+   * Default OFF; placed ahead of user rules (the explicit
+   * block toggle wins; turn it off to exempt). */
+  if (o.blockQuic === true) rules.push({ type: 'field', network: 'udp', port: '443', outboundTag: 'block' });
   /* BUILD 2063 (F-1): user rules after the internal rules
    * above (the DNS-module rules splice in after metrics
    * below, still ahead of these), before the preset. */
@@ -1694,7 +1752,15 @@ function buildXrayConfig(profile, opts) {
        * geosite:category-ir; same shape here. */
       rules.push({ type: 'field', domain: ['domain:ir', 'geosite:category-ir'], outboundTag: 'direct' });
     }
-    rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' });
+    /* BUILD 2063 (F-5): with the pool enabled the preset
+     * catch-all rides the balancer (PattNG policy-group main:
+     * catch-all balancer rule), unless the caller keeps the
+     * pool for rules only (opts.poolCatchAll === false). */
+    if (poolOn && o.poolCatchAll !== false) {
+      rules.push({ type: 'field', network: 'tcp,udp', balancerTag: poolTag });
+    } else {
+      rules.push({ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' });
+    }
   }
   /* ByeDPI hop (UI-S-B2 task 8): opts.hop {host, port} points at
    * the local ciadpi SOCKS listener. The profile outbound dials
@@ -1718,7 +1784,34 @@ function buildXrayConfig(profile, opts) {
   const muxOn = muxEligible && (muxOverride === 'on' || (muxOverride !== 'off' && o.mux === true));
   if (muxOn) {
     const cc = Number(o.muxConcurrency) || 8;
-    proxyOutbound.mux = { enabled: true, concurrency: Math.min(32, Math.max(1, Math.floor(cc))) };
+    const muxCfg = { enabled: true, concurrency: Math.min(32, Math.max(1, Math.floor(cc))) };
+    /* BUILD 2063 (PattNG low, binary-proven on v26.12.8): mux
+     * xudp fields ride only when set. The legacy outbound
+     * "mux" object is IGNORED by the shipped core for
+     * vless/vmess ("use settings.multiplex" — core warning,
+     * verified firsthand), so those two protocols emit
+     * settings.multiplex; trojan/ss keep the legacy object
+     * (no warning, still honoured). VLESS Vision flow cannot
+     * combine with multiplex in the new shape (concurrency
+     * must be non-negative; PattNG's legacy -1 is rejected),
+     * so a Vision profile gets NO multiplex rather than a
+     * silently-ignored one. */
+    const xcc = Number(o.muxXudpConcurrency);
+    if (Number.isFinite(xcc) && xcc > 0) {
+      muxCfg.xudpConcurrency = Math.min(1024, Math.floor(xcc));
+    }
+    if (['reject', 'allow', 'skip'].includes(o.muxXudpProxyUdp443)) {
+      muxCfg.xudpProxyUDP443 = o.muxXudpProxyUdp443;
+    }
+    const flow = String((profile.params || {}).flow || '');
+    const vision = profile.protocol === 'vless' && flow.includes('xtls-rprx-vision');
+    if (!vision) {
+      if (profile.protocol === 'vless' || profile.protocol === 'vmess') {
+        proxyOutbound.settings = Object.assign({}, proxyOutbound.settings, { multiplex: muxCfg });
+      } else {
+        proxyOutbound.mux = muxCfg;
+      }
+    }
   }
   /* BUILD 2060 — fragment (v2rayNG completeness 1.9; src2
    * config_builder.dart:1061-1124 + finalmask shape).
@@ -1772,6 +1865,45 @@ function buildXrayConfig(profile, opts) {
     outbounds.unshift({ tag: 'byedpi-hop', protocol: 'socks',
       settings: { address: String(o.hop.host), port: Number(o.hop.port) } }); // BUILD 2063 (K-1): flat
   }
+  /* BUILD 2063 (F-5): proxy chain — the selected outbound
+   * dials THROUGH the chain-hop profile's outbound
+   * (sockopt.dialerProxy, PattNG handleProxyChain shape).
+   * With the ByeDPI underlay also on, the order is
+   * proxy -> chain-hop -> byedpi-hop. Pool members dial
+   * through the same hop so the chain covers the pool. */
+  let memberDialer = null;
+  if (chainProfile) {
+    const chainOutbound = outboundFor(chainProfile);
+    chainOutbound.tag = 'chain-hop';
+    if (o.hop && o.hop.host && o.hop.port) ensureDialerProxy(chainOutbound, 'byedpi-hop');
+    ensureDialerProxy(proxyOutbound, 'chain-hop');
+    outbounds.push(chainOutbound);
+    if ((chainProfile.params || {}).echOutbound && (chainProfile.security || 'none') === 'tls') {
+      outbounds.push(parseJsonObjectField(chainProfile.params.echOutbound));
+    }
+    memberDialer = 'chain-hop';
+  } else if (o.hop && o.hop.host && o.hop.port) {
+    memberDialer = 'byedpi-hop';
+  }
+  /* BUILD 2063 (F-5): pool member outbounds, tagged pool-1..
+   * (member-prefix selector, PattNG shape). The balancer
+   * itself is added to routing below; observatory /
+   * burstObservatory health checks follow the strategy
+   * (PattNG buildBalancerStrategy: leastPing -> observatory
+   * 3m, leastLoad -> burstObservatory 5m HEAD sampling 2
+   * timeout 30s, random/roundRobin -> observatory because a
+   * fallbackTag is set, so dead candidates are excluded). */
+  if (poolOn) {
+    poolProfiles.forEach((mp, i) => {
+      const ob = outboundFor(mp);
+      ob.tag = POOL_MEMBER_PREFIX + (i + 1);
+      if (memberDialer) ensureDialerProxy(ob, memberDialer);
+      outbounds.push(ob);
+      if ((mp.params || {}).echOutbound && (mp.security || 'none') === 'tls') {
+        outbounds.push(parseJsonObjectField(mp.params.echOutbound));
+      }
+    });
+  }
   if (accounting) outbounds.push({ protocol: 'freedom', tag: 'metrics' });
   if (dnsHijack) outbounds.push({ protocol: 'dns', tag: 'dns-out', settings: { userLevel: 12 } });
   /* BUILD 2063 (C-5): ECH outbound appended after every other
@@ -1781,19 +1913,75 @@ function buildXrayConfig(profile, opts) {
     outbounds.push(parseJsonObjectField(profile.params.echOutbound));
   }
   const logLevel = ['debug', 'info', 'warning', 'error', 'none'].includes(o.logLevel) ? o.logLevel : 'warning';
+  /* BUILD 2063 (H-4 + PattNG lows): per-protocol sniffing
+   * switches (Sniff HTTP/TLS default ON = current shape and
+   * v2rayNG's; Sniff QUIC default OFF per owner ruling) and
+   * sniffing routeOnly (PattNG option, default OFF). With
+   * every switch at its default the emitted object is
+   * byte-identical to the pre-2063 shape. */
+  const destOverride = [];
+  if (o.sniffHttp !== false) destOverride.push('http');
+  if (o.sniffTls !== false) destOverride.push('tls');
+  if (o.sniffQuic === true) destOverride.push('quic');
+  if (o.fakeDns) destOverride.push('fakedns');
+  const sniffingCfg = o.sniffing === false
+    ? { enabled: false }
+    : { enabled: true, destOverride,
+        ...(o.sniffRouteOnly === true ? { routeOnly: true } : {}) };
+  /* BUILD 2063 (F-5): routing balancers = user-rule balancers
+   * (already pool-resolved) + the pool balancer itself when
+   * the catch-all or a rule needs it and no rule declared
+   * that tag. */
+  const balancers = compiledCustom.balancers.slice();
+  if (poolOn && !balancers.some(b => b.tag === poolTag)) {
+    balancers.push({ tag: poolTag, selector: [POOL_MEMBER_PREFIX],
+      fallbackTag: POOL_MEMBER_PREFIX + '1', strategy: { type: poolStrategy } });
+  }
   const cfg = {
     log: { loglevel: logLevel },
     inbounds: [{
       tag: 'socks-in', listen, port: socksPort, protocol: 'socks',
       settings: socksSettings,
-      sniffing: o.sniffing === false
-        ? { enabled: false }
-        : { enabled: true, destOverride: o.fakeDns ? ['http', 'tls', 'fakedns'] : ['http', 'tls'] },
+      sniffing: sniffingCfg,
     }],
     outbounds,
     routing: { domainStrategy: o.domainStrategy || 'AsIs', rules,
-      ...(compiledCustom.balancers.length ? { balancers: compiledCustom.balancers } : {}) }, // BUILD 2063 (C-1/F-1)
+      ...(balancers.length ? { balancers } : {}) }, // BUILD 2063 (C-1/F-1/F-5)
   };
+  /* BUILD 2063 (PattNG low): optional HTTP inbound (some
+   * Windows tools expect an HTTP proxy port), DEFAULT OFF.
+   * Same listen/sniffing as SOCKS; LAN auth rides the same
+   * accounts when LAN sharing is on. */
+  if (o.httpInbound === true) {
+    const httpPort = Number(o.httpPort) || 10809;
+    if (!Number.isInteger(httpPort) || httpPort < 1 || httpPort > 65535 || httpPort === socksPort) {
+      throw new Error('HTTP inbound port must be 1-65535 and different from the SOCKS port');
+    }
+    const httpSettings = {};
+    if (lanSharing && o.lanAuth && o.lanAuth.user && o.lanAuth.pass) {
+      httpSettings.accounts = [{ user: String(o.lanAuth.user), pass: String(o.lanAuth.pass) }];
+    }
+    cfg.inbounds.push({ tag: 'http-in', listen, port: httpPort, protocol: 'http',
+      settings: httpSettings, sniffing: sniffingCfg });
+  }
+  /* BUILD 2063 (F-5): observatory health checks for the pool
+   * (PattNG buildBalancerStrategy constants: probe URL =
+   * delay-test URL, leastPing interval 3m, leastLoad burst
+   * 5m HEAD sampling 2 timeout 30s). Probes ride each member
+   * outbound — the user enabled the pool, and the panel
+   * states the probing. */
+  if (poolOn) {
+    const probeUrl = typeof o.poolProbeUrl === 'string' && /^https:\/\//.test(o.poolProbeUrl)
+      ? o.poolProbeUrl : 'https://www.gstatic.com/generate_204';
+    if (poolStrategy === 'leastLoad') {
+      cfg.burstObservatory = { subjectSelector: [POOL_MEMBER_PREFIX],
+        pingConfig: { destination: probeUrl, httpMethod: 'HEAD',
+          interval: '5m', sampling: 2, timeout: '30s' } };
+    } else {
+      cfg.observatory = { subjectSelector: [POOL_MEMBER_PREFIX],
+        probeUrl, probeInterval: '3m', enableConcurrency: true };
+    }
+  }
   if (accounting || dnsHijack) {
     if (accounting) cfg.stats = {};
     cfg.policy = {
@@ -1804,7 +1992,14 @@ function buildXrayConfig(profile, opts) {
     };
     if (accounting) {
       cfg.metrics = { tag: 'metrics' };
-      cfg.inbounds.push({ tag: 'metrics', listen: '127.0.0.1', port: 49201,
+      /* BUILD 2063 (PattNG low): the metrics port is no longer
+       * hard-fixed at 49201 — the caller allocates a free
+       * loopback port per session (opts.metricsPort) so a
+       * second Ember/xray instance cannot collide; 49201
+       * remains the fallback when no allocation was made. */
+      const metricsPort = (Number.isInteger(o.metricsPort) && o.metricsPort >= 1024 && o.metricsPort <= 65535)
+        ? o.metricsPort : 49201;
+      cfg.inbounds.push({ tag: 'metrics', listen: '127.0.0.1', port: metricsPort,
         protocol: 'dokodemo-door', settings: { address: '127.0.0.1' } });
     }
   }
@@ -2773,5 +2968,6 @@ function validateProfile(p) {
 
 window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedupeProfiles, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, parseDnsHostsText, DNS_PRESETS, DOH_HOST_PINS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS, CREDENTIAL_TOP_KEYS,
   validateRoutingRule, validateRoutingRules, compileRoutingRules, compileSingboxRules, ROUTING_OUTBOUND_TAGS,
+  BALANCER_STRATEGIES, POOL_TAG, POOL_MEMBER_PREFIX, POOL_MAX_MEMBERS,
   profileEditorFields, profileEditorValues, applyProfileEdits, validateProfile, blankProfile,
   PROFILE_PROTOCOLS, PROFILE_PROTOCOL_LABELS };

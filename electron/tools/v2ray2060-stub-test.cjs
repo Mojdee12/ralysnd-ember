@@ -128,11 +128,17 @@ check('T4 defaults: routing global (proxy catch-all)', cfgDefault.routing.rules.
 check('T4 defaults: stats + metrics inbound 49201', cfgDefault.stats !== undefined && cfgDefault.inbounds.some(i => i.tag === 'metrics' && i.port === 49201));
 check('T4 defaults: sniffing http/tls', cfgDefault.inbounds[0].sniffing.enabled === true && eq(cfgDefault.inbounds[0].sniffing.destOverride, ['http', 'tls']));
 const cfgMux = P.buildXrayConfig(pv, { mux: true });
-check('T4 mux on emits mux (concurrency 8)', cfgMux.outbounds[0].mux && cfgMux.outbounds[0].mux.enabled === true && cfgMux.outbounds[0].mux.concurrency === 8);
+/* BUILD 2063 (W-F): the v26.12.8 core IGNORES legacy outbound mux for
+ * vless/vmess (core warning, binary-verified) — settings.multiplex is
+ * the live shape. Pin updated to the new truth, not weakened. */
+check('T4 mux on a Vision profile emits NO multiplex (cannot combine in the new shape; legacy -1 rejected by core)', !('mux' in cfgMux.outbounds[0]) && !cfgMux.outbounds[0].settings.multiplex);
+const pvNoVision = Object.assign({}, pv, { params: Object.assign({}, pv.params, { flow: '' }) });
+const cfgMuxNv = P.buildXrayConfig(pvNoVision, { mux: true });
+check('T4 mux on non-Vision vless emits settings.multiplex (concurrency 8), no legacy mux', cfgMuxNv.outbounds[0].settings.multiplex && cfgMuxNv.outbounds[0].settings.multiplex.enabled === true && cfgMuxNv.outbounds[0].settings.multiplex.concurrency === 8 && !('mux' in cfgMuxNv.outbounds[0]));
 const cfgMuxOff = P.buildXrayConfig(pv, { mux: false });
-check('T4 mux off emits nothing', !('mux' in cfgMuxOff.outbounds[0]));
+check('T4 mux off emits nothing', !('mux' in cfgMuxOff.outbounds[0]) && !cfgMuxOff.outbounds[0].settings.multiplex);
 const pvMuxOff = Object.assign({}, pv, { params: Object.assign({}, pv.params, { muxOverride: 'off' }) });
-check('T4 per-profile muxOverride off beats global on', !('mux' in P.buildXrayConfig(pvMuxOff, { mux: true }).outbounds[0]));
+check('T4 per-profile muxOverride off beats global on', !('mux' in P.buildXrayConfig(pvMuxOff, { mux: true }).outbounds[0]) && !P.buildXrayConfig(pvMuxOff, { mux: true }).outbounds[0].settings.multiplex);
 /* Fragment is a finalmask mask on the proxy outbound itself (no
  * 'fragment' outbound protocol exists in stock Xray — verified against
  * the Xray-core tutorial, freedom page, and src2's finalmask emission). */
