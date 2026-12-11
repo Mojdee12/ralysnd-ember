@@ -299,6 +299,26 @@ async function sectionCleanup() {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 
+  // BUILD 2061 (SMOKE-TIMEOUT): a 'running …' line precedes
+  // each duty, so the host log names the stalled duty the
+  // next time a run hangs instead of ending in silence.
+  {
+    const services = new Map();
+    const lines = [];
+    const c = UC.createCleanup({
+      run: makeFakeSc(services, []),
+      log: (l) => lines.push(String(l)),
+      scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      fsx: { statSync: () => { throw new Error('ENOENT'); } },
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    ok(r.ok, 'T: per-duty log run still completes clean', JSON.stringify(r.failures));
+    ok(lines.some((l) => l.includes('running kill-switch disarm')), 'T: the log names the kill-switch disarm before it runs');
+    ok(lines.some((l) => l.includes('running AmneziaWG tunnel removal')), 'T: the log names the tunnel removal before it runs');
+    ok(lines.some((l) => l.includes('running OpenVPN adapter removal')), 'T: the log names the adapter removal before it runs');
+  }
+
   // BUILD 2061 (GATE, M4): a chatty helper must not make the
   // failure line (or the report file Inno shows) unbounded.
   // The kill-switch helper fails with 5,000 chars of stdout
@@ -332,6 +352,94 @@ async function sectionCleanup() {
     ok(reportText.length < 2000 && reportText.includes('disarm the kill switch'),
       'R (GATE M4): the failure report file stays small and still names the failure', reportText.length + ' bytes');
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+/* ---------- BUILD 2061 (SMOKE-TIMEOUT) regression locks ----------
+ * CI run 48670392879 hung 14m36s inside unins000.exe's
+ * unbounded Exec wait on the --uninstall-cleanup child: one
+ * of the timeout-less execFile calls never returned. The fix
+ * bounds both halves — the child spawn (30 s) and the whole
+ * cleanup (120 s deadline) — and bounds the smoke's own wait
+ * (300 s). These locks prove the bounds bite: a hung child is
+ * killed at the timeout, a hung duty returns within the
+ * deadline as a LOUD failure (ok=false, never a skip), and
+ * the smoke's Inno invocations carry the bounded wait. */
+async function sectionSmokeTimeout() {
+  // defaultRun kills a hung child at the timeout: a sleeping
+  // node child with a 200 ms timeout resolves in well under
+  // 10 s as code -1 with 'timed out after' in stderr.
+  {
+    const t0 = Date.now();
+    const r = await UC.defaultRun(process.execPath, ['-e', 'setTimeout(function(){},60000)'], { timeoutMs: 200 });
+    const elapsed = Date.now() - t0;
+    ok(r.code === -1, 'T: defaultRun kills a hung child at the timeout (code -1)', JSON.stringify(r));
+    ok(String(r.stderr).includes('timed out after'), 'T: the timeout resolves with "timed out after" in stderr', String(r.stderr).slice(0, 200));
+    ok(elapsed < 10000, 'T: the hung child resolves in ' + elapsed + ' ms (the 30 s production timeout is not waited out)');
+    const fast = await UC.defaultRun(process.execPath, ['-e', ''], { timeoutMs: 5000 });
+    ok(fast.code === 0, 'T: defaultRun still resolves a fast child as code 0', JSON.stringify(fast));
+    ok(UC.DEFAULT_RUN_TIMEOUT_MS === 30000, 'T: the production per-spawn timeout is 30 s', String(UC.DEFAULT_RUN_TIMEOUT_MS));
+    ok(UC.CLEANUP_DEADLINE_MS === 120000, 'T: the production cleanup deadline is 120 s', String(UC.CLEANUP_DEADLINE_MS));
+  }
+  // runCleanup returns within its deadline when a duty never
+  // returns: the injected run never resolves, the 200 ms
+  // deadline wins, and the result is a LOUD failure.
+  {
+    const lines = [];
+    const t0 = Date.now();
+    const c = UC.createCleanup({
+      run: () => new Promise(() => {}), // never resolves: the hung-duty shape
+      log: (l) => lines.push(String(l)),
+      scExe: 'sc.exe', tapctlPath: '/nope/tapctl.exe',
+      fsx: { statSync: () => { throw new Error('ENOENT'); } },
+      cleanupDeadlineMs: 200,
+      pollMs: 1, stopTimeoutMs: 20, goneTimeoutMs: 20,
+    });
+    const r = await c.runCleanup({ deleteData: false });
+    const elapsed = Date.now() - t0;
+    ok(r.ok === false, 'T: a hung duty returns ok=false (a timeout is a loud abort, never a skip)', JSON.stringify(r));
+    ok(r.failures.length === 1 && r.failures[0].includes('timed out'), 'T: the deadline failure names the timeout', JSON.stringify(r.failures));
+    ok(r.timedOut === true, 'T: the deadline result carries timedOut=true');
+    ok(elapsed < 10000, 'T: the hung duty returns within the deadline (' + elapsed + ' ms, deadline 200 ms)');
+    ok(lines.some((l) => l.includes('timed out')), 'T: the timeout is logged before the run returns');
+  }
+  // Source-level pins (FIX14 shape): the smoke's Inno
+  // invocations carry the bounded wait, and the workflow
+  // preserves the evidence a hang destroys.
+  {
+    const build = fs.readFileSync(path.join(winWork, 'scripts/build-windows.ps1'), 'utf8');
+    ok(build.includes('function Wait-SmokeBoundedProcess'), 'T: the smoke bounded-wait helper exists (Wait-SmokeBoundedProcess)');
+    ok(build.includes('$Proc.WaitForExit(300000)'), 'T: the bounded wait is WaitForExit(300000) — 300 s, .NET bool, PS 5.1 and PS 7');
+    ok(!build.split('\n').filter((l) => !l.trim().startsWith('#')).some((l) => /Start-Process.*-Wait/.test(l)),
+      'T: no Start-Process code line still carries an unbounded -Wait (comment mentions excluded)');
+    ok(build.includes('Wait-SmokeBoundedProcess -Proc $smokeSetup -LogPath $smokeSetupLog1') &&
+       build.includes('Wait-SmokeBoundedProcess -Proc $smokeUnins -LogPath $smokeUninsLog1'),
+      'T: BOTH Inno invocations (Setup + uninstaller) go through the bounded wait');
+    ok(build.includes("foreach ($name in 'unins000', 'Ralysnd Ember', 'firefox-vpn-core')"),
+      'T: the timeout dump lists unins000 / Ralysnd Ember / firefox-vpn-core BY NAME');
+    ok(build.includes('taskkill /F /T /PID $Proc.Id'),
+      'T: the timeout kills the whole process tree (taskkill /F /T)');
+    ok(build.includes('Get-SmokeInnoLogTail $LogPath'),
+      'T: the timeout throw carries the Inno log tail');
+    // Why 300 s, pinned in the comment itself so a later
+    // edit cannot silently shrink the bound into a mask for
+    // a slow-but-working uninstall: the old uninstall
+    // completed in well under it on the 2060 green run, every
+    // duty is bounded <=30 s, the cleanup deadline is 120 s,
+    // and 300 s is 2.5x that deadline plus uninstaller
+    // overhead.
+    ok(build.includes('2.5x the 120 s deadline plus uninstaller overhead'),
+      'T: the 300 s bound carries its rationale (2.5x the 120 s cleanup deadline + overhead — catches a hang, never a slow-but-working uninstall)');
+    const workflow = fs.readFileSync(path.join(winWork, '.github/workflows/windows.yml'), 'utf8');
+    ok((workflow.match(/if: always\(\)/g) || []).length >= 3,
+      'T: the workflow has if: always() on Diagnostics AND both artifact uploads (a timed-out Smoke still uploads)');
+    ok(workflow.includes('ember-windows-smoke-logs') && workflow.includes('ember2050-smoke-logs') &&
+       workflow.includes('if-no-files-found: warn'),
+      'T: the second always-run upload carries the smoke Inno logs ($env:TEMP\\ember2050-smoke-logs\\*.log, warn when absent)');
+    ok(workflow.includes("foreach ($name in 'unins000', 'Ralysnd Ember', 'firefox-vpn-core')"),
+      'T: Diagnostics lists unins000 / Ralysnd Ember / firefox-vpn-core BY NAME (not only top-15 CPU)');
+    ok(workflow.includes('Inno smoke log tail'),
+      'T: Diagnostics prints the Inno smoke-log tail');
   }
 }
 
@@ -607,6 +715,7 @@ function sectionPins() {
 
 (async () => {
   await sectionCleanup();
+  await sectionSmokeTimeout();
   sectionPins();
   console.log('installer2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);

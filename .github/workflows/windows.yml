@@ -153,12 +153,33 @@ jobs:
       # but on a step-level timeout it is the data the 48367580715
       # attempts lacked. Best-effort by construction: nothing
       # here throws, so the dump never fails the build itself.
+      # BUILD 2061 (SMOKE-TIMEOUT): CI run 48670392879 hung
+      # 14m36s in the Smoke uninstall with no artifact and no
+      # process evidence — the three processes that matter are
+      # now listed BY NAME (the top-15-CPU list never named
+      # them), and the Inno uninstall-log tail is printed, so
+      # the next hang is diagnosable from the log alone.
       - name: Diagnostics
         if: always()
         shell: pwsh
         run: |
           Write-Host '--- Diagnostics (best-effort; never throws) ---'
           try { Get-Process | Sort-Object CPU -Descending | Select-Object -First 15 Id, ProcessName, CPU, WorkingSet | Format-Table -AutoSize | Out-String | Write-Host } catch { Write-Host "Get-Process failed: $_" }
+          try {
+            foreach ($name in 'unins000', 'Ralysnd Ember', 'firefox-vpn-core') {
+              $found = Get-Process -Name $name -ErrorAction SilentlyContinue
+              if ($found) { $found | Format-Table Id, ProcessName, StartTime, CPU | Out-String | Write-Host }
+              else { Write-Host "no process named '$name' is running" }
+            }
+          } catch { Write-Host "named-process listing failed: $_" }
+          try {
+            $smokeLogDir = Join-Path $env:TEMP 'ember2050-smoke-logs'
+            foreach ($log in Get-ChildItem $smokeLogDir -Filter *.log -ErrorAction SilentlyContinue) {
+              Write-Host "--- Inno smoke log tail ($($log.FullName)) ---"
+              Get-Content $log.FullName -Tail 60 -ErrorAction SilentlyContinue | Write-Host
+            }
+            if (-not (Test-Path $smokeLogDir)) { Write-Host "smoke log dir absent at $smokeLogDir" }
+          } catch { Write-Host "smoke-log tail failed: $_" }
           try {
             # netsh wfp show filters writes filters.xml into the
             # working directory instead of stdout, so the pipe
@@ -178,7 +199,16 @@ jobs:
       # stock Inno wizard, the v2059 defect. The `!` exclusion
       # below keeps it out of the artifact while the zip still
       # carries it for the bundle wizard.
+      # BUILD 2061 (SMOKE-TIMEOUT): the main artifact upload
+      # runs ALWAYS — CI run 48670392879 uploaded 0 artifacts
+      # because the step only ran on success and the Smoke step
+      # timed out. A failed run's dist/ is still the evidence.
+      # The second upload carries the smoke's Inno logs
+      # ($env:TEMP\ember2050-smoke-logs\*.log — the logs the
+      # 48670392879 hang destroyed with the runner); it warns
+      # instead of erroring when an early failure left no logs.
       - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: ember-windows
           path: |
@@ -186,3 +216,9 @@ jobs:
             dist/*Setup*.exe
             !dist/*-inner.exe
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ember-windows-smoke-logs
+          path: ${{ env.TEMP }}\ember2050-smoke-logs\*.log
+          if-no-files-found: warn

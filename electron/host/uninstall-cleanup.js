@@ -98,20 +98,45 @@ const STOP_POLL_MS = 500;             // 2049 StopServiceAndWait shape
 const STOP_TIMEOUT_MS = 30 * 1000;
 const GONE_POLL_MS = 500;
 const GONE_TIMEOUT_MS = 15 * 1000;    // Go waitNamedServiceGone budget
+/* BUILD 2061 (SMOKE-TIMEOUT): CI run 48670392879 hung 14m36s
+ * inside unins000.exe's unbounded Exec wait on this module's
+ * --uninstall-cleanup child — one of the timeout-less execFile
+ * calls below never returned, and nothing in the chain had a
+ * ceiling. Every child spawn now carries a 30 s timeout and
+ * the whole cleanup a 120 s deadline (R-41: a timeout converts
+ * the hang into a LOUD ABORT — exit 1, Inno deletes nothing —
+ * never into a skipped gate). */
+const DEFAULT_RUN_TIMEOUT_MS = 30 * 1000;
+const CLEANUP_DEADLINE_MS = 120 * 1000;
 
 function defaultScExe(env) {
   const root = (env && env.SystemRoot) || 'C:\\Windows';
   return path.join(root, 'System32', 'sc.exe');
 }
 
-function defaultRun(file, args) {
+/* BUILD 2061 (SMOKE-TIMEOUT): the execFile options carry
+ * timeout (default 30 s, overridable via opts.timeoutMs for
+ * the stub suite). A timeout kills the child; Node reports it
+ * as an error with a null/non-numeric code and killed=true
+ * (verified firsthand on Node v24.22.1: {code: null,
+ * killed: true, signal: 'SIGTERM'} — NOT the string
+ * 'ETIMEDOUT' a second opinion claimed), so the existing
+ * non-number branch already resolves it as code -1 — and the
+ * explicit 'timed out after Ns' note below makes the failure
+ * line name the timeout instead of only 'Command failed'. A
+ * timeout therefore aggregates as a failure exactly like a
+ * non-zero exit: the uninstall aborts loudly (R-41). */
+function defaultRun(file, args, opts) {
+  const timeoutMs = (opts && opts.timeoutMs != null) ? opts.timeoutMs : DEFAULT_RUN_TIMEOUT_MS;
   return new Promise((resolve) => {
-    execFile(file, args, { windowsHide: true, maxBuffer: 4 << 20 },
+    execFile(file, args, { windowsHide: true, maxBuffer: 4 << 20, timeout: timeoutMs },
       (err, stdout, stderr) => {
         if (err && typeof err.code !== 'number') {
           // Spawn failure (binary missing/unlaunchable): surface
           // as a non-zero code with the message in stderr.
-          resolve({ code: -1, stdout: String(stdout || ''), stderr: String(stderr || '') + String(err.message || err) });
+          const timedOut = err.killed === true || err.code === 'ETIMEDOUT';
+          const note = timedOut ? ' (timed out after ' + Math.round(timeoutMs / 1000) + 's)' : '';
+          resolve({ code: -1, stdout: String(stdout || ''), stderr: String(stderr || '') + String(err.message || err) + note });
           return;
         }
         resolve({ code: err ? err.code : 0, stdout: String(stdout || ''), stderr: String(stderr || '') });
@@ -370,7 +395,39 @@ function createCleanup(deps) {
     }
   }
 
+  /* BUILD 2061 (SMOKE-TIMEOUT): the overall deadline. The
+   * duties below are each bounded on paper (30 s stop-prove,
+   * 15 s wait-gone, 30 s per child spawn) but the 48670392879
+   * hang proves a bound on paper is not a bound in fact — a
+   * duty that never returns must still end the run. The
+   * deadline (default 120 s, deps.cleanupDeadlineMs for the
+   * stub suite) races the body and returns {ok:false} with a
+   * named timeout failure, so process.exit always fires and
+   * the wiring's exit 1 aborts the uninstall loudly (R-41).
+   * The race winner is the verdict: if the body is still
+   * running when the deadline fires, the process exits on the
+   * timeout verdict — no duty's late completion can flip it
+   * back to success, and Inno deletes nothing on exit 1. */
+  const cleanupDeadlineMs = deps.cleanupDeadlineMs != null ? deps.cleanupDeadlineMs : CLEANUP_DEADLINE_MS;
+
   async function runCleanup(opts) {
+    let timer = null;
+    const deadline = new Promise((resolve) => {
+      timer = setTimeout(() => {
+        const msg = 'uninstall cleanup timed out after ' + Math.round(cleanupDeadlineMs / 1000) +
+          's — a duty never returned; the uninstall aborts (nothing was deleted)';
+        logLine(msg);
+        resolve({ ok: false, failures: [msg], reportPath: null, timedOut: true });
+      }, cleanupDeadlineMs);
+    });
+    try {
+      return await Promise.race([doRunCleanup(opts), deadline]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  async function doRunCleanup(opts) {
     const deleteData = !!(opts && opts.deleteData);
     const failures = [];
     // BUILD 2061 (b): a stale report from an earlier failed
@@ -378,10 +435,17 @@ function createCleanup(deps) {
     // this run is always this run's.
     removeStaleFailureReport();
     logLine('starting (deleteData=' + deleteData + ')');
+    // BUILD 2061 (SMOKE-TIMEOUT): a 'running …' line before
+    // each duty, so the host log names the stalled duty the
+    // next time a run hangs instead of ending in silence.
+    logLine('running kill-switch disarm …');
     await disarmKillSwitch(failures);
+    logLine('running AmneziaWG tunnel removal …');
     await removeAWGTunnels(failures);
+    logLine('running OpenVPN adapter removal …');
     await removeOvpnAdapter();
     if (deleteData) {
+      logLine('running data-folder deletion …');
       for (const dir of [path.join(programData, 'Ralysnd Ember'), path.join(programData, 'Lantern')]) {
         try {
           fsx.rmSync(dir, { recursive: true, force: true });
@@ -426,8 +490,9 @@ async function runUninstallCleanup(opts) {
 }
 
 module.exports = {
-  runUninstallCleanup, createCleanup,
+  runUninstallCleanup, createCleanup, defaultRun,
   parseServiceNames, parseServiceState, isAWGTunnelService,
   AWG_TUNNEL_PREFIX, OVPN_ADAPTER_NAME, FAILURE_REPORT_NAME, SC_ABSENT,
   STOP_POLL_MS, STOP_TIMEOUT_MS, GONE_TIMEOUT_MS,
+  DEFAULT_RUN_TIMEOUT_MS, CLEANUP_DEADLINE_MS,
 };

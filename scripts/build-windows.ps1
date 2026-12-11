@@ -846,6 +846,41 @@ if (-not $elevated2050) {
             "`n--- Inno log tail ($logPath) ---`n" + ((Get-Content $logPath -Tail 60 -ErrorAction SilentlyContinue) -join "`n")
         } else { "`n--- Inno log absent at $logPath ---" }
     }
+    # BUILD 2061 (SMOKE-TIMEOUT): CI run 48670392879 died at
+    # the Smoke step's 15-min ceiling after 14m36s of silence
+    # — unins000.exe hung inside its own unbounded Exec wait
+    # on the --uninstall-cleanup child, and the smoke's own
+    # Start-Process -Wait was unbounded too, so nothing in the
+    # chain could name the hang or end it. Every Inno
+    # invocation below is started WITHOUT -Wait and bounded
+    # here instead: $Proc.WaitForExit(300000) (.NET, returns
+    # $true on exit / $false on timeout, on PS 5.1 and PS 7).
+    # On timeout the state is dumped (the three processes by
+    # name + the Inno log tail), the whole tree is killed
+    # (taskkill /F /T, then Stop-Process as a second net), and
+    # the throw fails the build LOUDLY — a timeout is never a
+    # silent skip and never a green smoke.
+    # Why 300 s: the old uninstall completed in well under it
+    # on the 2060 green run; every cleanup duty is bounded
+    # <=30 s and the whole cleanup has a 120 s deadline; 300 s
+    # is 2.5x the 120 s deadline plus uninstaller overhead —
+    # it catches a hang, never a slow-but-working uninstall.
+    function Wait-SmokeBoundedProcess([System.Diagnostics.Process]$Proc, [string]$LogPath, [string]$Label) {
+        if (-not $Proc.WaitForExit(300000)) {
+            Write-Host "SMOKE: $Label did not exit within 300 s — dumping state before killing its tree"
+            foreach ($name in 'unins000', 'Ralysnd Ember', 'firefox-vpn-core') {
+                try {
+                    $found = Get-Process -Name $name -ErrorAction SilentlyContinue
+                    if ($found) { $found | Format-Table Id, ProcessName, StartTime, CPU | Out-String | Write-Host }
+                    else { Write-Host "SMOKE: no process named '$name' is running" }
+                } catch { Write-Host "SMOKE: could not list '$name': $_" }
+            }
+            Write-Host (Get-SmokeInnoLogTail $LogPath)
+            try { & taskkill /F /T /PID $Proc.Id 2>$null | Out-Null } catch {}
+            try { Stop-Process -Id $Proc.Id -Force -ErrorAction SilentlyContinue } catch {}
+            throw "SMOKE: $Label TIMED OUT after 300 s (bounded wait) — the process tree was killed; a hung child inside it is the suspect" + (Get-SmokeInnoLogTail $LogPath)
+        }
+    }
     try {
         # Seed the 2049 per-user install.
         if (Get-Service RalysndEmberService -ErrorAction SilentlyContinue) {
@@ -882,7 +917,8 @@ if (-not $elevated2050) {
         # switches unpredictably). The smoke's only packaged-exe
         # launch is the first-launch leg below, which goes
         # through the shared launcher and carries the flag.
-        $smokeSetup = Start-Process "$root\dist\$setupName-inner.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog1" -Wait -PassThru -WindowStyle Hidden
+        $smokeSetup = Start-Process "$root\dist\$setupName-inner.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeSetupLog1" -PassThru -WindowStyle Hidden
+        Wait-SmokeBoundedProcess -Proc $smokeSetup -LogPath $smokeSetupLog1 -Label 'Setup'
         if ($smokeSetup.ExitCode -ne 0) { throw "SMOKE: silent 2050 Setup over the seeded 2049 install FAILED (exit $($smokeSetup.ExitCode))" + (Get-SmokeInnoLogTail $smokeSetupLog1) }
         & sc.exe query RalysndEmberService 2>&1 | Out-Null
         if ($LASTEXITCODE -ne 1060) { throw 'SMOKE: RalysndEmberService is still registered after the upgrade (S2.8 step 4)' }
@@ -938,7 +974,8 @@ if (-not $elevated2050) {
         # '--uninstall-cleanup' invocation in firefox-vpn.iss,
         # which is PRODUCT code, outside this instrument-only
         # fix — flagged as a residual in 2050-fix-round-1.md.
-        $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeUninsLog1" -Wait -PassThru -WindowStyle Hidden
+        $smokeUnins = Start-Process (Join-Path $smokeNew 'unins000.exe') -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/LOG=$smokeUninsLog1" -PassThru -WindowStyle Hidden
+        Wait-SmokeBoundedProcess -Proc $smokeUnins -LogPath $smokeUninsLog1 -Label 'uninstall'
         if ($smokeUnins.ExitCode -ne 0) { throw "SMOKE: silent uninstall FAILED (exit $($smokeUnins.ExitCode)) — the --uninstall-cleanup gate or the TUN removal refused" + (Get-SmokeInnoLogTail $smokeUninsLog1) }
         if (Test-Path "$smokeNew\Ralysnd Ember.exe") { throw 'SMOKE: the app exe survived the uninstall' }
         if (-not (Test-Path "$smokeNew\user-data\ember-state.json")) { throw 'SMOKE: a keep uninstall removed user-data (L-6 keep semantics)' }
