@@ -103,8 +103,10 @@ function sectionInstallerTruth() {
   ok(!/PrivilegesRequired=lowest/.test(flat), 'D09: per-user lowest is gone from the .iss');
   ok(!flat.includes('electron-builder') && !flat.includes('nsis'),
     'D09: the .iss carries no electron-builder/NSIS residue');
-  ok(build.includes('Ralysnd-Ember-$version-Windows-Setup.zip'),
-    'D09: the shipped bundle is the wizard + setup zip (matches the CI dist/*.zip glob)');
+  ok(build.includes('Ralysnd-Ember-$version-b$BuildNumber-Windows-Setup.zip'),
+    'D09: the shipped bundle is the wizard + setup zip, build number in the name (matches the CI dist/*.zip glob)');
+  ok(build.includes('Compress-Archive -Path $wizardExe, "$root\\dist\\$setupInnerName.exe" -DestinationPath $bundleZip'),
+    'D09: the bundle zip contains exactly the wizard exe + the inner setup exe');
   ok(build.includes('Install-Ralysnd-Ember.exe'),
     'D09: the wizard exe is built by the Package stage (name deliberately NOT matching dist/*Setup*.exe)');
 }

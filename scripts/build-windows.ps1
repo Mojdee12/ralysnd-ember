@@ -6,14 +6,14 @@
 #   firefox-vpn-tun.exe — the TUN service the bridge holds
 #   sessions with; ember-tun-bridge.exe — the proxy-mode TUN
 #   helper), and one folder per engine sidecar beside the app;
-# - Ralysnd-Ember-<version>-Windows-x64.zip: the portable app;
-# - Ralysnd-Ember-<version>-Windows-Setup-x64-inner.exe: the installer
+# - Ralysnd-Ember-<version>-b<build>-Windows-x64.zip: the portable app;
+# - Ralysnd-Ember-<version>-b<build>-Windows-Setup-x64-inner.exe: the installer
 #   (app\windows\installer\firefox-vpn.iss, Inno Setup 6),
 #   per-machine; it registers ONLY the TUN service
 #   (core\firefox-vpn-tun.exe install). Built by ISCC, then renamed
 #   -inner (see the Package stage); the primary Setup name belongs
 #   to the wizard (next bullet).
-# - Ralysnd-Ember-<version>-Windows-Setup-x64.exe: the PRIMARY
+# - Ralysnd-Ember-<version>-b<build>-Windows-Setup-x64.exe: the PRIMARY
 #   Setup exe — the wizard itself (Go + WebView2,
 #   app\windows\installer\wizard) with the Inno setup.exe
 #   embedded (build tag ember_embed_setup), so the single file
@@ -22,7 +22,7 @@
 #   BUILD 2060: v2059's plain Setup exe was the stock Inno
 #   installer — the wizard existed only inside the Setup.zip —
 #   and that must never repeat.
-# - Ralysnd-Ember-<version>-Windows-Setup-x64-inner.exe: the
+# - Ralysnd-Ember-<version>-b<build>-Windows-Setup-x64-inner.exe: the
 #   Inno setup exe proper, shipped only inside the Setup.zip
 #   beside Install-Ralysnd-Ember.exe, and driven directly by
 #   the install-over smoke. It is excluded from the CI upload
@@ -31,7 +31,7 @@
 #   front-end (Go + WebView2, app\windows\installer\wizard) that
 #   drives the setup exe beside it silently; its name
 #   deliberately does NOT match the CI glob dist\*Setup*.exe.
-# - Ralysnd-Ember-<version>-Windows-Setup.zip: the SHIPPED bundle
+# - Ralysnd-Ember-<version>-b<build>-Windows-Setup.zip: the SHIPPED bundle
 #   — the wizard exe + the inner setup exe (matches the CI glob
 #   dist\*.zip, so it is uploaded automatically).
 # BUILD 2050: there is no ember-service.exe anymore — the Go
