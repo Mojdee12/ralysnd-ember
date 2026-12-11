@@ -493,6 +493,24 @@ function loadSubs(stub) {
   check('H-1 importSubscription refetch carries counters from removed members', /carryTrafficCounters\(profiles, removed\)/.test(appSrc));
   check('H-1 import result reports duplicates skipped', /duplicate\(s\) skipped/.test(appSrc));
   check('H-1 v2ray-subs members + result carry duplicates', src('renderer/v2ray-subs.js').includes('duplicates: parsed.duplicates'));
+
+  /* ---------- H-2: Mozilla OQ-1..OQ-4 ---------- */
+  const coreCfg = srcRepo('core/internal/config/config.go');
+  const coreCfgTest = srcRepo('core/internal/config/config_test.go');
+  check('H-2 OQ-2 recoverCorrupt exists in the vendored core', coreCfg.includes('func recoverCorrupt('));
+  check('H-2 OQ-2 corrupt file kept as config.json.corrupt (private write)', coreCfg.includes('path+".corrupt"') && coreCfg.includes('securefile.WritePrivate'));
+  check('H-2 OQ-2 corrupt config starts with defaults, not a crash', /func recoverCorrupt[\s\S]{0,600}cfg := Default\(\)/.test(coreCfg));
+  check('H-2 OQ-2 already regression-locked in Go', coreCfgTest.includes('TestLoadRecoversFromACorruptFile'));
+  const driverSrc = src('host/mozilla-arman-driver.js');
+  const ctrlsSrc = src('renderer/controllers.js');
+  check('H-2 OQ-1 driver has no per-code sign-in mapping that could break on the new dns code', !driverSrc.includes('too_many_codes') && !driverSrc.includes('timed_out') && !ctrlsSrc.includes('too_many_codes'));
+  check('H-2 OQ-1 driver surfaces core errors generically (error || message)', ctrlsSrc.includes('r.json.error || r.json.message') || ctrlsSrc.includes('(r.json && (r.json.error || r.json.message))'));
+  check('H-2 OQ-1 the 1.0.22 /api/settings/reset route is uncalled (additive only)', !appSrc.includes('/api/settings/reset') && !driverSrc.includes('/api/settings/reset'));
+  const delta = fs.readFileSync(path.join(REPO, '..', 'build2060-mozilla-delta.md'), 'utf8'); // lives in ember-app/, one level above win-work
+  check('H-2 OQ-1 settlement recorded in the delta study (§6b)', delta.includes('OQ-1 — CLOSED') && delta.includes('984fcea'));
+  check('H-2 OQ-2 correction recorded in the delta study', delta.includes('OQ-2 — CLOSED') && delta.includes('recoverCorrupt'));
+  check('H-2 OQ-3 recorded as REMAINING (rebase needs Go toolchain)', delta.includes('OQ-3 — REMAINING'));
+  check('H-2 OQ-4 recorded as REMAINING / UNPROVEN (real-PC sign-in)', delta.includes('OQ-4 — REMAINING'));
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
