@@ -308,6 +308,76 @@ function parseShadowTlsPlugin(plugin) {
   return { host: kv.host || '', password: kv.password || '', version };
 }
 
+/* BUILD 2062 (B-3) — credentials live in the DPAPI vault, NEVER in
+ * ember-state.json (the Android 2159 pattern). A profile's secrets
+ * are exactly: the params keys uuid / password / quicKey, the
+ * shadow-tls plugin password nested in params.shadowTls, and the
+ * profile's own `link` (a share link IS the credential, verbatim).
+ * Everything else (name, address, port, method, cipher, stream
+ * settings, traffic counters, ping results) is non-secret and may
+ * persist in the store.
+ *   splitProfileSecrets(p) → { pub, secrets }: pub is the persistable
+ *     form — credential keys removed, `link` removed, `credRef`
+ *     ('cred:' + id) marking that a vault entry holds the secrets.
+ *   mergeProfileSecrets(pub, secrets) → the full in-memory profile
+ *     (used at boot rehydration and before any build/share call).
+ *   profileSecretsOf(p) → the secrets object for a full profile.
+ * The split is pure and total: JSON.stringify(splitProfileSecrets(p).pub)
+ * contains no credential value. Callers must persist ONLY pub and
+ * vault the secrets under the credRef key (app.js persistProfiles).
+ * Legacy profiles already on disk still carry the secrets inline;
+ * boot rehydration treats an inline credential as the secret source
+ * and the next persist rewrites the store clean (migration). */
+const CREDENTIAL_PARAM_KEYS = ['uuid', 'password', 'quicKey'];
+function profileSecretsOf(p) {
+  if (!p || typeof p !== 'object') return {};
+  const pr = (p.params && typeof p.params === 'object') ? p.params : {};
+  const secrets = {};
+  for (const k of CREDENTIAL_PARAM_KEYS) {
+    if (typeof pr[k] === 'string' && pr[k] !== '') secrets[k] = pr[k];
+  }
+  if (pr.shadowTls && typeof pr.shadowTls === 'object' &&
+      typeof pr.shadowTls.password === 'string' && pr.shadowTls.password !== '') {
+    secrets.shadowTlsPassword = pr.shadowTls.password;
+  }
+  if (typeof p.link === 'string' && p.link !== '') secrets.link = p.link;
+  return secrets;
+}
+function splitProfileSecrets(p) {
+  if (!p || typeof p !== 'object') return { pub: p, secrets: {} };
+  const secrets = profileSecretsOf(p);
+  const pub = Object.assign({}, p);
+  if (pub.params && typeof pub.params === 'object') {
+    const pr = Object.assign({}, pub.params);
+    for (const k of CREDENTIAL_PARAM_KEYS) delete pr[k];
+    if (pr.shadowTls && typeof pr.shadowTls === 'object') {
+      const st = Object.assign({}, pr.shadowTls);
+      delete st.password;
+      pr.shadowTls = st;
+    }
+    pub.params = pr;
+  }
+  delete pub.link;
+  if (Object.keys(secrets).length) pub.credRef = 'cred:' + String(p.id || '');
+  else delete pub.credRef;
+  return { pub, secrets };
+}
+function mergeProfileSecrets(pub, secrets) {
+  if (!pub || typeof pub !== 'object') return pub;
+  const out = Object.assign({}, pub);
+  const s = (secrets && typeof secrets === 'object') ? secrets : {};
+  if (out.params && typeof out.params === 'object') {
+    const pr = Object.assign({}, out.params);
+    for (const k of CREDENTIAL_PARAM_KEYS) if (typeof s[k] === 'string') pr[k] = s[k];
+    if (typeof s.shadowTlsPassword === 'string' && pr.shadowTls && typeof pr.shadowTls === 'object') {
+      pr.shadowTls = Object.assign({}, pr.shadowTls, { password: s.shadowTlsPassword });
+    }
+    out.params = pr;
+  }
+  if (typeof s.link === 'string') out.link = s.link;
+  return out;
+}
+
 /* Backfill the store-shape fields added in 2042 Phase 3 (group +
  * traffic counters) on any profile that predates them. Additive
  * only: existing values are never overwritten, and every other
@@ -1074,4 +1144,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };

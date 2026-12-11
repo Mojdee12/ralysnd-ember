@@ -835,6 +835,15 @@ class ProcEngine {
  * does not serve — the session simply reports no counters. */
 class SingboxEngine extends ProcEngine {
   constructor() { super('v2ray', ENGINE_CFG.singbox); }
+  /* BUILD 2062 (B-3): the sing-box config file carries the profile's
+   * credentials in plaintext under userData/engine-configs/, so a
+   * stop deletes it — a stopped session leaves no credential file
+   * behind. Best effort (a missing file is already gone); a delete
+   * failure never masks a stop failure. */
+  async stop() {
+    try { await apiDelete('/api/engine-configs/singbox-config.json'); } catch {}
+    return super.stop();
+  }
   async startWithConfig(configText, opts) {
     const written = await apiPost('/api/engine-configs', { name: 'singbox-config.json', text: String(configText) });
     const configPath = typeof written === 'string' ? written : (written && written.path);

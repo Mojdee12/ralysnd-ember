@@ -103,6 +103,33 @@
     return /Unknown service method|HTTP 404|HTTP 405|Cannot POST|not found/i.test(m);
   }
 
+  /* BUILD 2062 (B-3): subscription URLs may carry tokens, so they
+   * live in the DPAPI vault under 'suburl:<id>' and NOT in
+   * localStorage. The registry keeps {id, name, vaulted:true}; the
+   * URL itself is held in memory only for the session. Legacy
+   * registry entries that still carry a url inline are migrated on
+   * load (vaulted, then stripped from the registry once the vault
+   * write confirms — a failed vault write keeps the legacy entry
+   * untouched, never loses the URL). All vault access is guarded:
+   * a host surface without apiPut/apiGet (e.g. the stub test)
+   * simply keeps the legacy behaviour. */
+  function vaultGet(key) {
+    if (!CTRLS || typeof CTRLS.apiGet !== 'function') return Promise.resolve(null);
+    return Promise.resolve().then(function () { return CTRLS.apiGet('/api/secrets/' + encodeURIComponent(key)); }).catch(function () { return null; });
+  }
+  function vaultPut(key, value) {
+    if (!CTRLS || typeof CTRLS.apiPut !== 'function') return Promise.resolve(false);
+    return Promise.resolve().then(function () { return CTRLS.apiPut('/api/secrets/' + encodeURIComponent(key), { value: value }); }).then(function () { return true; }).catch(function () { return false; });
+  }
+  function vaultDelete(key) {
+    if (!CTRLS || typeof CTRLS.apiDelete !== 'function') return Promise.resolve(false);
+    return Promise.resolve().then(function () { return CTRLS.apiDelete('/api/secrets/' + encodeURIComponent(key)); }).then(function () { return true; }).catch(function () { return false; });
+  }
+  function subscriptionUrl(sub) {
+    if (!sub) return Promise.resolve('');
+    if (typeof sub.url === 'string' && sub.url) return Promise.resolve(sub.url);
+    return vaultGet('suburl:' + String(sub.id || '')).then(function (v) { return (typeof v === 'string' && v) ? v : ''; });
+  }
   function loadRegistry() {
     userSubs = [];
     try {
@@ -110,9 +137,12 @@
       var arr = raw ? JSON.parse(raw) : [];
       if (Array.isArray(arr)) {
         userSubs = arr.filter(function (s) {
-          return s && typeof s.url === 'string' && /^https?:\/\//i.test(s.url) && !s.builtin;
+          return s && !s.builtin && (s.vaulted === true ||
+            (typeof s.url === 'string' && /^https?:\/\//i.test(s.url)));
         }).map(function (s) {
-          return { id: String(s.id || newSubId()), name: String(s.name || s.url), url: s.url, builtin: false };
+          return s.vaulted === true
+            ? { id: String(s.id || newSubId()), name: String(s.name || s.id || 'Subscription'), vaulted: true, builtin: false }
+            : { id: String(s.id || newSubId()), name: String(s.name || s.url), url: s.url, builtin: false };
         });
       }
     } catch (e) { userSubs = []; }
@@ -145,6 +175,14 @@
     var sub = { id: newSubId(), name: String(name || u).slice(0, 80), url: u, builtin: false };
     userSubs.push(sub);
     saveRegistry();
+    /* Vault the URL, then strip it from the registry once the vault
+     * confirms (B-3). The in-memory copy stays for this session. */
+    vaultPut('suburl:' + sub.id, u).then(function (ok) {
+      if (!ok) return;
+      sub.vaulted = true;
+      delete sub.url;
+      saveRegistry();
+    });
     return sub;
   }
   function removeSubscription(id) {
@@ -152,6 +190,7 @@
     var before = userSubs.length;
     userSubs = userSubs.filter(function (s) { return s.id !== id; });
     if (userSubs.length === before) throw new Error('No such subscription: ' + String(id));
+    vaultDelete('suburl:' + String(id));
     delete members[id];
     if (picker === id) { picker = 'all'; savePicker(); }
     saveRegistry();
@@ -171,7 +210,9 @@
    * endpoint app.js already uses for subscription fetches). The
    * failure text is the real one. */
   async function fetchBody(sub) {
-    var r = await apiPost('/api/net/fetch-text', { url: sub.url });
+    var url = await subscriptionUrl(sub);
+    if (!url) throw new Error(sub.name + ': no subscription URL stored — add it again');
+    var r = await apiPost('/api/net/fetch-text', { url: url });
     var text = (r && (r.text || r.body)) || '';
     if (!text) throw new Error(sub.name + ': subscription fetch returned no text');
     return text;
@@ -568,8 +609,22 @@
   }
 
   loadRegistry();
+  /* Migrate legacy inline registry URLs to the vault (B-3): each
+   * legacy entry is vaulted, then stripped from the registry only
+   * after the vault write confirms. */
+  userSubs.forEach(function (sub) {
+    if (sub.url && !sub.vaulted) {
+      vaultPut('suburl:' + sub.id, sub.url).then(function (ok) {
+        if (!ok) return;
+        sub.vaulted = true;
+        delete sub.url;
+        saveRegistry();
+      });
+    }
+  });
 
   window.EmberV2raySubs = {
+    subscriptionUrl: subscriptionUrl,
     allSubscriptions: allSubscriptions,
     findSubscription: findSubscription,
     addSubscription: addSubscription,

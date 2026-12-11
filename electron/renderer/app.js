@@ -30,6 +30,7 @@ async function secretsHas(key) {
   return typeof r === 'boolean' ? r : !!(r && r.exists);
 }
 async function secretsSet(key, value) { return apiPut('/api/secrets/' + encodeURIComponent(key), { value }); }
+async function secretsDelete(key) { return apiDelete('/api/secrets/' + encodeURIComponent(key)); }
 
 const LOGS = window.EmberControllers.logs;
 const BYEDPI = window.EmberControllers.byedpi;
@@ -91,7 +92,70 @@ async function persistSetting(key, value) {
   window.__emberSettings = store.settings;
   await storeSet('settings', store.settings);
 }
-async function persistProfiles() { await storeSet('profiles', store.profiles || []); }
+/* BUILD 2062 (B-3): profiles are persisted WITHOUT credentials.
+ * Each profile is split (EmberProfiles.splitProfileSecrets): the
+ * public form goes to ember-state.json, the secrets (uuid /
+ * password / quicKey / shadow-tls password / the share link itself)
+ * go to the DPAPI vault under the profile's credRef key. The
+ * in-memory store.profiles keeps the FULL profile (rehydrated at
+ * boot), so the connect/share paths read credentials from memory
+ * only — disk never sees them. A profile with no secrets persists
+ * with no credRef and no vault entry. */
+async function persistProfiles() {
+  const list = store.profiles || [];
+  const pubs = [];
+  for (const p of list) {
+    const { pub, secrets } = EP.splitProfileSecrets(p);
+    pubs.push(pub);
+    try {
+      if (Object.keys(secrets).length) await secretsSet(pub.credRef, JSON.stringify(secrets));
+    } catch (e) { /* vault write failed: the public form still persists; the failure surfaces at connect time as a missing credential, never as a silent plaintext write */ }
+  }
+  await storeSet('profiles', pubs);
+}
+/* Delete one profile's vault entry (called when the profile itself
+ * is deleted; a stale vault entry would otherwise keep the
+ * credential on disk after the profile is gone). */
+async function deleteProfileCredentials(id) {
+  try { await secretsDelete('cred:' + String(id || '')); } catch {}
+}
+/* BUILD 2062 (B-3): boot rehydration + migration. For each stored
+ * profile: if it carries a credRef, read the secrets from the vault
+ * and merge them into the in-memory profile; if it still carries
+ * credentials inline (pre-2062 store), those ARE the secrets — the
+ * merge keeps them in memory and the persist below rewrites the
+ * store clean. Returns nothing; failures leave the profile
+ * credential-less in memory (connect then fails with a plain
+ * sentence) rather than breaking boot. */
+async function rehydrateProfileCredentials() {
+  const list = store.profiles || [];
+  let migrated = false;
+  for (const p of list) {
+    let secrets = null;
+    if (p.credRef) {
+      try {
+        const raw = await secretsGet(String(p.credRef));
+        if (typeof raw === 'string' && raw) secrets = JSON.parse(raw);
+      } catch { secrets = null; }
+    }
+    const inline = EP.profileSecretsOf(p);
+    if (Object.keys(inline).length) { secrets = Object.assign({}, secrets || {}, inline); migrated = true; }
+    if (secrets && Object.keys(secrets).length) {
+      const merged = EP.mergeProfileSecrets(p, secrets);
+      Object.keys(merged).forEach(k => { p[k] = merged[k]; });
+    }
+  }
+  // Migrate subscription URLs inline → vault, then strip.
+  for (const sub of (store.subscriptions || [])) {
+    if (typeof sub.url === 'string' && sub.url) {
+      try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); migrated = true; } catch {}
+    }
+  }
+  if (migrated) {
+    await persistProfiles().catch(() => {});
+    await persistSubscriptions().catch(() => {});
+  }
+}
 
 /* ---------- BUILD 2055 (WS3, P-1): the kill-switch driver ----------
  * settings.killSwitch (default OFF — the owner's default-OFF law)
@@ -380,22 +444,62 @@ async function fetchSubscriptionBody(url, hwid) {
   if (!r.ok) throw new Error('Subscription fetch failed: ' + r.error);
   return r.text;
 }
+/* BUILD 2062 (B-3): subscription URLs may carry tokens, so they are
+ * credentials too — they live in the DPAPI vault under 'suburl:<id>'
+ * and NEVER in ember-state.json. store.subscriptions keeps
+ * {id, name, updatedAt, hwid, autoUpdate, lastFetchedAt} only.
+ * subscriptionUrl(sub) resolves the fetch URL (vault first, legacy
+ * inline url second); persistSubscriptions() vaults + strips. */
+async function subscriptionUrl(sub) {
+  if (!sub) return '';
+  if (typeof sub.url === 'string' && sub.url) return sub.url;
+  try {
+    const v = await secretsGet('suburl:' + String(sub.id || ''));
+    if (typeof v === 'string' && v) return v;
+  } catch {}
+  return '';
+}
+async function persistSubscriptions() {
+  const subs = store.subscriptions || [];
+  const pubs = [];
+  for (const sub of subs) {
+    const pub = Object.assign({}, sub);
+    if (typeof sub.url === 'string' && sub.url) {
+      try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); } catch {}
+    }
+    delete pub.url;
+    pubs.push(pub);
+  }
+  store.subscriptions = pubs;
+  await storeSet('subscriptions', pubs);
+}
 async function importSubscription(url, existing) {
   const sub = existing ? normalizeSubscription(existing)
-    : { id: 'sub-' + Date.now(), name: url, url, updatedAt: 0,
+    : { id: 'sub-' + Date.now(), name: url, updatedAt: 0,
         hwid: settingGet('hwid') || '', autoUpdate: false, lastFetchedAt: 0 };
+  // A refetch resolves the vaulted URL when the caller did not pass one.
+  if (!url) url = await subscriptionUrl(sub);
+  if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const body = await fetchSubscriptionBody(url, sub.hwid || '');
   const { profiles, errors } = EP.parseSubscriptionBody(body);
   if (!profiles.length) throw new Error('No usable configs in that subscription' + (errors.length ? ' (' + errors.length + ' unparseable lines)' : ''));
   if (existing) {
-    // Refetch replaces the subscription's previous group members.
-    store.profiles = (store.profiles || []).filter(p => p.group !== url);
+    // Refetch replaces the subscription's previous group members:
+    // by subId for profiles imported since B-3, by the old group
+    // (which WAS the URL) for legacy profiles. The removed members'
+    // vault entries are deleted with them.
+    const removed = (store.profiles || []).filter(p => p.subId ? p.subId === sub.id : p.group === url);
+    store.profiles = (store.profiles || []).filter(p => p.subId ? p.subId !== sub.id : p.group !== url);
+    for (const p of removed) await deleteProfileCredentials(p.id);
   }
-  profiles.forEach(p => { p.group = url; });
+  profiles.forEach(p => { p.subId = sub.id; p.group = sub.name; });
   await addProfiles(profiles);
   sub.updatedAt = Date.now(); sub.lastFetchedAt = Date.now();
-  if (!existing) store.subscriptions = [...(store.subscriptions || []), sub];
-  await storeSet('subscriptions', store.subscriptions);
+  if (!existing) {
+    try { await secretsSet('suburl:' + String(sub.id || ''), url); } catch {}
+    store.subscriptions = [...(store.subscriptions || []), sub];
+  }
+  await persistSubscriptions();
   return profiles.length + ' config(s) imported from the subscription';
 }
 /* Boot refresh (task 5): when subscriptionAutoUpdate is on,
@@ -408,7 +512,7 @@ async function refreshSubscriptionsOnBoot() {
   const now = Date.now();
   for (const s of (store.subscriptions || []).map(normalizeSubscription)) {
     if (now - (s.lastFetchedAt || 0) < intervalMs) continue;
-    try { await importSubscription(s.url, s); }
+    try { await importSubscription(await subscriptionUrl(s), s); }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
   }
 }
@@ -2847,7 +2951,13 @@ async function importBackup() {
       const subs = [];
       for (const s of clean.subscriptions) {
         if (s && typeof s === 'object' && !Array.isArray(s) &&
-            typeof s.url === 'string' && /^https?:\/\//i.test(s.url)) subs.push(s);
+            typeof s.id === 'string' &&
+            (typeof s.url !== 'string' || !s.url || /^https?:\/\//i.test(s.url))) subs.push(s);
+        /* BUILD 2062 (B-3): a subscription may carry no url — its URL
+         * lives in the DPAPI vault (suburl:<id>), not in the backup.
+         * A backup restored on another machine cannot recover vaulted
+         * URLs (DPAPI is machine-bound); the sub then fails refresh
+         * with a plain sentence until re-added. */
         else dropped++;
       }
       clean.subscriptions = subs;
@@ -2856,6 +2966,13 @@ async function importBackup() {
   if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
   for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
   store = await storeGet();
+  /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
+   * vault into memory (disk keeps only the public form). Legacy
+   * profiles still carrying credentials inline are migrated: the
+   * inline values ARE the secrets for this boot, and the persist
+   * below rewrites ember-state.json clean. Subscription URLs are
+   * migrated the same way (inline url → vault, then stripped). */
+  try { await rehydrateProfileCredentials(); } catch {}
   window.__emberSettings = store.settings || {};
   render();
   showSvcNote('Backup imported — ' + profiles.length + ' profile(s) imported, ' + dropped + ' invalid entr' + (dropped === 1 ? 'y' : 'ies') + ' dropped.');
@@ -3768,6 +3885,7 @@ function renderServersPage() {
         { label: 'Delete', fn: async () => {
             if (!(await emberConfirm('Delete "' + p.name + '"?'))) return;
             store.profiles = (store.profiles || []).filter(x => x.id !== p.id);
+            await deleteProfileCredentials(p.id);
             if (store.selectedProfileId === p.id) {
               store.selectedProfileId = store.profiles.length ? store.profiles[0].id : null;
               await storeSet('selectedProfileId', store.selectedProfileId);
@@ -4891,6 +5009,11 @@ async function boot() {
   templates = await (await fetch('templates.json')).json();
   meta = await apiGet('/api/meta');
   store = await storeGet();
+  /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
+   * vault into memory (disk keeps only the public form); legacy
+   * inline credentials / subscription URLs are migrated to the vault
+   * and the store rewritten clean (see rehydrateProfileCredentials). */
+  try { await rehydrateProfileCredentials(); } catch {}
   window.__emberSettings = store.settings || {};
   window.__appRoot = meta.appRoot || null;
   if (meta.shoot && !(store.profiles || []).length) {

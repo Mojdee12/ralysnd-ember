@@ -410,7 +410,7 @@ const httpApi = createHttpApi({
   applyShortcutRoute, storeGet, storeSet,
   secretGet, secretSet, secretHas, secretDelete,
   checkUpdates, shellOpen, meta: appMeta, setProtection,
-  backupExport, backupImport, writeEngineConfig,
+  backupExport, backupImport, writeEngineConfig, deleteEngineConfig,
   prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
   mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData, lanternLogs,
   /* BUILD 2060: the arman driver, exposed through the HTTP API —
@@ -1333,6 +1333,22 @@ function writeEngineConfig(opts) {
   fs.writeFileSync(tmp, text);
   fs.renameSync(tmp, file);
   return file;
+}
+/* BUILD 2062 (B-3): delete a generated engine config. The sing-box
+ * config carries the profile's credentials in plaintext, so it must
+ * not outlive its session: SingboxEngine.stop() deletes it (best
+ * effort — a missing file is already deleted, never an error). Same
+ * bare-filename validation as writeEngineConfig; nothing outside
+ * userData/engine-configs/ is ever touched. */
+function deleteEngineConfig(opts) {
+  const name = String((opts && opts.name) || (typeof opts === 'string' ? opts : ''));
+  if (!name || name !== path.basename(name) || name === '.' || name === '..' ||
+      !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) || name.length > 128) {
+    throw new Error('ember:deleteEngineConfig needs a bare filename (letters, digits, dot, dash, underscore).');
+  }
+  const file = path.join(app.getPath('userData'), 'engine-configs', name);
+  try { fs.unlinkSync(file); return { deleted: true }; }
+  catch (e) { if (e && e.code === 'ENOENT') return { deleted: false }; throw e; }
 }
 /* Mozilla dashboard port helpers (BUILD 2048 fix-round F) —
  * ports.dart / core_process.dart's _moveApi, ported: the old

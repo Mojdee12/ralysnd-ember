@@ -580,6 +580,7 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'backup', 'export'], run: () => needFn('backupExport')() },
     { method: 'POST', pattern: ['api', 'backup', 'import'], run: () => needFn('backupImport')() },
     { method: 'POST', pattern: ['api', 'engine-configs'], run: async (c) => ({ path: await needFn('writeEngineConfig')(c.body) }) },
+    { method: 'DELETE', pattern: ['api', 'engine-configs', ':name'], run: async (c) => await needFn('deleteEngineConfig')({ name: c.params.name }) },
     { method: 'POST', pattern: ['api', 'shortcut'], run: (c) => ({ registered: needFn('applyShortcutRoute')(c.body) }) },
     // M. Mozilla data / sign-in (M10–M13 CUT with Psiphon/Aether)
     { method: 'POST', pattern: ['api', 'mozilla', 'prepare-data'], run: () => needFn('prepareMozillaData')() },
