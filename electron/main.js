@@ -451,7 +451,7 @@ const httpApi = createHttpApi({
   rendererDir: path.join(__dirname, 'renderer'),
   portFilePath: path.join(path.dirname(hostLog.filePath), 'ember2059-api.json'),
   hostCall,
-  tcpPing: tcpPingProbe, fetchText: fetchTextNet,
+  tcpPing: tcpPingProbe, fetchText: fetchTextNet, webdav: webdavNet,
   mozillaDashboard, mozillaDashboardStream,
   mozillaValidate: httpLocalValidate,
   speedTest: speedTestNet, fetchTextViaSocks: fetchTextViaSocksNet, dnsProbe: dnsProbeNet,
@@ -1175,6 +1175,43 @@ async function fetchTextNet(opts) {
     if (!res.ok) return { ok: false, error: 'HTTP ' + res.status };
     const text = await res.text();
     if (text.length > 8 * 1024 * 1024) return { ok: false, error: 'Subscription body too large.' };
+    return { ok: true, text };
+  } catch (e) { return { ok: false, error: String(e.message || e) }; }
+}
+/* BUILD 2063 (PattNG low): WebDAV backup transport. PUT/GET
+ * of ONE file (the encrypted backup envelope — the renderer
+ * never uploads a plain backup). HTTPS only: the Basic-auth
+ * password and the backup must never travel unencrypted.
+ * Redirects are refused rather than followed to another
+ * origin with credentials attached. Size cap 8 MiB. */
+async function webdavNet(opts) {
+  const url = String((opts && opts.url) || '');
+  const method = String((opts && opts.method) || 'GET').toUpperCase();
+  if (!/^https:\/\//i.test(url)) return { ok: false, error: 'WebDAV URL must start with https:// — plain http would send your password and backup unencrypted.' };
+  if (method !== 'GET' && method !== 'PUT') return { ok: false, error: 'WebDAV method must be GET or PUT.' };
+  const body = method === 'PUT' ? String((opts && opts.body) || '') : undefined;
+  if (method === 'PUT' && !body) return { ok: false, error: 'WebDAV upload needs a backup body.' };
+  if (body && body.length > 8 * 1024 * 1024) return { ok: false, error: 'Backup exceeds the 8 MiB WebDAV cap.' };
+  const headers = { 'user-agent': 'RalysndEmber/2.2' };
+  const user = String((opts && opts.user) || '');
+  const pass = String((opts && opts.pass) || '');
+  if (user) headers.authorization = 'Basic ' + Buffer.from(user + ':' + pass, 'utf8').toString('base64');
+  if (method === 'PUT') headers['content-type'] = 'application/json';
+  try {
+    const ctl = new AbortController();
+    const timer = setTimeout(() => ctl.abort(), 30000);
+    const res = await fetch(url, { method, headers, body, signal: ctl.signal, redirect: 'manual' });
+    clearTimeout(timer);
+    if (res.status >= 300 && res.status < 400) {
+      return { ok: false, error: 'WebDAV server redirected (' + res.status + ') — use the final https URL directly.' };
+    }
+    if (method === 'PUT') {
+      if (res.status === 200 || res.status === 201 || res.status === 204) return { ok: true, status: res.status };
+      return { ok: false, error: 'WebDAV upload failed: HTTP ' + res.status };
+    }
+    if (!res.ok) return { ok: false, error: 'WebDAV download failed: HTTP ' + res.status };
+    const text = await res.text();
+    if (text.length > 8 * 1024 * 1024) return { ok: false, error: 'WebDAV backup exceeds the 8 MiB cap.' };
     return { ok: true, text };
   } catch (e) { return { ok: false, error: String(e.message || e) }; }
 }

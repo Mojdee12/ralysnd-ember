@@ -983,6 +983,40 @@
     }
   });
 
+  /* BUILD 2063 (F-4): per-subscription periodic auto-update
+   * scheduling — pure helpers, locked by the build2063-wf
+   * suite. A record carries {autoUpdate, autoIntervalHours,
+   * lastAutoAt, nextAutoAt, autoFailures, lastAutoError}.
+   * Default OFF (owner law): due only when autoUpdate is
+   * exactly true. Success: next = now + interval + jitter
+   * (0..10 min, so subs sharing an interval never fetch in a
+   * burst). Failure: exponential backoff 15m * 2^failures,
+   * capped at 6 h, plus jitter. A manual update resets the
+   * failure count (app.js). */
+  var SUB_AUTO_INTERVALS_H = [1, 3, 6, 12, 24, 48];
+  function subAutoIntervalMs(rec) {
+    var h = Number(rec && rec.autoIntervalHours);
+    if (!SUB_AUTO_INTERVALS_H.includes(h)) h = 24;
+    return h * 3600 * 1000;
+  }
+  function subAutoDue(rec, at) {
+    if (!rec || rec.autoUpdate !== true) return false;
+    var next = Number(rec.nextAutoAt) || 0;
+    if (!next) {
+      var last = Number(rec.lastAutoAt || rec.lastFetchedAt || rec.updatedAt) || 0;
+      return !last || (at - last) >= subAutoIntervalMs(rec);
+    }
+    return at >= next;
+  }
+  function subAutoNextAfter(rec, at, ok, rand) {
+    var r = typeof rand === 'function' ? rand() : Math.random();
+    var jitter = Math.floor(r * 10 * 60 * 1000);
+    if (ok) return at + subAutoIntervalMs(rec) + jitter;
+    var failures = Math.max(1, Number(rec && rec.autoFailures) || 1);
+    var backoff = Math.min(6 * 3600 * 1000, 15 * 60 * 1000 * Math.pow(2, failures - 1));
+    return at + backoff + jitter;
+  }
+
   window.EmberV2raySubs = {
     subscriptionUrl: subscriptionUrl,
     allSubscriptions: allSubscriptions,
@@ -1012,5 +1046,9 @@
     speedTestProfile: speedTestProfile,
     validateProfile: validateProfile,
     readTraffic: readTraffic,
+    SUB_AUTO_INTERVALS_H: SUB_AUTO_INTERVALS_H,
+    subAutoIntervalMs: subAutoIntervalMs,
+    subAutoDue: subAutoDue,
+    subAutoNextAfter: subAutoNextAfter,
   };
 })();

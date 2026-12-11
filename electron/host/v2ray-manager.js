@@ -336,7 +336,7 @@ function createV2rayManager(deps) {
     const fallbackPin = normalizePin(p && p.fallbackPin);
     if (p && p.fallbackPin && !/^[0-9a-f]{64}$/.test(fallbackPin)) throw new Error('subscription fallback certificate pin is not a SHA-256 fingerprint (64 hex chars)');
     const hwid = String((p && p.hwid) || '');
-    const headers = { 'User-Agent': 'Ralysnd-Ember/2062' };
+    const headers = { 'User-Agent': 'Ralysnd-Ember/2063' }; // BUILD 2063 (W-F): build stamp
     if (hwid) headers['x-hwid'] = hwid;
     /* BUILD 2062 FIX (review W-3): one pin for BOTH URLs was
      * wrong — the fallback is a different host with a different
@@ -362,16 +362,40 @@ function createV2rayManager(deps) {
     throw lastErr || new Error('subscription fetch failed');
   }
   async function fetchSubscriptionOnce(url, pin, headers) {
+    /* BUILD 2063 (NEW-5): validation accepted http(s) but the
+     * fetch always used the HTTPS impl, so an http primary/
+     * fallback died with a protocol mismatch. Now the impl is
+     * selected by scheme, with the privacy rules stated:
+     * a certificate pin over plain http is REFUSED (there is
+     * no certificate to pin, and the URL may carry a token);
+     * an https -> http redirect downgrade is REFUSED. Plain
+     * http without a pin still fetches (the renderer warns
+     * at add time that the URL travels unencrypted). */
     let current = url;
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      const isHttps = /^https:\/\//i.test(current);
+      if (!isHttps && !/^http:\/\//i.test(current)) {
+        throw new Error('subscription fetch refused: only http(s) URLs are fetched');
+      }
+      if (!isHttps && pin) {
+        throw new Error('subscription fetch refused: a certificate pin cannot be checked over plain http (' +
+          new URL(current).hostname + ') — use the https URL or clear the pin');
+      }
+      const impl = isHttps ? httpsImpl : httpImpl;
       const res = await new Promise((resolve, reject) => {
-        const req = httpsImpl.get(current, { timeout: FETCH_TIMEOUT_MS, headers }, resolve);
+        const req = impl.get(current, { timeout: FETCH_TIMEOUT_MS, headers }, resolve);
         req.once('timeout', () => { req.destroy(new Error('subscription fetch timed out after ' + Math.round(FETCH_TIMEOUT_MS / 1000) + ' s')); });
         req.once('error', reject);
       });
       checkPin(res, pin, new URL(current).hostname);
       if (res.statusCode >= 300 && res.statusCode < 400 && res.headers && res.headers.location) {
-        current = new URL(res.headers.location, current).toString();
+        const next = new URL(res.headers.location, current).toString();
+        if (/^https:\/\//i.test(current) && /^http:\/\//i.test(next)) {
+          res.resume();
+          throw new Error('subscription fetch refused: ' + new URL(current).hostname +
+            ' redirected https to plain http — the subscription URL would travel unencrypted');
+        }
+        current = next;
         res.resume();
         continue;
       }

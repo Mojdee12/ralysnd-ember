@@ -521,6 +521,7 @@ function createHttpApi(deps) {
     // J. network probes (J7 aetherProbe CUT with Aether)
     { method: 'POST', pattern: ['api', 'net', 'tcp-ping'], run: (c) => needFn('tcpPing')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'fetch-text'], run: (c) => needFn('fetchText')(c.body) },
+    { method: 'POST', pattern: ['api', 'net', 'webdav'], run: (c) => needFn('webdav')(c.body) }, // BUILD 2063 (W-F): WebDAV backup transport
     { method: 'POST', pattern: ['api', 'mozilla', 'dashboard'], run: (c) => needFn('mozillaDashboard')(c.body) },
     { method: 'POST', pattern: ['api', 'mozilla', 'dashboard-stream'], sse: true, run: dashboardStreamRoute },
     /* BUILD 2060: the typed Mozilla routes (driver methods the

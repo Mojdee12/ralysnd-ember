@@ -684,6 +684,13 @@ function normalizeSubscription(s) {
   if (s.hwid === undefined) s.hwid = '';
   if (s.autoUpdate === undefined) s.autoUpdate = false;
   if (s.lastFetchedAt === undefined) s.lastFetchedAt = s.updatedAt || 0;
+  /* BUILD 2063 (F-4): per-subscription periodic auto-update
+   * state (default OFF, 24 h interval). */
+  if (s.autoIntervalHours === undefined) s.autoIntervalHours = 24;
+  if (s.lastAutoAt === undefined) s.lastAutoAt = 0;
+  if (s.nextAutoAt === undefined) s.nextAutoAt = 0;
+  if (s.autoFailures === undefined) s.autoFailures = 0;
+  if (s.lastAutoError === undefined) s.lastAutoError = '';
   return s;
 }
 async function fetchSubscriptionBody(url, hwid, opts) {
@@ -790,6 +797,15 @@ async function subscriptionFallbackUrl(sub) {
   } catch {}
   return '';
 }
+/* BUILD 2063 (NEW-5): a plain-http subscription URL travels
+ * unencrypted — and it may carry a token. Never silent: the
+ * user confirms once at add time. Returns false to abort. */
+async function confirmPlainHttpSubscription(url) {
+  if (!/^http:\/\//i.test(String(url || ''))) return true;
+  return emberConfirm('This subscription URL uses plain http, not https. ' +
+    'The URL itself (which may carry a private token) and the config list will travel unencrypted, ' +
+    'and a certificate pin cannot be checked. Add it anyway?');
+}
 async function importSubscription(url, existing) {
   /* BUILD 2062 FIX (scan M-3): re-adding a URL that is already a
    * subscription refetches THAT subscription instead of creating
@@ -855,6 +871,97 @@ async function refreshSubscriptionsOnBoot() {
     try { await importSubscription(await subscriptionUrl(s), s); }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
   }
+}
+
+/* BUILD 2063 (F-4): per-subscription periodic auto-update.
+ * The boot refresh above stays (global toggle); this is the
+ * per-subscription timer PattNG has (SubscriptionUpdater):
+ * each subscription record may carry autoUpdate + interval
+ * (default OFF / 24 h), the scheduler ticks once a minute,
+ * fetches due subscriptions SEQUENTIALLY (never a burst),
+ * and records honest last/next/failure state on the record.
+ * Refresh goes through the same paths as a manual update —
+ * EmberV2raySubs.updateSubscription + targeted store sync
+ * for registry/built-in subs (dedup in the parser, vault
+ * split in persistProfiles, traffic counters carried H-1),
+ * importSubscription for store-only subs. Jitter/backoff
+ * math is EmberV2raySubs.subAutoNextAfter. */
+let subAutoTimer = null;
+let subAutoRunning = false;
+async function syncOneSubToStore(subId) {
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (!S) return 0;
+  const fresh = S.profilesOf(subId) || [];
+  const old = (store.profiles || []).filter(x => x && x.subId === subId);
+  carryTrafficCounters(fresh, old); // H-1
+  const selBefore = selectedProfile();
+  const selKey = selBefore ? profileIdentityKey(selBefore) : null;
+  store.profiles = (store.profiles || []).filter(x => !(x && x.subId === subId)).concat(fresh);
+  if (selKey) {
+    const same = store.profiles.find(x => profileIdentityKey(x) === selKey);
+    if (same && same.id !== store.selectedProfileId) {
+      store.selectedProfileId = same.id;
+      await storeSet('selectedProfileId', same.id);
+    }
+  }
+  if (old.length) await deleteManyProfileCredentials(old.map(x => x.id));
+  await persistProfiles(); // NEW-1 vault split
+  return fresh.length;
+}
+async function autoUpdateOneSubscription(rec) {
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  const inRegistry = S && S.findSubscription && S.findSubscription(rec.id);
+  if (inRegistry) {
+    await S.updateSubscription(rec.id);
+    await syncOneSubToStore(rec.id);
+  } else {
+    await importSubscription(await subscriptionUrl(rec), rec);
+  }
+}
+async function subAutoTick() {
+  if (subAutoRunning || v2raySubsUpdating) return;
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (!S || typeof S.subAutoDue !== 'function') return;
+  const due = (store.subscriptions || []).map(normalizeSubscription)
+    .filter(rec => S.subAutoDue(rec, Date.now()));
+  if (!due.length) return;
+  subAutoRunning = true;
+  try {
+    for (const rec of due) {
+      const at = Date.now();
+      try {
+        await autoUpdateOneSubscription(rec);
+        rec.lastAutoAt = at;
+        rec.lastFetchedAt = at;
+        rec.updatedAt = at;
+        rec.autoFailures = 0;
+        rec.lastAutoError = '';
+        rec.nextAutoAt = S.subAutoNextAfter(rec, at, true);
+      } catch (e) {
+        rec.autoFailures = (Number(rec.autoFailures) || 0) + 1;
+        rec.lastAutoError = String((e && e.message) || e).slice(0, 200);
+        rec.nextAutoAt = S.subAutoNextAfter(rec, at, false);
+        showSvcNote('Auto-update failed for ' + rec.name + ': ' + rec.lastAutoError +
+          ' — retrying later (backoff).');
+      }
+      await persistSubscriptions();
+    }
+  } finally {
+    subAutoRunning = false;
+    if (currentScreen === 'v2ray') paintV2raySubs().catch(() => {});
+    if (currentScreen === 'servers') renderServersPage();
+  }
+}
+function startSubAutoUpdateScheduler() {
+  if (subAutoTimer) return;
+  /* First tick after a 30-90 s jitter so boot never storms;
+   * then once a minute. The timer is renderer-local: it
+   * leaves nothing behind after quit. */
+  const first = setTimeout(() => { subAutoTick().catch(() => {}); },
+    30000 + Math.floor(Math.random() * 60000));
+  if (first && typeof first.unref === 'function') first.unref();
+  subAutoTimer = setInterval(() => { subAutoTick().catch(() => {}); }, 60000);
+  if (subAutoTimer && typeof subAutoTimer.unref === 'function') subAutoTimer.unref();
 }
 /* QR image import (2042): decode a QR code from a picked image in
  * the renderer (window.EmberQr, renderer/qr.js + jsQR) and feed the
@@ -1614,8 +1721,14 @@ async function paintV2raySubs() {
         '<div class="ping"><div class="p' + ((typeof r.ms === 'number' && r.ms < 300) ? ' h-ok' : (r.error ? ' h-no' : '')) + '">' + esc(ms) + '</div>' + health + '</div></div>';
     }).join('');
     const extra = Math.max(0, (g.profiles || []).length - 6);
+    const autoRec = (store.subscriptions || []).find(x => x && x.id === g.id);
+    const autoMeta = (autoRec && autoRec.autoUpdate === true)
+      ? ' \u00b7 Auto-update every ' + (Number(autoRec.autoIntervalHours) || 24) + ' h' +
+        (autoRec.nextAutoAt ? ', next ' + fmtTime(autoRec.nextAutoAt) : '') +
+        (autoRec.autoFailures ? ' \u00b7 ' + autoRec.autoFailures + ' failed attempt(s), backing off' : '')
+      : '';
     const meta = (g.profiles || []).length + ' server' + ((g.profiles || []).length === 1 ? '' : 's') +
-      ' \u00b7 Updated ' + fmtTime(g.updatedAt) + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
+      ' \u00b7 Updated ' + fmtTime(g.updatedAt) + autoMeta + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
     const foot = '<div class="sgfoot"><span>Best: ' + (g.best ? '<b>' + esc(g.best.name) + ' \u2014 ' + g.best.ms + ' ms</b>' : '<b>not measured yet</b>') +
       '</span><span>' + (extra ? '+' + extra + ' more in Servers' : 'Servers holds the full list') + '</span></div>';
     /* BUILD 2063 (P-1/NEW-4): while this subscription's ping run is
@@ -1659,6 +1772,19 @@ async function paintV2raySubs() {
           else if (m.phase === 'failed') upd.textContent = m.sub.name + ': failed — continuing…';
         });
         await syncSubsProfilesToStore();
+        /* BUILD 2063 (F-4): a manual update resets auto-update
+         * backoff and re-arms the next slot from now. */
+        const S2 = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        let touched = false;
+        for (const rec of (store.subscriptions || []).map(normalizeSubscription)) {
+          if (rec.autoUpdate === true && S2 && S2.subAutoNextAfter) {
+            rec.autoFailures = 0; rec.lastAutoError = '';
+            rec.lastAutoAt = Date.now();
+            rec.nextAutoAt = S2.subAutoNextAfter(rec, Date.now(), true);
+            touched = true;
+          }
+        }
+        if (touched) await persistSubscriptions();
       } catch (e) { showSvcError(e); }
       v2raySubsUpdating = false;
       upd.textContent = oldLabel;
@@ -4271,14 +4397,19 @@ async function decryptBackupEnvelope(envelope, passphrase) {
   }
   return JSON.parse(new TextDecoder().decode(plain));
 }
-async function exportEncryptedBackup() {
+async function promptBackupPassphrase() {
   const pass = await emberPrompt('Passphrase for the encrypted backup (at least 8 characters). ' +
     'It protects every profile credential and subscription URL in the file — without it the backup cannot be restored:', '', 'password');
-  if (pass == null) return;
+  if (pass == null) return null;
   if (String(pass).length < 8) throw new Error('The backup passphrase must be at least 8 characters — nothing was exported.');
   const again = await emberPrompt('Type the backup passphrase again:', '', 'password');
-  if (again == null) return;
+  if (again == null) return null;
   if (again !== pass) throw new Error('The two passphrases do not match — nothing was exported.');
+  return pass;
+}
+/* BUILD 2063 (W-F): the encrypted envelope builder, shared by
+ * file export and WebDAV upload (one shape, one vault rule). */
+async function buildEncryptedBackupEnvelope(pass) {
   const whole = await storeGet();
   const stripped = backupStrippedStore(whole);
   /* Vault section: profile credentials + subscription URLs only.
@@ -4304,7 +4435,12 @@ async function exportEncryptedBackup() {
       if (typeof value === 'string' && value) vault[key] = value;
     }
   }
-  const envelope = await encryptBackupPayload({ store: stripped, vault }, pass);
+  return encryptBackupPayload({ store: stripped, vault }, pass);
+}
+async function exportEncryptedBackup() {
+  const pass = await promptBackupPassphrase();
+  if (pass == null) return;
+  const envelope = await buildEncryptedBackupEnvelope(pass);
   const r = await apiPost('/api/backup/export',
     { text: JSON.stringify(envelope, null, 1), encrypted: true });
   if (!r || r.cancelled) return;
@@ -4369,7 +4505,12 @@ async function importBackup() {
   const r = await apiPost('/api/backup/import', {});
   if (!r || r.cancelled) return;
   if (!r.ok) throw new Error(r.error || 'Backup import failed.');
-  let d = r.data;
+  await applyBackupData(r.data);
+}
+/* BUILD 2063 (W-F): validate + transplant one backup payload
+ * (file import and WebDAV download share this exact path). */
+async function applyBackupData(data) {
+  let d = data;
   let backupVault = null;
   if (d && typeof d === 'object' && !Array.isArray(d) && d.emberEncryptedBackup === 1) {
     const pass = await emberPrompt('This backup is encrypted — type its passphrase:', '', 'password');
@@ -4479,6 +4620,62 @@ async function importBackup() {
 }
 
 
+
+/* BUILD 2063 (PattNG low): WebDAV backup — upload/download of
+ * the ENCRYPTED envelope only (never a plain backup), over
+ * https with Basic auth; the password lives in the vault
+ * ('webdavPass'), never in settings or the backup itself. */
+async function webdavSettingsFlow() {
+  const url = await emberPrompt('WebDAV file URL (https, the full path of the backup file, e.g. https://dav.example.com/ember-backup.json):',
+    settingGet('webdavUrl') || '');
+  if (url == null) return false;
+  const u = String(url).trim();
+  if (u && !/^https:\/\//i.test(u)) {
+    showSvcError(new Error('WebDAV URL must start with https:// — plain http would send your password and backup unencrypted.'));
+    return false;
+  }
+  await persistSetting('webdavUrl', u);
+  if (!u) { showSvcNote('WebDAV backup cleared.'); return false; }
+  const user = await emberPrompt('WebDAV username:', settingGet('webdavUser') || '');
+  if (user == null) return false;
+  await persistSetting('webdavUser', String(user).trim());
+  const pass = await emberPrompt('WebDAV password (stored only in the encrypted vault; empty keeps the saved one):', '', 'password');
+  if (pass == null) return false;
+  if (pass) await secretsSet('webdavPass', pass);
+  showSvcNote('WebDAV backup settings saved.');
+  return true;
+}
+async function webdavCreds() {
+  const url = String(settingGet('webdavUrl') || '');
+  if (!url) {
+    if (!(await webdavSettingsFlow())) return null;
+  }
+  const pass = await secretsGet('webdavPass').catch(() => null);
+  return { url: String(settingGet('webdavUrl') || ''), user: String(settingGet('webdavUser') || ''), pass: pass || '' };
+}
+async function webdavUploadBackup() {
+  const creds = await webdavCreds();
+  if (!creds || !creds.url) return;
+  const pass = await promptBackupPassphrase();
+  if (pass == null) return;
+  const envelope = await buildEncryptedBackupEnvelope(pass);
+  const r = await apiPost('/api/net/webdav',
+    { url: creds.url, method: 'PUT', user: creds.user, pass: creds.pass, body: JSON.stringify(envelope) });
+  if (!r || !r.ok) throw new Error((r && r.error) || 'WebDAV upload failed.');
+  showSvcNote('Encrypted backup uploaded to WebDAV (' + new URL(creds.url).hostname + '). ' +
+    'It contains profile credentials and subscription URLs encrypted with your passphrase — keep the passphrase safe.');
+}
+async function webdavDownloadBackup() {
+  const creds = await webdavCreds();
+  if (!creds || !creds.url) return;
+  const r = await apiPost('/api/net/webdav',
+    { url: creds.url, method: 'GET', user: creds.user, pass: creds.pass });
+  if (!r || !r.ok) throw new Error((r && r.error) || 'WebDAV download failed.');
+  let data;
+  try { data = JSON.parse(r.text); }
+  catch { throw new Error('The WebDAV file is not an Ember backup (not JSON).'); }
+  await applyBackupData(data);
+}
 /* ---------- DPI Lab strategy scan (BUILD 2047, item 11) ----------
  * The REAL Senpai-class scan, built from what already ships: for
  * each zapret strategy, start ciadpi with it (ByeDpiController —
@@ -5126,6 +5323,9 @@ function wireSettingsPage() {
         { label: 'Export backup…', fn: () => { exportBackup().catch(e => showSvcError(e)); } },
         { label: 'Export encrypted backup (with credentials)…', fn: () => { exportEncryptedBackup().catch(e => showSvcError(e)); } },
         { label: 'Import backup…', fn: () => { importBackup().catch(e => showSvcError(e)); } },
+        { label: 'Upload encrypted backup to WebDAV…', fn: () => { webdavUploadBackup().catch(e => showSvcError(e)); } },
+        { label: 'Download backup from WebDAV…', fn: () => { webdavDownloadBackup().catch(e => showSvcError(e)); } },
+        { label: 'WebDAV settings…', fn: () => { webdavSettingsFlow().catch(e => showSvcError(e)); } },
       ]);
       val.onclick = e => { if (e && e.stopPropagation) e.stopPropagation(); openBackupMenu(); };
       // FIX-ROUND3: inline val handler — the whole row opens the
@@ -5605,7 +5805,41 @@ function subscriptionMenuItems(g) {
     }
     return normalizeSubscription(sub);
   };
+  const autoRec = (store.subscriptions || []).find(x => x.id === subId);
+  const autoOn = !!(autoRec && autoRec.autoUpdate === true);
+  const autoHours = Number(autoRec && autoRec.autoIntervalHours) || 24;
   return [
+    { label: 'Auto-update: ' + (autoOn ? 'on (every ' + autoHours + ' h) — tap to turn off' : 'off — tap to turn on'),
+      fn: async () => {
+        const sub = getSub();
+        sub.autoUpdate = !(sub.autoUpdate === true);
+        const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        if (sub.autoUpdate && S && S.subAutoNextAfter) {
+          sub.autoFailures = 0; sub.lastAutoError = '';
+          sub.nextAutoAt = S.subAutoNextAfter(sub, Date.now(), true);
+        } else {
+          sub.nextAutoAt = 0;
+        }
+        await persistSubscriptions();
+        showSvcNote('Auto-update ' + (sub.autoUpdate
+          ? 'on for ' + sub.name + ' — every ' + (Number(sub.autoIntervalHours) || 24) + ' h while Ember runs.'
+          : 'off for ' + sub.name + '.'));
+        renderServersPage();
+      } },
+    { label: 'Auto-update interval: ' + autoHours + ' h — tap to change',
+      fn: async () => {
+        const sub = getSub();
+        const opts = [1, 3, 6, 12, 24, 48];
+        const cur = Number(sub.autoIntervalHours) || 24;
+        sub.autoIntervalHours = opts[(opts.indexOf(cur) + 1) % opts.length] || 24;
+        const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        if (sub.autoUpdate === true && S && S.subAutoNextAfter) {
+          sub.nextAutoAt = S.subAutoNextAfter(sub, Date.now(), true);
+        }
+        await persistSubscriptions();
+        showSvcNote('Auto-update interval for ' + sub.name + ': ' + sub.autoIntervalHours + ' h.');
+        renderServersPage();
+      } },
     { label: 'Certificate pin…', fn: async () => {
         const sub = getSub();
         const cur = sub.pin || '';
@@ -5624,6 +5858,7 @@ function subscriptionMenuItems(g) {
         if (v == null) return;
         const u = String(v).trim();
         if (u && !/^https?:\/\//i.test(u)) { showSvcError(new Error('Fallback URL must start with http(s)://')); return; }
+        if (u && !(await confirmPlainHttpSubscription(u))) return;
         sub.fallbackUrl = u;
         await persistSubscriptions();
         showSvcNote(u ? 'Fallback URL saved for ' + sub.name + '.' : 'Fallback URL cleared for ' + sub.name + '.');
@@ -5826,6 +6061,7 @@ function wireServersPage() {
     b.onclick = async () => {
       const url = await emberPrompt('Subscription URL:');
       if (!url) return;
+      if (!(await confirmPlainHttpSubscription(url.trim()))) return;
       try { showSvcNote(await importSubscription(url.trim())); } catch (e) { showSvcError(e); }
     };
   });
@@ -5859,7 +6095,8 @@ function wireServersPage() {
         { label: 'Add subscription…', fn: async () => {
             const url = await emberPrompt('Subscription URL:');
             if (!url) return;
-            try { showSvcNote(await importSubscription(url.trim())); } catch (e) { showSvcError(e); }
+            if (!(await confirmPlainHttpSubscription(url.trim()))) return;
+      try { showSvcNote(await importSubscription(url.trim())); } catch (e) { showSvcError(e); }
           } },
       ]);
     } else if (/speed test/i.test(label)) {
@@ -7368,6 +7605,7 @@ async function boot() {
   // report (task 6) and the on-launch subscription refresh (task 5).
   maybeDailyReport().catch(() => {});
   refreshSubscriptionsOnBoot().catch(() => {});
+  startSubAutoUpdateScheduler(); // BUILD 2063 (F-4): per-sub periodic auto-update (default OFF per sub)
   // BUILD 2050 (R-04): there is no service to wait for — the
   // host IS the app, so boot reconciliation runs at once.
   maybeReconcile({ state: 'running' });
