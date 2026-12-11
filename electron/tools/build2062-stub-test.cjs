@@ -517,6 +517,82 @@ function loadSubs(stub) {
     await tp.tick();
     check('M-3 sing-box tick with no secret fetches nothing (never invents counters)', calls.length === 0, JSON.stringify(calls));
   }
+
+  /* ---------- M-4: boot adoption leaves a running engine painted Idle ---------- */
+  check('M-4 reconcile records an unproven adoption only when proc.state says the proc IS running (both paths)', (ctrlsSrc.match(/if \(st && st\.running\) recordUnprovenAdoption/g) || []).length === 2);
+  check('M-4 Lantern records an unproven adoption when the daemon is up but its word is unreadable', /recordUnprovenAdoption\('lantern', 'lantern', 'the daemon is running but its VPN state could not be read at boot'\)/.test(ctrlsSrc));
+  check('M-4 any engine transition clears the unproven flag (EngineState.set)', /if \(unprovenAdoptions\[engine\]\) delete unprovenAdoptions\[engine\];/.test(ctrlsSrc));
+  check('M-4 unproven record + helpers are exported to the renderer', /unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption/.test(ctrlsSrc));
+  check('M-4 paintEnginePage paints the banner', /paintUnprovenAdoptionBanner\(eng\)/.test(appSrc));
+  // EngineState + record functional: extract the M-4 block + class, drive in vm
+  const m4Start = ctrlsSrc.indexOf('const unprovenAdoptions = {};');
+  check('M-4 record block extractable for the functional check', m4Start >= 0);
+  if (m4Start >= 0) {
+    const classStart = ctrlsSrc.indexOf('class EngineState {', m4Start);
+    let depth = 0, end = -1;
+    for (let i = classStart; i < ctrlsSrc.length; i++) {
+      const ch = ctrlsSrc[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    const m4Src = ctrlsSrc.slice(m4Start, end) + '\nconst engineState = new EngineState();\nthis.__m4 = { unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption, ctrlKeyOf, engineState };';
+    const m4Ctx = { console, controllers: { v2ray: { engine: 'v2ray' }, singbox: { engine: 'v2ray' } } };
+    vm.createContext(m4Ctx);
+    vm.runInContext(m4Src, m4Ctx);
+    const m4 = m4Ctx.__m4;
+    m4.recordUnprovenAdoption('v2ray', 'singbox', 'the tunnel did not re-verify');
+    check('M-4 record stores the controller key + reason', m4.unprovenAdoptions.v2ray && m4.unprovenAdoptions.v2ray.ctrl === 'singbox' && /did not re-verify/.test(m4.unprovenAdoptions.v2ray.reason), JSON.stringify(m4.unprovenAdoptions));
+    check('M-4 ctrlKeyOf finds the sing-box controller (not the xray one)', m4.ctrlKeyOf(m4Ctx.controllers.singbox) === 'singbox' && m4.ctrlKeyOf(m4Ctx.controllers.v2ray) === 'v2ray');
+    m4.engineState.set('v2ray', 'Connected');
+    check('M-4 a transition to Connected clears the flag', !m4.unprovenAdoptions.v2ray);
+    m4.recordUnprovenAdoption('lantern', 'lantern', 'daemon up, word unknown');
+    m4.engineState.set('lantern', 'Idle');
+    check('M-4 a transition to Idle (a real stop) clears the flag too', !m4.unprovenAdoptions.lantern);
+    m4.recordUnprovenAdoption('v2ray', 'v2ray', 'r');
+    m4.clearUnprovenAdoption('v2ray');
+    check('M-4 clearUnprovenAdoption removes the record directly', !m4.unprovenAdoptions.v2ray);
+  }
+  // Banner functional: extract paintUnprovenAdoptionBanner, drive with a fake DOM
+  const bnStart = appSrc.indexOf('function paintUnprovenAdoptionBanner(eng) {');
+  check('M-4 banner function extractable for the functional check', bnStart >= 0);
+  if (bnStart >= 0) {
+    let depth = 0, end = -1;
+    for (let i = bnStart; i < appSrc.length; i++) {
+      const ch = appSrc[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    const bnSrc = appSrc.slice(bnStart, end);
+    const mkCtx = (recs) => {
+      const mount = { prepended: [], prepend(el) { this.prepended.push(el); } };
+      const doc = {
+        querySelector: () => mount,
+        getElementById: () => null,
+        createElement: (tag) => ({ tag, style: {}, children: [], className: '', id: '', textContent: '', disabled: false, onclick: null, appendChild(c) { this.children.push(c); } }),
+      };
+      const ctx = {
+        console, document: doc, window: { EmberControllers: { unprovenAdoptions: recs, controllers: { singbox: { stop: async () => { ctx.__stopped = 'singbox'; } }, v2ray: { stop: async () => { ctx.__stopped = 'v2ray'; } }, lantern: { disconnect: async () => { ctx.__stopped = 'lantern'; } } } } },
+        showSvcNote: () => {}, showSvcError: (e) => { ctx.__err = String(e); },
+        __mount: mount, __stopped: null, __err: null,
+      };
+      vm.createContext(ctx);
+      vm.runInContext(bnSrc + '\nthis.__paint = paintUnprovenAdoptionBanner;', ctx);
+      return ctx;
+    };
+    let c1 = mkCtx({ v2ray: { at: 1, ctrl: 'singbox', reason: 'the process is running but the tunnel did not re-verify at boot' } });
+    vm.runInContext('__paint("v2ray")', c1);
+    check('M-4 banner appears with the sing-box label + reason', c1.__mount.prepended.length === 1 && c1.__mount.prepended[0].children[0].textContent.includes('sing-box is still running') && c1.__mount.prepended[0].children[0].textContent.includes('did not re-verify'), JSON.stringify(c1.__mount.prepended[0] && c1.__mount.prepended[0].children.map(x => x.textContent)));
+    check('M-4 banner Disconnect button is present', c1.__mount.prepended[0].children[1].textContent === 'Disconnect');
+    await c1.__mount.prepended[0].children[1].onclick();
+    check('M-4 banner Disconnect stops the RIGHT child (sing-box, not xray)', c1.__stopped === 'singbox', String(c1.__stopped));
+    const c2 = mkCtx({});
+    vm.runInContext('__paint("v2ray")', c2);
+    check('M-4 no banner when nothing is unproven', c2.__mount.prepended.length === 0);
+    const c3 = mkCtx({ lantern: { at: 1, ctrl: 'lantern', reason: 'the daemon is running but its VPN state could not be read at boot' } });
+    vm.runInContext('__paint("lantern")', c3);
+    await c3.__mount.prepended[0].children[1].onclick();
+    check('M-4 Lantern banner Disconnect calls the daemon disconnect', c3.__stopped === 'lantern' && c3.__mount.prepended[0].children[0].textContent.includes('Lantern is still running'), String(c3.__stopped));
+  }
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
   for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {

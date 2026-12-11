@@ -526,12 +526,33 @@ function shellLogSvc(line) {
   } catch { /* instrumentation only */ }
 }
 
+/* BUILD 2062 (M-4): boot adoption can leave a running engine
+ * painted Idle with no explanation — the child IS running but
+ * a proof failed (TUN down, SOCKS silent, Lantern word
+ * unknown). The record is the shell's memory of that state:
+ * engine word → { at, ctrl, reason }. The engine page paints
+ * a banner from it (app.js) with a Disconnect action; any
+ * engine transition clears it (EngineState.set below), so the
+ * banner never outlives the state. Never persisted — a reboot
+ * re-proves from scratch. */
+const unprovenAdoptions = {};
+function ctrlKeyOf(c) {
+  for (const [k, v] of Object.entries(controllers)) if (v === c) return k;
+  return c.engine;
+}
+function recordUnprovenAdoption(engine, ctrl, reason) {
+  unprovenAdoptions[engine] = { at: Date.now(), ctrl: String(ctrl || engine), reason: String(reason || 'the tunnel did not re-verify') };
+}
+function clearUnprovenAdoption(engine) { delete unprovenAdoptions[engine]; }
 class EngineState {
   constructor() { this.map = {}; this.listeners = []; }
   set(engine, word) {
     const w = String(word || 'Idle');
     if (this.map[engine] === w) return;
     this.map[engine] = w; this.listeners.forEach(f => f(engine, w));
+    /* BUILD 2062 (M-4): any transition means the state is now
+     * known — an unproven-adoption flag for this engine clears. */
+    if (unprovenAdoptions[engine]) delete unprovenAdoptions[engine];
   }
   get(engine) { return this.map[engine] || 'Idle'; }
   on(fn) { this.listeners.push(fn); }
@@ -847,9 +868,10 @@ class ProcEngine {
  * the proc with args ['run','-c',<path>] (ENGINE_CFG.singbox.argsFn).
  * The engine word is 'v2ray': a sing-box session IS the V2Ray page's
  * session (its connect pill, rail word and TUN/SOCKS proofs are the
- * ProcEngine ones). Traffic accounting is NOT available: the Xray
- * metrics poller reads 127.0.0.1:49201/debug/vars, which sing-box
- * does not serve — the session simply reports no counters. */
+ * ProcEngine ones). Traffic accounting comes from the per-session
+ * clash API (BUILD 2062 M-3): buildSingboxConfig emits
+ * experimental.clash_api on 127.0.0.1:49202 with a per-session
+ * secret, and the traffic poller reads its /connections snapshot. */
 class SingboxEngine extends ProcEngine {
   constructor() { super('v2ray', ENGINE_CFG.singbox); }
   /* BUILD 2062 (B-3): the sing-box config file carries the profile's
@@ -2831,8 +2853,24 @@ async function reconcile(opts) {
       if (await proveProcLive(c, o)) {
         c.running = true; engineState.set(c.engine, 'Connected');
         if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== c.engine) engineState.set(f, 'Connected');
+      } else {
+        /* BUILD 2062 (M-4): proveProcLive returned false. When the
+         * proc itself is NOT running, Idle is correct and nothing
+         * is recorded. When it IS running, the session is live
+         * but unproven — record it so the engine page can say so
+         * instead of painting a silent Idle. */
+        const st = await svc('proc.state', { name: c.cfg.proc }).catch(() => null);
+        if (st && st.running) recordUnprovenAdoption(c.engine, ctrlKeyOf(c), 'the process is running but the tunnel (TUN/SOCKS) did not re-verify at boot');
       }
-    } catch { /* proof failed — leave 'Idle', do not touch the child */ }
+    } catch {
+      /* BUILD 2062 (M-4): a proof step threw (e.g. the SOCKS
+       * wait timed out) while the proc runs — the same unproven
+       * record, never a silent Idle. The proc.state guard keeps
+       * a dead proc's Idle honest (and keeps the Mozilla branch,
+       * whose adopted core reports running:false, unrecorded). */
+      const st = await svc('proc.state', { name: c.cfg.proc }).catch(() => null);
+      if (st && st.running) recordUnprovenAdoption(c.engine, ctrlKeyOf(c), 'the process is running but the tunnel did not re-verify at boot');
+    }
   }
   // Lantern: adopt an already-running daemon instead of throwing
   // 'already running' at the user on the first startDaemon call.
@@ -2848,7 +2886,12 @@ async function reconcile(opts) {
         lantern._noteStatusWord(word);
         const paint = lanternPaintWord(word);
         if (paint) engineState.set('lantern', paint);
-      } catch { /* daemon up, VPN word unknown — engine stays 'Idle' */ }
+      } catch {
+        /* BUILD 2062 (M-4): the daemon is up but its VPN word
+         * could not be read — the session may be live; record it
+         * instead of a silent Idle. */
+        recordUnprovenAdoption('lantern', 'lantern', 'the daemon is running but its VPN state could not be read at boot');
+      }
     }
   } catch { /* no daemon state — nothing to adopt */ }
 }
@@ -2927,6 +2970,9 @@ function wireServiceEvents() {
   subscribePush('proc.exit', data => handleSvcEvent({ event: 'proc.exit', data }));
 }
 window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_CFG, isConnectedWord, reconcile, captureProxyMode, exePath, dirPath, feedConfig, waitProcRunning, waitSocksAnswer, waitTunUp, ProcEngine, fetchThroughSocksProof,
+  /* BUILD 2062 (M-4): boot adoption left a running engine painted
+   * Idle with no explanation — the record + its banner in app.js. */
+  unprovenAdoptions, recordUnprovenAdoption, clearUnprovenAdoption,
   /* BUILD 2059 (R-HTTP): the shared HTTP transport + push channel. */
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state

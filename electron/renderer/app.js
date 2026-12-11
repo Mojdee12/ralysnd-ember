@@ -1475,6 +1475,48 @@ function paintEnginePage() {
   // Engines without their own setHeroSub call above get the
   // normalised line from the seeded suffix.
   if (eng === 'lantern') setHeroSub();
+  paintUnprovenAdoptionBanner(eng);
+}
+/* BUILD 2062 (M-4): a boot-adopted session whose proof failed is
+ * painted Idle with no explanation — this banner IS the
+ * explanation. It sits at the top of the engine page while the
+ * flag stands, names the unproven state, and offers the one safe
+ * action: stop the orphaned child (Disconnect), after which the
+ * engine is Idle for real and a fresh Connect re-proves. The
+ * flag clears on any engine transition, so the banner never
+ * outlives the state. */
+function paintUnprovenAdoptionBanner(eng) {
+  const mount = document.querySelector('#app .scroll, #app .content') || document.querySelector('#app');
+  if (!mount) return;
+  const old = document.getElementById('unproven-adoption-banner');
+  if (old) old.remove();
+  const EC = window.EmberControllers || {};
+  const rec = EC.unprovenAdoptions && EC.unprovenAdoptions[eng];
+  if (!rec) return;
+  const label = rec.ctrl === 'singbox' ? 'sing-box' : (eng === 'lantern' ? 'Lantern' : eng === 'mozilla' ? 'Mozilla' : 'V2Ray');
+  const div = document.createElement('div');
+  div.id = 'unproven-adoption-banner';
+  div.style.cssText = 'margin:0 0 12px;padding:10px 12px;border:1px solid rgba(255,179,71,.5);border-radius:10px;background:rgba(255,179,71,.08);font-size:13px;line-height:1.5;color:var(--text);display:flex;gap:10px;align-items:center;justify-content:space-between;';
+  const span = document.createElement('span');
+  span.textContent = label + ' is still running from before the restart, but its connection could not be re-verified — ' + (rec.reason || 'the tunnel did not re-verify') + '. Disconnect to stop it, then connect again to verify.';
+  const btn = document.createElement('button');
+  btn.className = 'btn btn-ghost';
+  btn.textContent = 'Disconnect';
+  btn.onclick = async () => {
+    btn.disabled = true; btn.textContent = 'Disconnecting…';
+    try {
+      const ctrls = (window.EmberControllers || {}).controllers || {};
+      if (eng === 'lantern' && ctrls.lantern && typeof ctrls.lantern.disconnect === 'function') await ctrls.lantern.disconnect();
+      else if (rec.ctrl && ctrls[rec.ctrl] && typeof ctrls[rec.ctrl].stop === 'function') await ctrls[rec.ctrl].stop();
+      else throw new Error('No stop path for this engine.');
+      showSvcNote('Stopped the unverified session. Connect again to verify.');
+    } catch (e) {
+      showSvcError('Could not stop the unverified session: ' + (e && e.message ? e.message : e));
+      btn.disabled = false; btn.textContent = 'Disconnect';
+    }
+  };
+  div.appendChild(span); div.appendChild(btn);
+  mount.prepend(div);
 }
 /* BUILD 2049 (Item 1, D3) + WS-C (review H-6): the V2Ray
  * donor's hooks — the handoff's donor lifecycle needs a
