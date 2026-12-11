@@ -4641,14 +4641,22 @@ function paintHome() {
 /* paintGuardianPanel: the Guardian relay panel's live values from
  * the core's guardianStatus — pass expiry, reachability, the 451
  * relay identity. Route/hops are the relay's own properties, never
- * invented per-server measurements. */
-function paintGuardianPanel(st) {
+ * invented per-server measurements. BUILD 2062 (M-2): the route
+ * and hops are shown ONLY when a test has actually run — the
+ * measured result (the fresh `test` arg, or the core's stored
+ * `st.last_test`) — never stamped from a bare status() call. Before
+ * any test the panel reads "Not tested yet" / "—", and the Test
+ * button below runs the real test (CTRLS.mozilla.runTest: a real
+ * HTTPS request through the tunnel, total_ms + exit country/city)
+ * instead of merely refreshing status. */
+function paintGuardianPanel(st, test) {
   const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  const measured = test || (st && st.last_test) || null;
   if (st) {
-    set('guardian-last-test', st.pass_expires_at ? 'Pass expires ' + new Date(st.pass_expires_at * 1000).toLocaleString() : 'No stored pass');
-    set('guardian-status', 'Reachable');
-    set('guardian-route', '451 relay');
-    set('guardian-hops', 'Multi-hop');
+    set('guardian-last-test', measured ? (new Date(measured.at).toLocaleTimeString() + ' · ' + measured.total_ms + ' ms') : (st.pass_expires_at ? 'Pass expires ' + new Date(st.pass_expires_at * 1000).toLocaleString() : 'Not tested yet'));
+    set('guardian-status', measured ? (measured.ok ? 'Reachable' : 'Failed: ' + (measured.error || measured.error_code || 'unknown error')) : 'Not tested');
+    set('guardian-route', measured && measured.ok ? ('451 relay' + (measured.exit_country ? ' · ' + measured.exit_country : '') + (measured.exit_city ? ' / ' + measured.exit_city : '')) : '—');
+    set('guardian-hops', measured && measured.ok ? 'Multi-hop' : '—');
   } else {
     set('guardian-last-test', 'Not tested yet');
     set('guardian-status', '—');
@@ -4657,13 +4665,22 @@ function paintGuardianPanel(st) {
   }
 }
 async function guardianTest() {
+  const btn = document.querySelector('[data-action="guardian-test"]');
+  if (btn) btn.textContent = 'Testing…';
   try {
+    /* BUILD 2062 (M-2): the Test button runs the REAL test — a
+     * real HTTPS request through the tunnel via the core — not a
+     * status refresh. The measured result (total_ms, exit
+     * country/city, ok/error) is what the panel paints. */
+    const t = await CTRLS.mozilla.runTest();
     const st = await CTRLS.mozilla.guardianStatus();
-    paintGuardianPanel(st);
-    showSvcNote('Guardian relay reachable — pass state refreshed.');
+    paintGuardianPanel(st, t);
+    showSvcNote(t && t.ok ? 'Guardian relay test: ' + t.total_ms + ' ms' + (t.exit_country ? ' via ' + t.exit_country : '') + '.' : 'Guardian relay test failed: ' + ((t && (t.error || t.error_code)) || 'unknown error'));
   } catch (e) {
     paintGuardianPanel(null);
     throw e;
+  } finally {
+    if (btn) btn.textContent = 'Test';
   }
 }
 /* resetSettings: restore every setting to its shipped default

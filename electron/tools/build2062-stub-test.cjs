@@ -355,7 +355,11 @@ function loadSubs(stub) {
     for (const label of ['Usage analytics', 'Crash reports']) {
       let r = null;
       try { r = vm.runInContext('__tb(' + JSON.stringify(label.toLowerCase()) + ',{})', tbCtx); } catch (e) { r = null; }
-      check('H-4 3-card statement "' + label + '" is honestly disabled (no fake toggle)', r && typeof r.disabled === 'string' && r.disabled.length > 10, JSON.stringify(r));
+      /* BUILD 2062 (M-1): the rows are REMOVED from the template
+       * (implementation would violate the privacy law); the
+       * branches stay as backstops so any future row with such a
+       * label is disabled with the true reason, never live. */
+      check('M-1 3-card statement "' + label + '" binding stays an honest-disabled backstop', r && typeof r.disabled === 'string' && r.disabled.length > 10, JSON.stringify(r));
     }
   }
   // inTunnelDnsOnly builder rule functional (port 53 -> proxy, ahead of the direct-all catch-all)
@@ -385,8 +389,48 @@ function loadSubs(stub) {
   const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'templates.json'), 'utf8'));
   const st = tpl.settings;
   check('H-4 Settings template has the 3-card grid (Connection/Privacy/App)', /ptitle">Connection</.test(st) && /ptitle">Privacy</.test(st) && /ptitle">App</.test(st));
-  for (const label of ['Kill switch', 'Auto-connect on launch', 'Reconnect automatically', 'Start with Windows', 'Split tunneling', 'Show connection log', 'Block outside the tunnel', 'In-tunnel DNS only', 'Usage analytics', 'Crash reports', 'Clear connection log on exit', 'Local log storage', 'Check for updates', 'Minimize to tray', 'Notifications', 'Window behaviour', 'Custom DNS hosts']) {
+  for (const label of ['Kill switch', 'Auto-connect on launch', 'Reconnect automatically', 'Start with Windows', 'Split tunneling', 'Show connection log', 'Block outside the tunnel', 'In-tunnel DNS only', 'Clear connection log on exit', 'Local log storage', 'Check for updates', 'Minimize to tray', 'Notifications', 'Window behaviour', 'Custom DNS hosts']) {
     check('H-4 Settings template has row "' + label + '"', st.includes(label), label);
+  }
+  /* ---------- M-1: dead-but-labelled controls — implement or remove ---------- */
+  check('M-1 Usage analytics row REMOVED from the Settings template (privacy law forbids implementing it)', !st.includes('Usage analytics'));
+  check('M-1 Crash reports row REMOVED from the Settings template (privacy law forbids implementing it)', !st.includes('Crash reports'));
+  check('M-1 DoQ chip REMOVED from the DNS Transport row (the resolver emits DoH/UDP/TCP only)', !st.includes('>DoQ<'));
+  check('M-1 DNSCrypt chip REMOVED from the DNS Transport row (no DNSCrypt in the resolver)', !st.includes('>DNSCrypt<'));
+  check('M-1 Transport row keeps the working transports (DoH + TCP)', st.includes('>DoH<') && st.includes('>TCP<'));
+  check('M-1 Privacy card keeps its live rows after the removal', st.includes('Block outside the tunnel') && st.includes('In-tunnel DNS only') && st.includes('Clear connection log on exit') && st.includes('Local log storage'));
+  check('M-1 Settings template divs still balance after the removals', (st.match(/<div/g) || []).length === (st.match(/<\/div>/g) || []).length);
+
+  /* ---------- M-2: Guardian relay test — the Test button runs the real test ---------- */
+  check('M-2 Test button runs CTRLS.mozilla.runTest (a real HTTPS request through the tunnel), not a status refresh', /const t = await CTRLS\.mozilla\.runTest\(\)/.test(appSrc) && /paintGuardianPanel\(st, t\)/.test(appSrc));
+  check('M-2 paintGuardianPanel gates route/hops on a measured test (last_test or the fresh result)', /const measured = test \|\| \(st && st\.last_test\)/.test(appSrc) && /measured && measured\.ok \? \('451 relay'/.test(appSrc));
+  check('M-2 a failed test paints Failed with the core error, never Reachable', appSrc.includes("measured.ok ? 'Reachable' : 'Failed: ' + (measured.error"));
+  check('M-2 no test yet paints Not tested / — (no stamped Reachable from a bare status call)', /measured \? \(measured\.ok/.test(appSrc) && /'Not tested'/.test(appSrc));
+  // paintGuardianPanel functional: extract the function, drive it with a fake document
+  const pgMatch = appSrc.match(/function paintGuardianPanel\(st, test\) \{([\s\S]*?)\n\}/);
+  check('M-2 paintGuardianPanel extractable for the functional check', !!pgMatch);
+  if (pgMatch) {
+    const pgCtx = { console };
+    pgCtx.document = { getElementById: (id) => (pgCtx.__els[id] || (pgCtx.__els[id] = { textContent: '' })) };
+    pgCtx.__els = {};
+    vm.createContext(pgCtx);
+    vm.runInContext('var __pg = ' + pgMatch[0].replace('function paintGuardianPanel', 'function') + ';', pgCtx);
+    const pgVals = () => ({ last: pgCtx.__els['guardian-last-test'].textContent, status: pgCtx.__els['guardian-status'].textContent, route: pgCtx.__els['guardian-route'].textContent, hops: pgCtx.__els['guardian-hops'].textContent });
+    vm.runInContext('__pg(null)', pgCtx);
+    let v = pgVals();
+    check('M-2 null status paints Not tested yet / —', v.last === 'Not tested yet' && v.status === '—' && v.route === '—' && v.hops === '—', JSON.stringify(v));
+    vm.runInContext('__pg({ pass_expires_at: 1790000000 })', pgCtx);
+    v = pgVals();
+    check('M-2 status with no test paints Not tested (route/hops —, never a stamped 451)', v.status === 'Not tested' && v.route === '—' && v.hops === '—', JSON.stringify(v));
+    vm.runInContext('__pg({ pass_expires_at: 1790000000 }, { at: "2026-12-11T06:00:00Z", ok: true, total_ms: 212, exit_country: "DE", exit_city: "Frankfurt" })', pgCtx);
+    v = pgVals();
+    check('M-2 a passing test paints the measured latency + exit (451 relay · DE / Frankfurt)', v.last.includes('212 ms') && v.status === 'Reachable' && v.route === '451 relay · DE / Frankfurt' && v.hops === 'Multi-hop', JSON.stringify(v));
+    vm.runInContext('__pg({ pass_expires_at: 1790000000 }, { at: "2026-12-11T06:00:00Z", ok: false, total_ms: 0, error: "no Worker relay is saved" })', pgCtx);
+    v = pgVals();
+    check('M-2 a failing test paints Failed with the core error + route/hops —', v.status === 'Failed: no Worker relay is saved' && v.route === '—' && v.hops === '—', JSON.stringify(v));
+    vm.runInContext('__pg({ pass_expires_at: 1790000000, last_test: { at: "2026-12-11T05:00:00Z", ok: true, total_ms: 96, exit_country: "NL" } })', pgCtx);
+    v = pgVals();
+    check('M-2 the core stored last_test paints without a fresh test run', v.last.includes('96 ms') && v.route === '451 relay · NL', JSON.stringify(v));
   }
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
