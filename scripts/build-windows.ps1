@@ -185,7 +185,7 @@ try {
 # this list: it builds its own fixtures and runs as its own
 # blocking gate immediately after the loop (see "HTTP-API
 # contract suite" below) — putting it in $stubSuites would
-# break the 52-count assertion and hide it among the stub
+# break the count assertion and hide it among the stub
 # locks. (BUILD 2059: the probe2044 trio — probe2044.js /
 # probe2044-stub.cjs / run-probe2044.sh — was deleted with the
 # engine cut; the stub spoke the retired v1 service protocol
@@ -325,7 +325,21 @@ $stubSuites = @(
     # unchecked-desktopicon locks, and the wizard source locks
     # (no launch/connect path, real arc endpoints, real
     # manifest step in this script).
-    'repair2059-wizard-stub-test.cjs'
+    'repair2059-wizard-stub-test.cjs',
+    # BUILD 2064 (coordinator gate): the 2062/2063/2064 sentinel
+    # suites join the CI Locks list — they previously ran only in
+    # the local sweep runner, so CI never gated them.
+    'build2062-stub-test.cjs',
+    'build2063-wa-stub-test.cjs',
+    'build2063-wb-stub-test.cjs',
+    'build2063-wc-stub-test.cjs',
+    'build2063-wd-stub-test.cjs',
+    'build2063-we-stub-test.cjs',
+    'build2063-wf-stub-test.cjs',
+    'build2064-wa-stub-test.cjs',
+    'build2064-wb-stub-test.cjs',
+    'build2064-wc-stub-test.cjs',
+    'build2064-wd-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

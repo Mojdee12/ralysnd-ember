@@ -146,7 +146,7 @@ check('APP-A footer Home shows session counters', appSrc.includes("Session ' + f
 check('APP-A footer Servers shows config count', appSrc.includes("No tunnel. ' + n + ' configs ready.'"));
 check('APP-A footer Settings counts optional features', appSrc.includes('All optional features off.'));
 check('APP-A footer Mozilla/Account use the signed-in tri-state', appSrc.includes('mozillaAccountState'));
-check('APP-A version stamps are 2064 (templates + app.js) [re-pinned BUILD 2064; history comments in app.js are not stamps]', !/v206[123]|>206[123] &middot;/.test(src('renderer/templates.json')) && !/v206[123]|BUILD 206[123]<\/div>|>206[123] &middot;/.test(appSrc) && /v2064/.test(src('renderer/templates.json')) && />2064 &middot;/.test(appSrc));
+check('APP-A version stamps are 2064 (templates + app.js) [re-pinned BUILD 2064; history comments in app.js are not stamps]', !/v206[123]|>206[123] &middot;|BUILD 206[123]<|206[123] · Windows/.test(src('renderer/templates.json')) && !/v206[123]|BUILD 206[123]<\/div>|>206[123] &middot;/.test(appSrc) && /v2064/.test(src('renderer/templates.json')) && /BUILD 2064</.test(src('renderer/templates.json')) && /2064 · Windows/.test(src('renderer/templates.json')) && />2064 &middot;/.test(appSrc));
   check('SCAN M-1 the build stamp is 2064 in both places (ps1 default + CI Build stage passes it explicitly) [re-pinned BUILD 2064]',
     /\$BuildNumber = 2064/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2064/.test(src('../.github/workflows/windows.yml')));
   check('SCAN M-2 paintV2raySubs reuses profileFlag (no second flag regex — ab1/go9 never stamp a fabricated flag)',
@@ -1769,7 +1769,7 @@ function loadSubs(stub) {
   const appCss = src('renderer/app.css');
   check('FIX MATRIX-1 server rows are compact (padding 4px, not 10px)', /\.srvrow\{display:flex;align-items:center;gap:13px;padding:4px 10px;/.test(appCss));
   check('FIX MATRIX-1 flag chip shrunk to the compact row (30px)', /\.flagc\{width:30px;height:30px;/.test(appCss));
-  check('FIX MATRIX-1 grid aligns panels to content (no stretch + hidden clip)', /\.srvgroups\{align-items:start;\}/.test(appCss));
+  check('FIX MATRIX-1 grid aligns panels to content (no stretch + hidden clip) [2064 A-1: implicit rows min-content, third group scrolls instead of overlapping]', /\.srvgroups\{align-items:start;align-content:start;grid-auto-rows:min-content;\}/.test(appCss));
   // MATRIX-4: boot runs the interrupted-marking + last-exit restore
   // (BEHAVIOUR test — the old text pins passed while boot did nothing).
   const markSrc = fixFn('markInterruptedLanternSessions');

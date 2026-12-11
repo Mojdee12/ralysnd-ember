@@ -6403,8 +6403,8 @@ function buildServerRow(p) {
   row.innerHTML = `<div class="flagc">${esc(profileFlag(p))}</div>
     <div class="grow"><div class="nm">${esc(p.name)}</div>
     <div class="meta">${esc(metaTxt)}${trafficTxt}</div>
-    ${p.protocol === EP.CUSTOM_PROTOCOL ? '<span class="badge-ns">Verbatim JSON — Ember DNS/routing settings do not apply</span>' : ''}
-    ${p.protocol === EP.CUSTOM_OUTBOUND_PROTOCOL ? '<span class="badge-ns">Raw outbound — Ember DNS/routing apply around it</span>' : ''}
+    ${p.protocol === EP.CUSTOM_PROTOCOL ? '<span class="badge-custom">Verbatim JSON</span>' : ''}
+    ${p.protocol === EP.CUSTOM_OUTBOUND_PROTOCOL ? '<span class="badge-custom">Raw outbound</span>' : ''}
     ${insecure ? '<span class="badge-ns">Not secure — unencrypted</span>' : ''}
     ${p.quarantined ? '<span class="badge-ns">QUARANTINED — restore via ⋮</span>' : ''}</div>
     <div class="pingc" style="color:${pingColor}">${pingTxt}</div>

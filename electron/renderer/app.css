@@ -265,7 +265,10 @@ input,select,textarea{background:var(--panel2);border:1px solid var(--line);bord
  * now exactly as tall as its rows + head + footer, and the GRID
  * scrolls if the viewport ever gets shorter. 12 rows + footer fit
  * in the 1440x900 viewport. */
-.srvgroups{align-items:start;}
+/* BUILD 2064 (appearance A-1): implicit rows size to content and
+ * pack to the top — without this a third group panel was placed
+ * inside the first row (180px overlap, no scroll). */
+.srvgroups{align-items:start;align-content:start;grid-auto-rows:min-content;}
 .srvrow{display:flex;align-items:center;gap:13px;padding:4px 10px;border-radius:14px;position:relative;}
 .srvrow.sel{background:rgba(255,122,41,.09);box-shadow:inset 0 0 0 1px rgba(255,122,41,.35);}
 .flagc{width:30px;height:30px;border-radius:9px;flex:none;background:rgba(255,255,255,.06);
@@ -278,6 +281,10 @@ input,select,textarea{background:var(--panel2);border:1px solid var(--line);bord
 .srvrow .spd{color:var(--faint);font-size:11.5px;margin-top:2px;}
 .badge-ns{display:inline-flex;align-items:center;gap:5px;margin-top:5px;
     color:var(--red);font-size:10.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;}
+/* BUILD 2064 (appearance A-3): custom-type badge is informational,
+ * not a warning — neutral orange, one line. */
+.badge-custom{display:inline-flex;align-items:center;gap:5px;margin-top:5px;
+    color:var(--orange);font-size:10.5px;font-weight:700;letter-spacing:1.2px;text-transform:uppercase;white-space:nowrap;}
 .pingc{font-size:13.5px;font-weight:600;text-align:right;min-width:62px;}
 .pingc small{display:block;font-weight:400;color:var(--faint);font-size:10.5px;margin-top:2px;}
 .kebab{color:var(--faint);font-size:16px;padding:0 2px;cursor:pointer;flex:none;}
