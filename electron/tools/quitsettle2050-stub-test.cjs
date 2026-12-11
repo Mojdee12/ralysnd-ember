@@ -154,6 +154,52 @@ async function main() {
     ok(r.killSwitchDisarmed === false && proc.stopAllCalls === 1, 'QS H-3 settle without a killswitch dep still works');
   }
 
+  /* ---- BUILD 2062 (H-7): restore the system proxy AFTER the kill-switch disarm ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const lantern = { async settleForQuit() { order.push('lantern.settleForQuit'); return { stopped: true }; } };
+    const killswitch = { async disarm() { order.push('killswitch.disarm'); return { armed: false, interfaceIndex: 7 }; } };
+    const sysproxy = { restoreCalls: 0, async restore() { this.restoreCalls++; order.push('sysproxy.restore'); return { restored: true, ours: false }; } };
+    const qs = new QuitSettle({ proc, lantern, log: { log: () => {} }, killswitch, sysproxy });
+    const r = await qs.settleForQuit();
+    ok(order.join('>') === 'lantern.settleForQuit>proc.stopAll>killswitch.disarm>sysproxy.restore',
+      'QS H-7 restore runs AFTER the kill-switch disarm', order.join('>'));
+    ok(r.sysproxyRestored === true, 'QS H-7 settle reports the restore', JSON.stringify(r));
+    ok(sysproxy.restoreCalls === 1, 'QS H-7 restore runs exactly once');
+  }
+
+  /* ---- H-7: a restore failure never strands the settle or throws ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const sysproxy = { async restore() { order.push('sysproxy.restore'); throw new Error('helper gone'); } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, sysproxy });
+    const r = await qs.settleForQuit();
+    ok(r.sysproxyRestored === false && proc.stopAllCalls === 1, 'QS H-7 restore failure is logged, settle still completes');
+  }
+
+  /* ---- H-7: syncSettle restores synchronously (session-end path) ---- */
+  {
+    const order = [];
+    const proc = fakeProc(order);
+    const killswitch = { disarmSync() { order.push('killswitch.disarmSync'); } };
+    const sysproxy = { restoreSyncCalls: 0, restoreSync() { this.restoreSyncCalls++; order.push('sysproxy.restoreSync'); } };
+    const qs = new QuitSettle({ proc, log: { log: () => {} }, killswitch, sysproxy });
+    qs.syncSettle();
+    ok(order.join('>') === 'proc.killAllSync>killswitch.disarmSync>sysproxy.restoreSync',
+      'QS H-7 syncSettle restores after the kill-switch disarm', order.join('>'));
+    ok(sysproxy.restoreSyncCalls === 1, 'QS H-7 sync restore runs once');
+  }
+
+  /* ---- H-7: no sysproxy dep wired — settle is unchanged ---- */
+  {
+    const proc = fakeProc([]);
+    const qs = new QuitSettle({ proc, log: { log: () => {} } });
+    const r = await qs.settleForQuit();
+    ok(r.sysproxyRestored === false && proc.stopAllCalls === 1, 'QS H-7 settle without a sysproxy dep still works');
+  }
+
   console.log('--- quitsettle2050: ' + count + ' checks, ' + fails + ' failures');
   process.exit(fails ? 1 : 0);
 }

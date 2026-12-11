@@ -59,6 +59,12 @@ const { createSvcRouter, buildConvergeDeps, logAbsentConvergeSeams,
  * router hands it each killswitch verb; the helper installs
  * the static WFP rules per verb and exits. */
 const { createKillswitchRun, killswitchExePath, killswitchDisarmSync } = require('./host/killswitch-helper');
+/* BUILD 2062 (H-7): the host's seam to the one-shot Go
+ * system-proxy helper (core/cmd/ember-sysproxy) — the router
+ * hands it each sysproxy verb; the helper writes the user's
+ * Internet Settings (backup/restore + WinINET announce) and
+ * exits. */
+const { createSysproxyRun, sysproxyExePath, sysproxyRestoreSync } = require('./host/sysproxy');
 /* BUILD 2059 Phase 4 (D-02/D-29): the host's seam to the
  * Service Control Manager (sc.exe) — the FirefoxVPNTun
  * on-demand start/stop and the vendor-tunnel sweep. */
@@ -172,8 +178,28 @@ const lanternManager = new LanternManager({ corePaths, log: hostLog, procManager
  * path (never a parallel one). */
 const killswitchExe = killswitchExePath(corePaths);
 const killswitchRun = createKillswitchRun({ exePath: killswitchExe });
+/* BUILD 2062 (H-7): one shared system-proxy run function —
+ * the svcRouter's sysproxy verbs AND the quit settle's
+ * restore use the same helper, so a quit always restores
+ * through the shipped path (never a parallel one). The
+ * wrapper tracks the server this session set: the settle's
+ * restore needs it (the helper restores only while the
+ * current setting is still this program's), and a restore /
+ * clear clears it. A null server means nothing was set this
+ * session and the settle's restore is a no-op. */
+const sysproxyExe = sysproxyExePath(corePaths);
+const sysproxyRunRaw = createSysproxyRun({ exePath: sysproxyExe });
+let sysproxyServer = null;
+async function sysproxyRun(verb, target) {
+  const r = await sysproxyRunRaw(verb, target);
+  if (verb === 'set' && target && target.server) sysproxyServer = String(target.server);
+  if (verb === 'restore' || verb === 'clear') sysproxyServer = null;
+  return r;
+}
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog,
-  killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) } });
+  killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) },
+  sysproxy: { restore: () => (sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false })),
+    restoreSync: () => (sysproxyServer ? sysproxyRestoreSync(sysproxyExe, sysproxyServer) : true) } });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
 /* ---------- BUILD 2060: Mozilla core, driver-owned ----------
@@ -324,7 +350,7 @@ const procCall = hostBoundary.entry('proc-manager', 'svc:call', async (method, p
 const svcRouter = createSvcRouter({
   corePaths, boundary: hostBoundary,
   managers: { tun: tunManager, lantern: lanternManager },
-  killswitchRun,
+  killswitchRun, sysproxyRun,
 });
 
 /* WS-F (R-36): the ONE call surface svc:call and the test

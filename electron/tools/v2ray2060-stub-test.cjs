@@ -424,7 +424,13 @@ function makeStub(speedTestImpl) {
    * re-points the selection by identity (subId + name + address +
    * port). Lock the shape here. */
   const appSrcT14 = fs.readFileSync(path.join(ROOT, 'renderer', 'app.js'), 'utf8');
-  const syncStart = appSrcT14.indexOf('async function syncSubsProfilesToStore');
+  /* BUILD 2062 (H-7 fix): the slice starts at profileIdentityKey,
+   * not at syncSubsProfilesToStore — the key (subId + name +
+   * address + port) is defined 13 lines above the sync function,
+   * so the old slice missed the `p.subId || ''` leg and the
+   * check failed on the committed tree although the behaviour
+   * (selKey + keep.find + the identity key) is intact. */
+  const syncStart = appSrcT14.indexOf('function profileIdentityKey');
   const syncEnd = appSrcT14.indexOf('function selectedProfileFor', syncStart);
   const syncSrc = (syncStart >= 0 && syncEnd > syncStart) ? appSrcT14.slice(syncStart, syncEnd) : '';
   check('T14 selection survives subscription re-parse by identity', syncSrc.includes('selKey') && syncSrc.includes('keep.find') && syncSrc.includes("p.subId || ''"));

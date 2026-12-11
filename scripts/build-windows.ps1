@@ -361,10 +361,13 @@ Write-Host "Electron stub regression locks OK ($stubSuitesRun/$($stubSuites.Coun
 # internal/tunstack carries no test files. BUILD 2055:
 # internal/wfp gained the kill-switch composition tests and
 # cmd/ember-killswitch its CLI contract tests — both are pure
-# (no live WFP, no network) and join the gate below.
+# (no live WFP, no network) and join the gate below. BUILD
+# 2062 (H-7): cmd/ember-sysproxy joins the same gate — its
+# contract tests run the fake executor only, never the
+# registry.
 Push-Location "$root\core"
 try {
-    go test -count=1 -tags "ci ur_sdk" ./cmd/firefox-vpn-core/ ./cmd/ember-killswitch/ ./internal/accounts/ ./internal/controlplane/ ./internal/egress/ ./internal/fxa/ ./internal/guardian/ ./internal/logx/ ./internal/netcheck/ ./internal/netstate/ ./internal/routing/ ./internal/securefile/ ./internal/serverlist/ ./internal/signing/ ./internal/tun/ ./internal/tunapi/ ./internal/update/ ./internal/version/ ./internal/wfp/ ./mobile/
+    go test -count=1 -tags "ci ur_sdk" ./cmd/firefox-vpn-core/ ./cmd/ember-killswitch/ ./cmd/ember-sysproxy/ ./internal/accounts/ ./internal/controlplane/ ./internal/egress/ ./internal/fxa/ ./internal/guardian/ ./internal/logx/ ./internal/netcheck/ ./internal/netstate/ ./internal/routing/ ./internal/securefile/ ./internal/serverlist/ ./internal/signing/ ./internal/tun/ ./internal/tunapi/ ./internal/update/ ./internal/version/ ./internal/wfp/ ./mobile/
     if ($LASTEXITCODE -ne 0) { throw 'Go regression locks FAILED (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")' }
 } finally { Pop-Location }
 Write-Host 'Go regression locks OK (firefox-vpn-core + gated internal packages, -tags "ci ur_sdk")'
@@ -483,6 +486,12 @@ try {
     # ember-service stays retired (R-38); this binary is a tool.
     go build -trimpath -ldflags $ldflags -o "$out\core\ember-killswitch.exe" ./cmd/ember-killswitch
     if ($LASTEXITCODE -ne 0) { throw 'go build (killswitch helper) failed' }
+    # BUILD 2062 (H-7): the system-proxy helper — a one-shot CLI
+    # over internal/desktop (set/restore/clear/state, JSON out)
+    # that the elevated host spawns per verb. NOT a service:
+    # this binary is a tool, like ember-killswitch.
+    go build -trimpath -ldflags $ldflags -o "$out\core\ember-sysproxy.exe" ./cmd/ember-sysproxy
+    if ($LASTEXITCODE -ne 0) { throw 'go build (sysproxy helper) failed' }
     # BUILD 2050: ember-service.exe is NOT built or staged —
     # the service is retired (R-38); the elevated host owns the
     # engines.
@@ -562,7 +571,7 @@ if ($Stage -in 'Full', 'ContractSuite') {
 # POSITION MATTERS (B1, 2026-12-09): the suite resolves the
 # engine binaries from CONTRACT_INSTALL_ROOT — the real
 # xray.exe / ember-tun-bridge.exe / ember-killswitch.exe /
-# lanternd.exe the sidecar staging above placed in $out — so
+# ember-sysproxy.exe / lanternd.exe the sidecar staging above placed in $out — so
 # it CANNOT run in the pre-build locks (no $out exists there
 # yet, and proc-manager spawns them with plain spawn/no
 # shell:true, so a node-shebang fixture named *.exe fails

@@ -28,21 +28,28 @@ const SETTLE_DEADLINE_MS = 10000;   // the P6 bound on the whole async settle
 
 class QuitSettle {
   /* deps: { proc, lantern, log, deadlineMs, setTimeoutImpl,
-   *         clearTimeoutImpl, killswitch } — proc is the host
-   * proc-manager; lantern (optional) is anything with
-   * settleForQuit(); killswitch (optional) is anything with
-   * disarm() → Promise (async settle) and/or disarmSync()
-   * (sync settle). BUILD 2062 (H-3): the settle disarms the kill
-   * switch LAST — the block held while the tunnels came down,
-   * then nothing is left behind after quit (no persistent
-   * firewall rule, per the Dec 9 security constraint). Before
-   * this, an armed switch outlived quit and the machine had no
-   * internet until reboot or relaunch. */
+   *         clearTimeoutImpl, killswitch, sysproxy } — proc is
+   *         the host proc-manager; lantern (optional) is
+   *         anything with settleForQuit(); killswitch
+   *         (optional) is anything with disarm() → Promise
+   *         (async settle) and/or disarmSync() (sync settle).
+   *         BUILD 2062 (H-3): the settle disarms the kill
+   *         switch LAST — the block held while the tunnels came
+   *         down, then nothing is left behind after quit (no
+   *         persistent firewall rule, per the Dec 9 security
+   *         constraint). Before this, an armed switch outlived
+   *         quit and the machine had no internet until reboot
+   *         or relaunch. sysproxy (optional, BUILD 2062 H-7)
+   *         is anything with restore() → Promise and/or
+   *         restoreSync() — the system proxy is restored
+   *         AFTER the kill-switch disarm, so no application is
+   *         left pointed at a closed local port after quit. */
   constructor(deps) {
     deps = deps || {};
     this.proc = deps.proc || null;
     this.lantern = deps.lantern || null;
     this.killswitch = deps.killswitch || null;
+    this.sysproxy = deps.sysproxy || null;
     this.log = deps.log || { log: () => {} };
     this.deadlineMs = deps.deadlineMs != null ? deps.deadlineMs : SETTLE_DEADLINE_MS;
     this._setTimeout = deps.setTimeoutImpl || setTimeout;
@@ -65,7 +72,7 @@ class QuitSettle {
   }
 
   async _run() {
-    const result = { lanternStopped: false, timedOut: false, syncFinished: false, killSwitchDisarmed: false };
+    const result = { lanternStopped: false, timedOut: false, syncFinished: false, killSwitchDisarmed: false, sysproxyRestored: false };
     let timer = null;
     const deadline = new Promise((resolve) => {
       timer = this._setTimeout(() => resolve('deadline'), this.deadlineMs);
@@ -98,6 +105,21 @@ class QuitSettle {
             String((e && e.message) || e) + ' — the block may survive until reboot or relaunch');
         }
       }
+      // (4) BUILD 2062 (H-7): restore the system proxy AFTER
+      // the kill-switch disarm — the tunnels are down, so no
+      // application is left pointed at a closed local port.
+      // Best-effort, logged, never throws; the restore is a
+      // no-op when no proxy was set this session.
+      if (this.sysproxy && typeof this.sysproxy.restore === 'function') {
+        try {
+          const r = await this.sysproxy.restore();
+          result.sysproxyRestored = !!(r && r.restored !== false);
+          this._log('ember-host: quit settle: system proxy restored (ours=' + String(r && r.ours) + ')');
+        } catch (e) {
+          this._log('ember-host: quit settle: system-proxy restore FAILED: ' +
+            String((e && e.message) || e) + ' — the proxy may still point at the closed local port');
+        }
+      }
       return 'done';
     })();
     const which = await Promise.race([work, deadline]);
@@ -128,6 +150,12 @@ class QuitSettle {
      * same reason as the async step, best-effort, never throws. */
     if (this.killswitch && typeof this.killswitch.disarmSync === 'function') {
       try { this.killswitch.disarmSync(); } catch {}
+    }
+    /* BUILD 2062 (H-7): sync system-proxy restore for the
+     * session-end path — same reason as the async step,
+     * best-effort, never throws. */
+    if (this.sysproxy && typeof this.sysproxy.restoreSync === 'function') {
+      try { this.sysproxy.restoreSync(); } catch {}
     }
   }
 }

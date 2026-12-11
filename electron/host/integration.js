@@ -14,11 +14,9 @@
  * WS-A landed them against proc-manager directly):
  *   tun.*     → tun-manager      (R-13)
  *   lantern.* → lantern-manager  (R-24…R-27)
- *   killswitch.* → the one-shot Go helper ember-killswitch
- *                  via deps.killswitchRun, with host-side
- *                  adapter-index resolution (BUILD 2055,
- *                  WS3 re-scope — see the killswitch section
- *                  below)
+ *   sysproxy.*   → the one-shot Go helper ember-sysproxy
+ *                  via deps.sysproxyRun (BUILD 2062, H-7 —
+ *                  see the sysproxy section below)
  * Exe discipline (R-03 + WS-A's note): the 2049 renderer sends
  * ABSOLUTE exe paths in start params. Managers accept
  * core-paths KEYS (or, for proc-manager, the exact resolved
@@ -219,6 +217,56 @@ function createSvcRouter(deps) {
       default: throw new Error('unknown killswitch method ' + String(method));
     }
   });
+  /* ---------- sysproxy.* (BUILD 2062, H-7) ----------
+   * The host contract for the system proxy in V2Ray Proxy
+   * capture mode: the renderer sends sysproxy.set {server} —
+   * a ProxyServer VALUE, e.g. "socks=127.0.0.1:10808" (the
+   * socks= form: Xray's inbound is SOCKS-only, so a bare
+   * host:port would be read by WinINET as an HTTP proxy for
+   * every protocol and fail against it) — and the host hands
+   * it to deps.sysproxyRun — the one seam to the one-shot Go
+   * helper core/cmd/ember-sysproxy (electron/host/
+   * sysproxy.js), which writes the current user's Internet
+   * Settings in core/internal/desktop (the arman shape:
+   * the previous setting is backed up under
+   * Software\FirefoxVPN\PreviousProxy and restored by
+   * restore, WinINET is announced). sysproxy.restore
+   * {server} restores the backed-up setting, but only while
+   * the current setting is still this program's — a setting
+   * another program replaced is left alone. sysproxy.clear
+   * turns the system proxy off, whoever set it; sysproxy.
+   * state {server} reads the current setting. A missing
+   * server is a NAMED refusal — never a set with a guessed
+   * value. */
+  const SYSPROXY_NO_HELPER_REASON =
+    'sysproxy: the system proxy helper is not wired in this build';
+  const sysproxyCall = wrap('sysproxy-helper', async (method, params) => {
+    const p = params || {};
+    const run = deps.sysproxyRun;
+    if (typeof run !== 'function') throw new Error(SYSPROXY_NO_HELPER_REASON);
+    switch (method) {
+      case 'sysproxy.set': {
+        if (!p.server || typeof p.server !== 'string') {
+          throw new Error('sysproxy: set needs a server (the ProxyServer value)');
+        }
+        return run('set', { server: p.server });
+      }
+      case 'sysproxy.restore': {
+        if (!p.server || typeof p.server !== 'string') {
+          throw new Error('sysproxy: restore needs a server (the ProxyServer value)');
+        }
+        return run('restore', { server: p.server });
+      }
+      case 'sysproxy.clear': return run('clear');
+      case 'sysproxy.state': {
+        if (!p.server || typeof p.server !== 'string') {
+          throw new Error('sysproxy: state needs a server (the ProxyServer value)');
+        }
+        return run('state', { server: p.server });
+      }
+      default: throw new Error('unknown sysproxy method ' + String(method));
+    }
+  });
   return async function svcRouter(method, params) {
     if (typeof method !== 'string') throw new Error('unknown method ' + String(method));
     const family = method.split('.')[0];
@@ -227,6 +275,7 @@ function createSvcRouter(deps) {
       case 'lantern': return lanternCall(method, params);
       case 'v2ray': return v2rayCall(method, params);
       case 'killswitch': return killswitchCall(method, params);
+      case 'sysproxy': return sysproxyCall(method, params);
       default: throw new Error('unknown method ' + String(method));
     }
   };

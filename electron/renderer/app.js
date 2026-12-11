@@ -3546,13 +3546,13 @@ function wireSettingsPage() {
       wireChipGroup(group, async name => {
         const tun = /tun/i.test(name);
         await persistSetting('tunMode', tun);
-        // BUILD 2048 (scan F-15e): Proxy mode only stops the TUN
-        // bridge from rising — Ember's SOCKS stays up for apps
-        // configured to use it. It does NOT set the Windows
-        // system proxy (no WinINET setter exists in this build;
-        // that is a named follow-up). The old system-proxy write
-        // here claimed exactly that effect and nothing ever
-        // consumed the key, so the write is gone.
+        // BUILD 2062 (H-7): Proxy mode sets the Windows system
+        // proxy to the live SOCKS inbound (socks=127.0.0.1:<port>)
+        // when a V2Ray engine reaches Connected — sysproxyOnWord
+        // in this file — and restores the previous setting on
+        // disconnect and on quit (quit-settle.js, last step).
+        // TUN mode raises the bridge instead and leaves the
+        // system proxy alone.
       });
     } else {
       group.querySelectorAll('.pchip').forEach(c => disableWithReason(c, 'This chip group is not bound to a setting in this build.'));
@@ -5083,10 +5083,11 @@ function showEmergencyAlternatives(engine, err) {
   addBtn('Switch capture mode and retry', async () => {
     const tun = settingGet('tunMode') !== false;
     await persistSetting('tunMode', !tun);
-    // BUILD 2048 (scan F-15e): no system-proxy write — the key was
-    // write-only (nothing ever set the Windows system proxy from
-    // it). Switching to Proxy mode only drops the TUN bridge;
-    // Ember's SOCKS remains for apps configured to use it.
+    // BUILD 2062 (H-7): switching to Proxy mode drops the TUN
+    // bridge AND, once the V2Ray engine reaches Connected,
+    // sets the Windows system proxy to the live SOCKS inbound
+    // (sysproxyOnWord); switching back to TUN leaves the system
+    // proxy alone and restores it on disconnect.
     showSvcNote('Capture mode switched to ' + (!tun ? 'TUN' : 'Proxy') + ' — retrying.');
     await toggleConnect(engine);
   });
@@ -5304,6 +5305,51 @@ async function closeLanternSession() {
 function warnLanternKillSwitchGap(eng, word) {
   if (eng !== 'lantern' || !isConnectedWord(word)) return;
   if (settingGet('killSwitch')) showSvcNote('Kill switch is on, but it does not cover Lantern sessions — only V2Ray and Mozilla. Your Lantern traffic has no kill-switch protection.');
+}
+/* BUILD 2062 (H-7): Proxy capture mode sets the Windows
+ * system proxy — V2Ray only. On the transition INTO Connected
+ * with tunMode off, the system proxy points at the live
+ * SOCKS inbound (socks=127.0.0.1:<port> — the socks= form,
+ * because Xray's inbound is SOCKS-only; a bare host:port
+ * would be read by WinINET as an HTTP proxy for every
+ * protocol and fail against it). On the first transition OUT
+ * of Connected the backed-up setting is restored — a setting
+ * another program replaced is left alone (the helper's
+ * restore only undoes this program's). A failed set warns
+ * (the tunnel itself is still up) and leaves the proxy
+ * untouched — apps must then be configured by hand. Mozilla
+ * is NOT driven here: its core manages its own system proxy
+ * via its settings (setSystemProxy), and Lantern has no
+ * local inbound to point at. Boot adoption included:
+ * reconcile stamps Connected through engineState. */
+let activeSysproxyServer = null;
+function v2rayLiveSocksPort() {
+  try {
+    const p = selectedProfileFor('v2ray');
+    const live = p ? liveProfileSession(p) : null;
+    if (live && live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) return Number(live.ctrl.cfg.socksPort);
+  } catch {}
+  return Number(settingGet('socksPort')) || 10808;
+}
+function sysproxyOnWord(eng, word) {
+  if (eng !== 'v2ray') return;
+  if (isConnectedWord(word)) {
+    if (settingGet('tunMode') === false && !activeSysproxyServer) {
+      const server = 'socks=127.0.0.1:' + v2rayLiveSocksPort();
+      svc('sysproxy.set', { server }).then(r => {
+        activeSysproxyServer = server;
+        if (r && r.taken) showSvcNote('Proxy mode: another program (' + (r.takenBy || 'unknown') + ') replaced the system proxy — your apps may not be using Ember.');
+      }).catch(e => {
+        showSvcNote('Proxy mode: the Windows system proxy could not be set (' + String((e && e.message) || e) + ') — configure apps to use 127.0.0.1:' + v2rayLiveSocksPort() + ' by hand.');
+      });
+    }
+    return;
+  }
+  if (activeSysproxyServer) {
+    const server = activeSysproxyServer;
+    activeSysproxyServer = null;
+    svc('sysproxy.restore', { server }).catch(() => {});
+  }
 }
 function lanternSessionOnWord(eng, word) {
   if (eng !== 'lantern') return;
@@ -5788,6 +5834,10 @@ async function boot() {
   engineState.on((eng, word) => lanternSessionOnWord(eng, word));
   /* BUILD 2062 (H-3): Lantern kill-switch gap warning, same transitions. */
   engineState.on((eng, word) => warnLanternKillSwitchGap(eng, word));
+  /* BUILD 2062 (H-7): Proxy capture mode sets the Windows
+   * system proxy for V2Ray, same transitions (boot adoption
+   * included). */
+  engineState.on((eng, word) => sysproxyOnWord(eng, word));
   subscribePush('update.available', async d => {
     notifyIfEnabled('Update available', 'Ralysnd Ember ' + (d.version || '') + ' is available.');
     if (d && d.url && await emberConfirm('Ralysnd Ember ' + (d.version || '') + ' is available. Open the download page?')) openExternalUrl(d.url);

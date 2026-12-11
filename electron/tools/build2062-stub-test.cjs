@@ -543,6 +543,72 @@ function loadSubs(stub) {
     check('H-3 disarmSync false on a missing exe (never throws)', KH.killswitchDisarmSync(path.join(h3tmp, 'nope')) === false);
     check('H-3 disarmSync false on a null exe (never throws)', KH.killswitchDisarmSync(null) === false);
   } finally { fs.rmSync(h3tmp, { recursive: true, force: true }); }
+
+  /* ---------- H-7: Proxy capture mode sets the Windows system proxy ---------- */
+  const sysGo = srcRepo('core/internal/desktop/sysproxy_windows.go');
+  check('H-7 desktop exports Set/Restore/Clear/SystemProxyState wrappers (one implementation)', /func SetSystemProxy\(server string\) error/.test(sysGo) && /func RestoreSystemProxy\(server string\) error/.test(sysGo) && /func ClearSystemProxy\(\) error/.test(sysGo) && /func SystemProxyState\(server string\)/.test(sysGo));
+  check('H-7 wrappers delegate to the unexported arman shape (no duplicated registry code)', /return setSystemProxy\(server\)/.test(sysGo) && /return restoreSystemProxy\(server\)/.test(sysGo) && /return clearSystemProxy\(\)/.test(sysGo));
+  const sysMain = srcRepo('core/cmd/ember-sysproxy/main.go');
+  check('H-7 helper has set/restore/clear/state verbs with the one-JSON-line contract', /case "set"/.test(sysMain) && /case "restore"/.test(sysMain) && /case "clear"/.test(sysMain) && /case "state"/.test(sysMain) && /statusJSON/.test(sysMain));
+  check('H-7 helper verifies set/restore by reading the state back (never echoes the request)', /VERIFY: read the state back/.test(sysMain) && /desktop\.SystemProxyState\(server\)/.test(sysMain));
+  check('H-7 helper rejects set/restore with no --server before touching the registry', /needs --server/.test(sysMain));
+  const sysTest = srcRepo('core/cmd/ember-sysproxy/main_test.go');
+  check('H-7 helper has contract tests (parse + fake-executor run)', /TestParseSet/.test(sysTest) && /TestRunPrintsOneJSONLine/.test(sysTest) && /fakeExecutor/.test(sysTest));
+  const ps1 = srcRepo('scripts/build-windows.ps1');
+  check('H-7 packaging builds ember-sysproxy.exe + gates its tests in CI', /ember-sysproxy\.exe/.test(ps1) && /\.\/cmd\/ember-sysproxy\//.test(ps1));
+  const spSrc = src('host/sysproxy.js');
+  check('H-7 sysproxy runner module exists with the killswitch shape (execFile + timeout + verbatim errors)', /function createSysproxyRun/.test(spSrc) && /SYSPROXY_TIMEOUT_MS/.test(spSrc) && /function sysproxyRestoreSync/.test(spSrc));
+  check('H-7 sysproxy runner sends --server for set/restore/state, none for clear', /args\.push\('--server', server\)/.test(spSrc));
+  check('H-7 sysproxy runner refuses a missing server before spawning', /needs a server/.test(spSrc));
+  const intSrc = src('host/integration.js');
+  check('H-7 router wires the sysproxy.* family (set/restore/clear/state)', /case 'sysproxy\.set'/.test(intSrc) && /case 'sysproxy\.restore'/.test(intSrc) && /case 'sysproxy\.clear'/.test(intSrc) && /case 'sysproxy\.state'/.test(intSrc) && /case 'sysproxy': return sysproxyCall/.test(intSrc));
+  check('H-7 router refuses a missing server with a named error (never a guessed value)', /sysproxy: set needs a server/.test(intSrc));
+  check('H-7 main.js wires one shared sysproxy run fn into the settle + router', /const sysproxyRunRaw = createSysproxyRun/.test(mainSrc) && /sysproxy: \{ restore:/.test(mainSrc) && /sysproxyRun,/.test(mainSrc));
+  check('H-7 main.js tracks the server set this session for the settle restore', /let sysproxyServer = null/.test(mainSrc) && /sysproxyServer = String\(target\.server\)/.test(mainSrc));
+  check('H-7 quit-settle accepts a sysproxy dep', /this\.sysproxy = deps\.sysproxy/.test(qsSrc));
+  check('H-7 async settle restores the proxy AFTER the kill-switch disarm', /killswitch\.disarm[\s\S]{0,1200}sysproxy\.restore/.test(qsSrc));
+  check('H-7 sync settle restores the proxy (session-end path)', /syncSettle[\s\S]{0,900}restoreSync/.test(qsSrc));
+  check('H-7 restore failure is logged, never throws the settle', /system-proxy restore FAILED/.test(qsSrc));
+  check('H-7 renderer sets socks=<port> on V2Ray Connected in Proxy mode', /function sysproxyOnWord/.test(appSrc) && /'socks=127\.0\.0\.1:' \+ v2rayLiveSocksPort\(\)/.test(appSrc) && /settingGet\('tunMode'\) === false/.test(appSrc));
+  check('H-7 renderer restores on the first transition OUT of Connected', /activeSysproxyServer = null/.test(appSrc) && /svc\('sysproxy\.restore'/.test(appSrc));
+  check('H-7 sysproxy word listener registered on engine words', /engineState\.on\(\(eng, word\) => sysproxyOnWord\(eng, word\)\)/.test(appSrc));
+  check('H-7 renderer resolves the live SOCKS port (xray 10808 / sing-box 20862) from the live ctrl', /function v2rayLiveSocksPort/.test(appSrc) && /live\.ctrl\.cfg\.socksPort/.test(appSrc));
+  check('H-7 a failed proxy set warns and leaves the tunnel up (never fails the connect)', /could not be set/.test(appSrc) && /configure apps to use 127\.0\.0\.1:/.test(appSrc));
+  check('H-7 capture-mode copy updated (no stale F-15e "does NOT set" claim)', !/It does NOT set the Windows\n    \/\/ system proxy/.test(appSrc) && /sysproxyOnWord/.test(appSrc));
+  // sysproxyRestoreSync functional: fake helper exes that print the real JSON shape
+  const SP = require(path.join(ROOT, 'host', 'sysproxy.js'));
+  const h7tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-sp-'));
+  try {
+    const mkFake = (name, body) => {
+      const f = path.join(h7tmp, name);
+      fs.writeFileSync(f, '#!/usr/bin/env node\n' + body + '\n');
+      fs.chmodSync(f, 0o755);
+      return f;
+    };
+    const okExe = mkFake('sp-ok.js', "console.log(JSON.stringify({enabled:false,server:'',ours:false,taken:false,takenBy:''}));");
+    const oursExe = mkFake('sp-ours.js', "console.log(JSON.stringify({enabled:true,server:'socks=127.0.0.1:10808',ours:true,taken:false,takenBy:''}));");
+    const badExe = mkFake('sp-bad.js', "console.log('not json');");
+    check('H-7 restoreSync true when the helper reports ours:false', SP.sysproxyRestoreSync(okExe, 'socks=127.0.0.1:10808') === true);
+    check('H-7 restoreSync false when our setting is still in place', SP.sysproxyRestoreSync(oursExe, 'socks=127.0.0.1:10808') === false);
+    check('H-7 restoreSync false on unreadable helper output', SP.sysproxyRestoreSync(badExe, 'socks=127.0.0.1:10808') === false);
+    check('H-7 restoreSync false on a missing exe (never throws)', SP.sysproxyRestoreSync(path.join(h7tmp, 'nope'), 'socks=127.0.0.1:10808') === false);
+    check('H-7 restoreSync false on a null server (never throws)', SP.sysproxyRestoreSync(okExe, null) === false);
+    // createSysproxyRun functional: argv shape + verbatim JSON + verbatim stderr
+    const run = SP.createSysproxyRun({ exePath: okExe });
+    const r = await run('state', { server: 'socks=127.0.0.1:10808' });
+    check('H-7 run resolves the helper JSON verbatim', r && r.enabled === false && r.ours === false);
+    const errExe = mkFake('sp-err.js', "console.error('ember-sysproxy: set needs --server <proxy>'); process.exit(1);");
+    const runErr = SP.createSysproxyRun({ exePath: errExe });
+    let errText = '';
+    try { await runErr('set', { server: 'socks=127.0.0.1:10808' }); } catch (e) { errText = String((e && e.message) || e); }
+    check('H-7 run rejects with the helper stderr verbatim', /needs --server/.test(errText), errText);
+    let noServerErr = '';
+    try { await run('set', {}); } catch (e) { noServerErr = String((e && e.message) || e); }
+    check('H-7 run refuses set with no server before spawning', /needs a server/.test(noServerErr), noServerErr);
+    let badVerbErr = '';
+    try { await run('bogus', {}); } catch (e) { badVerbErr = String((e && e.message) || e); }
+    check('H-7 run refuses an unknown verb', /unknown verb/.test(badVerbErr), badVerbErr);
+  } finally { fs.rmSync(h7tmp, { recursive: true, force: true }); }
   }
 
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));

@@ -198,3 +198,29 @@ var announceProxyChange = func() {
 	_, _, _ = procInternetSetOption.Call(0, internetOptionSettingsChanged, 0, 0)
 	_, _, _ = procInternetSetOption.Call(0, internetOptionRefresh, 0, 0)
 }
+
+// Exported for the ember-sysproxy one-shot helper (BUILD 2062,
+// H-7): the Electron shell's system-proxy setter for V2Ray Proxy
+// capture mode. The implementation stays exactly this file's
+// (the arman shape — backup/restore + WinINET announce); these
+// wrappers are the only added surface, so a rebase re-applies
+// them onto HEAD with the rest of the Ember glue.
+func SetSystemProxy(server string) error { return setSystemProxy(server) }
+func RestoreSystemProxy(server string) error { return restoreSystemProxy(server) }
+func ClearSystemProxy() error { return clearSystemProxy() }
+
+// SystemProxyState reports the current setting for server: the
+// raw ProxyServer value, whether the proxy is enabled, whether
+// the setting is this program's, and whether another program
+// replaced it (taken, takenBy — a setup script, another proxy,
+// or "" when it turned the proxy off).
+func SystemProxyState(server string) (enabled bool, current string, ours bool, taken bool, takenBy string) {
+	k, err := registry.OpenKey(registry.CURRENT_USER, internetSettingsKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false, "", false, false, ""
+	}
+	defer k.Close()
+	p := readProxySetting(k)
+	taken, takenBy = systemProxyTaken(server)
+	return p.enabled, p.server, p.isOurs(server), taken, takenBy
+}
