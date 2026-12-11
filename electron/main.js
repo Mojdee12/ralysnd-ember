@@ -1526,6 +1526,31 @@ function deleteEngineConfig(opts) {
   try { fs.unlinkSync(file); return { deleted: true }; }
   catch (e) { if (e && e.code === 'ENOENT') return { deleted: false }; throw e; }
 }
+/* BUILD 2062 FIX (review W-5): a sing-box crash leaves the
+ * plaintext config (profile credentials + the per-session clash
+ * secret) in userData/engine-configs/ — SingboxEngine.stop()
+ * deletes it only on a CLEAN stop. Boot deletes every file in
+ * that directory: configs are ephemeral per-session artefacts
+ * (written by writeEngineConfig, read once by the core at
+ * start), so nothing in there is ever needed after a restart.
+ * Best effort, never throws, never delays boot (a tiny dir,
+ * one readdir); only regular files inside that one directory
+ * are removed — subdirectories are left alone. */
+function clearStaleEngineConfigs() {
+  try {
+    const dir = path.join(app.getPath('userData'), 'engine-configs');
+    if (!fs.existsSync(dir)) return { removed: 0 };
+    let removed = 0;
+    for (const name of fs.readdirSync(dir)) {
+      try {
+        const file = path.join(dir, name);
+        if (fs.statSync(file).isFile()) { fs.unlinkSync(file); removed++; }
+      } catch { /* one unreadable entry never blocks the sweep */ }
+    }
+    if (removed) hostLog.log('ember-host: removed ' + removed + ' stale engine config(s) left by a previous run');
+    return { removed };
+  } catch { return { removed: 0 }; }
+}
 /* Mozilla dashboard port helpers (BUILD 2048 fix-round F) —
  * ports.dart / core_process.dart's _moveApi, ported: the old
  * host bind-tested the dashboard port before starting the
@@ -2147,6 +2172,7 @@ else {
   });
   app.whenReady().then(async () => {
     loadState(); migratePcFix2059Settings(); applySettingsSideEffects();
+    clearStaleEngineConfigs(); // BUILD 2062 FIX (review W-5): a crashed run's plaintext engine configs never survive a restart
     try { screen.on('display-metrics-changed', clampWindowToItsDisplay); } catch {}
     /* BUILD 2059 Phase 2: the HTTP API server starts on the
      * app-ready lifecycle (same trigger as converge), never

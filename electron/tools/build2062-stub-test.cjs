@@ -1457,6 +1457,42 @@ function loadSubs(stub) {
         catch (e) { return /both proof hosts \(Cloudflare, Google\)/.test(String(e && e.message || e)); }
       })());
   }
+
+  // ---------- BUILD 2062 FIX (review W-5): boot clears stale engine configs ----------
+  check('REVIEW W-5 clearStaleEngineConfigs runs at boot (whenReady, before the API server starts)',
+    /app\.whenReady\(\)\.then[\s\S]{0,400}clearStaleEngineConfigs\(\)/.test(mainSrc));
+  {
+    const fsMod = require('fs');
+    const osMod = require('os');
+    const pathMod = require('path');
+    const tmpDir = fsMod.mkdtempSync(pathMod.join(osMod.tmpdir(), 'ember-w5-'));
+    const engDir = pathMod.join(tmpDir, 'engine-configs');
+    fsMod.mkdirSync(engDir, { recursive: true });
+    fsMod.writeFileSync(pathMod.join(engDir, 'singbox-config.json'), JSON.stringify({ uuid: 'secret-uuid', clashSecret: 'abc' }));
+    fsMod.writeFileSync(pathMod.join(engDir, 'stale.tmp'), 'x');
+    fsMod.mkdirSync(pathMod.join(engDir, 'keepme'));
+    const w5Start = mainSrc.indexOf('function clearStaleEngineConfigs()');
+    const w5Open = mainSrc.indexOf('{', w5Start);
+    let depth = 0, w5End = -1;
+    for (let k = w5Open; k < mainSrc.length; k++) {
+      const ch = mainSrc[k];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { w5End = k + 1; break; } }
+    }
+    const w5Ctx = vm.createContext({
+      console, Buffer,
+      fs: fsMod, path: pathMod,
+      app: { getPath: () => tmpDir },
+      hostLog: { log: () => {} },
+    });
+    vm.runInContext(mainSrc.slice(w5Start, w5End), w5Ctx);
+    const removed = vm.runInContext('clearStaleEngineConfigs()', w5Ctx);
+    check('REVIEW W-5 boot sweep removes stale plaintext engine configs (creds + clash secret)',
+      removed && removed.removed === 2 && !fsMod.existsSync(pathMod.join(engDir, 'singbox-config.json')) && !fsMod.existsSync(pathMod.join(engDir, 'stale.tmp')));
+    check('REVIEW W-5 boot sweep leaves subdirectories alone and is a no-op on a clean dir',
+      fsMod.existsSync(pathMod.join(engDir, 'keepme')) && vm.runInContext('clearStaleEngineConfigs()', w5Ctx).removed === 0);
+    fsMod.rmSync(tmpDir, { recursive: true, force: true });
+  }
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

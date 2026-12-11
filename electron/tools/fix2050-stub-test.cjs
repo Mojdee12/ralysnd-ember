@@ -345,6 +345,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare; + the vault .bak (BUILD 2062 FIX W-9): a copy of the last good ember-secrets.json before any vault write'], 
   ['main.js', 'unlinkSync', '#22', 'port-file removal on quit (before-quit + session-end, BUILD 2059 Phase 2 scan-to-zero F3) — the main.js half of the #22 port-file lifecycle; session-end is sync-only so async cannot run there, and the quit path is never a connect path'],
   ['main.js', 'existsSync', '#10 + scope', 'tray-icon candidate probe at launch — not a per-call leg'],
+  ['main.js', 'readdirSync', '#27 (BUILD 2062 W-5)', 'boot-only sweep of userData/engine-configs — one readdir of a tiny ephemeral dir at startup, never a connect path or a poll'], 
   /* host/converge.js — audit site #12 */
   ['host/converge.js', 'readFileSync', '#12', 'converge journal load — startup-only pass, never a connect path'],
   ['host/converge.js', 'writeFileSync', '#12', 'converge journal save — the pre-change entry must be on disk before the change'],
