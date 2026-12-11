@@ -524,10 +524,14 @@ func signInFailure(err error) signInProblem {
 		return signInProblem{signInThrottled, "Too many attempts. Wait a while and try again."}
 	}
 	if errors.Is(err, resolver.ErrServersOnly) {
-		return signInProblem{signInDNS, "DNS did not answer. Turn on the system DNS in Settings, or reset the settings."}
+		// BUILD 2063 (H-2/OQ-4): name the egress problem and the
+		// working route — on a filtered network the FxA hosts
+		// may be unreachable direct, and the bootstrap donor
+		// (Settings, Mozilla bootstrap via V2Ray) is the way in.
+		return signInProblem{signInDNS, "DNS did not answer, so Mozilla's account server could not be reached from this network. Turn on the system DNS in Settings, or set Mozilla bootstrap to V2Ray in Settings and sign in again."}
 	}
 	if code := proxy.FailureCode(err); code == proxy.FailureNoNetwork || code == proxy.FailureUnreachable || fxa.HTTPStatus(err) == http.StatusRequestTimeout {
-		return signInProblem{signInNetwork, fxa.Message(err)}
+		return signInProblem{signInNetwork, "Mozilla's account server could not be reached from this network (" + fxa.Message(err) + "). If this network filters Mozilla, set Mozilla bootstrap to V2Ray in Settings (or connect V2Ray first) and sign in again."}
 	}
 	return signInProblem{"", fxa.Message(err)}
 }
