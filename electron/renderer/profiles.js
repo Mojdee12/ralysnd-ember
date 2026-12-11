@@ -1704,6 +1704,7 @@ function ipTokensCoverAll(tokens) {
 }
 const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost', 'x.y',
   'example.com', 'www.example.org', 'a-b.example.net',
+  'gmail.com', 'qq.com', 'microsoft.com',
   '123.example.io', 'xn--nxasmq5b.example.ir', 'z9.q7.example.de',
   'host123.sub.domain.example.xyz', 'mail-server-01.example.top',
   'a1b2c3.example.site', 'node42.example.online',
@@ -1723,6 +1724,9 @@ function domainTokenMatchesHost(tok, host) {
 }
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
+  /* A <=1-char keyword matches nearly every host (the old
+   * bar) even if a probe happens to lack that character. */
+  if (tokens.some(t => t.startsWith('keyword:') && t.length <= 9)) return true;
   const matches = (host) => tokens.some(t => domainTokenMatchesHost(t, host));
   if (DOMAIN_PROBE_HOSTS.every(matches)) return true;
   /* Every dotted FQDN probe matched = every real internet
@@ -1740,8 +1744,10 @@ function validateBalancerTag(tag, label) {
     throw new Error(label + ': bad balancer tag "' + tag + '"');
   }
   const norm = tag.toLowerCase().replace(/_/g, '-');
-  if (RESERVED_OUTBOUND_TAGS.has(norm) || norm.startsWith('pool-') ||
-      norm.startsWith('proxy') || norm === 'pool') {
+  /* Exact internal tags only: a user balancer named pool-1 /
+   * proxy2 is a distinct balancer, not the pool (ember-pool)
+   * or the proxy outbound. */
+  if (RESERVED_OUTBOUND_TAGS.has(norm) || norm === 'proxy' || norm === 'pool') {
     throw new Error(label + ': balancer tag "' + tag + '" is reserved for Ember\'s own pool/internal outbounds — pick another name');
   }
 }

@@ -112,7 +112,7 @@ check('F-1 sing-box block = reject action', sbCfg.route.rules[2].action === 'rej
 for (const [name, rule, re] of [
   ['geosite', { enabled: true, domain: ['geosite:cn'], outboundTag: 'direct' }, /geosite:cn.*sing-box/],
   ['geoip', { enabled: true, ip: ['geoip:ir'], outboundTag: 'direct' }, /geoip:ir.*sing-box/],
-  ['balancer', { enabled: true, domain: ['a.com'], balancerTag: 'pool' }, /balancer.*sing-box/],
+  ['balancer', { enabled: true, domain: ['a.com'], balancerTag: 'mypool' }, /balancer.*sing-box/],
   ['bittorrent', { enabled: true, protocol: ['bittorrent'], outboundTag: 'block' }, /bittorrent.*sing-box/],
 ]) {
   check('F-1 sing-box ' + name + ' fails by name, never dropped',
@@ -309,6 +309,55 @@ check('F-3 QR round-trip with UTF-8 name in vmess payload',
     appSrc.includes('data-pe-masked') &&
     /editorField\('headers'.*secret: true/.test(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8')) &&
     /editorField\('finalMask'.*secret: true/.test(fs.readFileSync(path.join(ROOT, 'renderer', 'profiles.js'), 'utf8')));
+}
+
+/* ---------- BUILD 2063 fix2 locks (RR-2/RR-3/RR-7) ---------- */
+{
+  const rr2Bad = [
+    { ip: ['0.0.0.0/1', '128.0.0.0/1', '::/1', '8000::/1'], outboundTag: 'direct' },
+    { ip: ['0.0.0.0/1', '128.0.0.0/1'], outboundTag: 'direct' },
+    { ip: ['::/1', '8000::/1'], outboundTag: 'direct' },
+    { ip: ['0.0.0.0/2', '64.0.0.0/2', '128.0.0.0/1'], outboundTag: 'direct' },
+    { type: 'field', ip: ['0.0.0.0/1', '128.0.0.0/1'], outboundTag: 'direct' },
+    { domain: ['regexp:.{0,}'], outboundTag: 'direct' },
+    { domain: ['regexp:[^]*'], outboundTag: 'direct' },
+    { domain: ['regexp:(.*)'], outboundTag: 'direct' },
+    { domain: ['regexp:\\S*'], outboundTag: 'direct' },
+    { domain: ['regexp:[a-z0-9.-]*'], outboundTag: 'direct' },
+    { domain: ['keyword:.'], outboundTag: 'direct' },
+    { protocol: ['http', 'tls', 'quic', 'bittorrent'], outboundTag: 'direct' },
+  ];
+  rr2Bad.forEach((rule, i) =>
+    check('RR-2 semantic catch-all ' + (i + 1) + ' rejected', throws(() => P.compileRoutingRules([rule]), /catch-all/)));
+  const rr2Good = [
+    { ip: ['0.0.0.0/1'], outboundTag: 'direct' },
+    { ip: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'], outboundTag: 'direct' },
+    { ip: ['geoip:private'], outboundTag: 'direct' },
+    { domain: ['regexp:^.*\\.example\\.com$'], outboundTag: 'direct' },
+    { domain: ['regexp:^[a-z]+\\.example\\.(com|org)$'], outboundTag: 'block' },
+    { domain: ['keyword:ads', 'domain:example.com'], outboundTag: 'block' },
+    { domain: ['geosite:cn'], outboundTag: 'direct' },
+    { protocol: ['bittorrent'], outboundTag: 'direct' },
+    { ip: ['0.0.0.0/1', '128.0.0.0/1'], port: '443', outboundTag: 'direct' },
+  ];
+  rr2Good.forEach((rule, i) =>
+    check('RR-2 near-miss legit rule ' + (i + 1) + ' still accepted',
+      P.compileRoutingRules([rule]).rules.length === 1));
+  /* RR-3 disabled raw + reserved balancer */
+  check('RR-3 disabled raw rule does not compile',
+    P.compileRoutingRules([{ type: 'field', enabled: false, domain: ['example.com'], outboundTag: 'direct' }]).rules.length === 0 &&
+    P.compileRoutingRules([{ type: 'field', enabled: true, domain: ['example.com'], outboundTag: 'direct' }]).rules.length === 1);
+  check('RR-3 balancerTag ember-pool/internal reserved (editor + raw + variants)',
+    throws(() => P.compileRoutingRules([{ domain: ['example.com'], balancerTag: 'ember-pool' }]), /reserved/) &&
+    throws(() => P.compileRoutingRules([{ type: 'field', domain: ['example.com'], balancerTag: 'ember-pool' }]), /reserved/) &&
+    throws(() => P.compileRoutingRules([{ domain: ['example.com'], balancerTag: 'EMBER_POOL' }]), /reserved/) &&
+    P.compileRoutingRules([{ domain: ['example.com'], balancerTag: 'my-pool' }]).balancers.length === 1);
+  /* RR-7 ECH tag whitespace/case/separator variants */
+  const echProf2 = (tag) => P.parseLink(`vless://${UUID}@h.example.net:443?security=tls&sni=h.example.net&ech=ECHLIST&echOutbound=${encodeURIComponent(JSON.stringify({ tag, protocol: 'freedom' }))}#x`);
+  for (const tag of [' pool-9', 'POOL-9', 'pool_9', 'chain-hop ', 'Chain_Hop', ' Proxy-2']) {
+    check('RR-7 ECH tag variant ' + JSON.stringify(tag) + ' refused',
+      throws(() => P.buildXrayConfig(echProf2(tag), {}), /echOutbound tag/));
+  }
 }
 
 console.log('\nbuild2063-wc: ' + pass + ' pass, ' + fail + ' fail');

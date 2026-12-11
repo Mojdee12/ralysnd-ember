@@ -562,6 +562,59 @@ check('NEW-4 Stop uses the win-fresh btn-red shape with progress', /btn btn-red"
         msg === 'ping cancelled' && Date.now() - t0 < 1500,
         msg + ' settle ' + (Date.now() - t0) + ' ms');
     }
+    /* RR-4: sing-box credential temp file dies synchronously
+     * on quit-sync cancel; boot sweep removes crash leftovers;
+     * RR-8: silence on the scratch port refuses. */
+    {
+      const fsx = require('fs'); const osx = require('os'); const pathx = require('path');
+      const stale = pathx.join(osx.tmpdir(), 'ember-singbox-ping-999-rr4stale.json');
+      fsx.writeFileSync(stale, '{"cred":"SENT"}');
+      const spawns = [];
+      const mgr = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        spawnImpl: (exe, args) => { const c = fakeChild2();
+          c.kill = (sig) => { c.kills.push(sig || 'SIGTERM'); c.signalCode = 'SIGTERM';
+            setImmediate(() => c.emit('exit', null, 'SIGTERM')); return true; };
+          spawns.push({ exe, args, c }); return c; },
+        netImpl: { connect: () => { const sk = new EventEmitter();
+          sk.destroy = () => {}; sk.setTimeout = () => {}; sk.write = () => {};
+          setImmediate(() => sk.emit('error', new Error('refused'))); return sk; } },
+      });
+      check('RR-4 boot sweep removes crash-leftover credential temp', !fsx.existsSync(stale));
+      const sbCfg = JSON.stringify({ inbounds: [{ type: 'socks', listen_port: 10994 }],
+        outbounds: [{ type: 'direct', tag: 'proxy' }] });
+      const p = mgr.pingProfile({ configText: sbCfg, socksPort: 10994, engine: 'singbox', runId: 'rr4' });
+      const settled = p.then(() => 'resolved', (e) => String(e.message || e));
+      await new Promise(r => setTimeout(r, 80));
+      const tmp = spawns[0] && spawns[0].args[2];
+      check('RR-4 sing-box temp tracked, random-named, owner-only',
+        !!tmp && fsx.existsSync(tmp) && mgr.tempFileCount() === 1 &&
+        (fsx.statSync(tmp).mode & 0o777) === 0o600, String(tmp));
+      mgr.cancelPingRunSync({}); // quit-sync shape: no await
+      check('RR-4 cancelSync unlinks credential temp synchronously (quit/crash settle)',
+        !fsx.existsSync(tmp) && mgr.tempFileCount() === 0);
+      check('RR-4 ping settles cancelled, no active children after exit',
+        (await settled) === 'ping cancelled' && mgr.activePingChildren() === 0);
+      const mainSrc = src('main.js'); const intSrc = src('host/integration.js');
+      check('RR-4 quit wiring: cancelSync verb + engine-configs clear + boot tmp sweep',
+        intSrc.includes('v2ray.cancelPingRunSync') &&
+        mainSrc.includes("svcRouter('v2ray.cancelPingRunSync', {})") &&
+        mainSrc.includes('clearStaleEngineConfigs(); } catch {}') &&
+        mainSrc.includes('ember-(singbox-ping|v2ray-test)'));
+      /* RR-8 silence != free */
+      const mgr2 = M.createV2rayManager({
+        corePaths: { path: (k) => '/bin/' + k },
+        spawnImpl: () => fakeChild2(),
+        netImpl: { connect: () => { const sk = new EventEmitter();
+          sk.destroy = () => {}; sk.write = () => {};
+          sk.setTimeout = (ms, cb) => setTimeout(cb, 10); return sk; } },
+      });
+      let silenceErr = '';
+      try { await mgr2.pingProfile({ configText: '{}', socksPort: 10993 }); }
+      catch (e) { silenceErr = String(e.message || e); }
+      check('RR-8 assertPortFree silence refuses (not proven free)',
+        /cannot be proven free/.test(silenceErr), silenceErr);
+    }
   }
 
   console.log('\nbuild2063-wb: ' + pass + ' passed, ' + fail + ' failed');

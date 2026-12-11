@@ -157,6 +157,11 @@ async function bridgeArgs(perApp) {
     const vStart = ctrlSrc2.indexOf('function tunProofVerdict');
     const vEnd = ctrlSrc2.indexOf('async function fetchThroughTunProof', vStart);
     const verdict = eval(ctrlSrc2.slice(vStart, vEnd) + ';tunProofVerdict');
+    check('RR-5 no IP comparison = no pass (tun-fallback closed)',
+      verdict({ systemOk: true, systemIp: null, socksIp: '203.0.113.20' }).ok === false &&
+      verdict({ systemOk: true, systemIp: null, socksIp: null }).ok === false &&
+      !ctrlSrc2.includes("via: 'tun-fallback'") &&
+      ctrlSrc2.includes('EXIT_IP_FALLBACK_URL'));
     check('H-R6 proof fails when exit IPs differ (direct traffic)',
       verdict({ systemOk: true, systemIp: '198.51.100.10', socksIp: '203.0.113.20' }).ok === false &&
       verdict({ systemOk: true, systemIp: '203.0.113.20', socksIp: '203.0.113.20' }).ok === true &&

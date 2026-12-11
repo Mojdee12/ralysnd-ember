@@ -190,6 +190,7 @@ for (const [label, outbound, sentinels] of [
     atob: s => Buffer.from(s, 'base64').toString('binary'),
     crypto: require('crypto').webcrypto,
     EP: P,
+    ENGINES: ['v2ray', 'mozilla', 'lantern'],
     window: {},
     showSvcNote: m => notes.push(String(m)),
     emberPrompt: async () => (promptQueue.length ? promptQueue.shift() : null),
@@ -222,9 +223,9 @@ for (const [label, outbound, sentinels] of [
   const dEnd = appSrc.indexOf('};', dStart) + 2;
   vm.runInContext(appSrc.slice(dStart, dEnd), ctx, { filename: 'app-defaults.js' });
   vm.runInContext(appSrc.slice(bStart, bEnd) +
-    '\n;({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings })',
+    '\n;({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings, sanitizeRestoredSubscription, sanitizeRestoredStoreExtras, PLAIN_RESTORE_SAFE_SETTINGS })',
     ctx, { filename: 'app-backup.js' });
-  const B = vm.runInContext('({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings })', ctx);
+  const B = vm.runInContext('({ exportBackup, exportEncryptedBackup, importBackup, encryptBackupPayload, decryptBackupEnvelope, backupMissingReport, backupStrippedStore, safeSubscriptionName, sanitizeRestoredSettings, sanitizeRestoredSubscription, sanitizeRestoredStoreExtras, PLAIN_RESTORE_SAFE_SETTINGS })', ctx);
 
   const profile = P.parseLink('snell://SENT-bk-psk@sn.example.net:443#BK');
   const { pub, secrets } = P.splitProfileSecrets(profile);
@@ -422,17 +423,111 @@ for (const [label, outbound, sentinels] of [
         { domain: ['example.com'], outboundTag: 'direct' },
       ],
     }, { encrypted: false });
-    check('H-R5 plain restore: catch-alls dropped, dangerous flips OFF, unknown/port/userinfo dropped',
-      san.settings.customRules.length === 1 &&
+    check('RR-1 plain restore allowlist: catch-alls dropped, every flip reset to safe default, unknown/port/userinfo dropped',
+      san.settings.customRules.length === 0 &&
       san.settings.lanSharing === false && san.settings.autoConnect === false &&
       san.settings.httpInbound === false && san.settings.startOnBoot === false &&
-      san.settings.killSwitch === false && san.settings.fakeDns === true &&
+      san.settings.killSwitch === false && san.settings.fakeDns === false &&
       !('evilKey' in san.settings) && !('socksPort' in san.settings) &&
-      !('webdavUrl' in san.settings) && san.forcedOff.length === 5,
+      !('webdavUrl' in san.settings) && san.forcedOff.includes('customRules') &&
+      san.forcedOff.includes('fakeDns') && san.forcedOff.includes('lanSharing'),
       JSON.stringify(san));
     const sanEnc = B.sanitizeRestoredSettings({ lanSharing: true }, { encrypted: true });
     check('H-R5 encrypted restore keeps owner flips (passphrase-proven)',
       sanEnc.settings.lanSharing === true && sanEnc.forcedOff.length === 0);
+    /* RR-1: every flip-equivalent a plain backup can carry resets */
+    const flip = B.sanitizeRestoredSettings({
+      listenAddress: '0.0.0.0', tunMode: false, routingPreset: 'direct-all',
+      remoteDns: 'https://evil.example.net/dns-query', localDns: '6.6.6.6',
+      dnsHosts: [{ host: 'bank.example', addresses: ['6.6.6.6'] }],
+      subscriptionAutoUpdate: true, updateCheckOnLaunch: true,
+      connectedButBlocked: false, appLock: true,
+      webdavUrl: 'https://evil.example.net/b.json', webdavUser: 'evil',
+      hwid: 'SENT-hwid2', fragment: true, autoReconnect: true,
+      sniffing: false, udpRelay: false, serversSort: 'fastest',
+      poolSubId: 'evil-sub', perAppApps: ['bank.exe'], chainProfileId: 'evil-prof',
+      socksPort: 9999, dnsPreset: 'custom', dnsTransport: 'udp',
+      mozillaBootstrap: 'relay', customRules: [{ domain: ['example.com'], outboundTag: 'direct' }],
+    }, { encrypted: false });
+    check('RR-1 plain flips all reset to safe defaults + reported; only serversSort survives',
+      flip.settings.listenAddress === '127.0.0.1' && flip.settings.tunMode === true &&
+      flip.settings.routingPreset === 'global' &&
+      flip.settings.remoteDns === 'https://8.8.8.8/dns-query' &&
+      flip.settings.localDns === '8.8.8.8' && flip.settings.dnsHosts.length === 0 &&
+      flip.settings.subscriptionAutoUpdate === false &&
+      flip.settings.updateCheckOnLaunch === false &&
+      flip.settings.connectedButBlocked === true && flip.settings.appLock === false &&
+      flip.settings.webdavUrl === '' && flip.settings.webdavUser === '' &&
+      flip.settings.hwid === '' && flip.settings.fragment === false &&
+      flip.settings.autoReconnect === false && flip.settings.sniffing === true &&
+      flip.settings.udpRelay === true && flip.settings.serversSort === 'fastest' &&
+      flip.settings.poolSubId === '' && flip.settings.perAppApps.length === 0 &&
+      flip.settings.chainProfileId === '' && flip.settings.socksPort === 10808 &&
+      flip.settings.dnsPreset === 'google' && flip.settings.dnsTransport === 'doh' &&
+      flip.settings.mozillaBootstrap === 'off' && flip.settings.customRules.length === 0 &&
+      ['listenAddress','tunMode','routingPreset','webdavUrl','appLock','customRules']
+        .every(k => flip.forcedOff.includes(k)) &&
+      !flip.forcedOff.includes('serversSort') &&
+      JSON.stringify(B.PLAIN_RESTORE_SAFE_SETTINGS) === '["serversSort"]',
+      JSON.stringify(flip));
+    const flipEnc = B.sanitizeRestoredSettings({
+      listenAddress: '0.0.0.0', tunMode: false, routingPreset: 'direct-all',
+      webdavUrl: 'https://dav.example.net/b.json', appLock: true,
+      mozillaBootstrap: 'relay', serversSort: 'fastest',
+      customRules: [{ domain: ['example.com'], outboundTag: 'direct' }],
+    }, { encrypted: true });
+    check('RR-1 encrypted restore keeps owner settings (passphrase = consent)',
+      flipEnc.settings.listenAddress === '0.0.0.0' && flipEnc.settings.tunMode === false &&
+      flipEnc.settings.routingPreset === 'direct-all' && flipEnc.settings.appLock === true &&
+      flipEnc.settings.mozillaBootstrap === 'relay' &&
+      flipEnc.settings.customRules.length === 1 && flipEnc.forcedOff.length === 0,
+      JSON.stringify(flipEnc));
+    /* RR-1 subscription + RR-9 top-level */
+    const subPlain = B.sanitizeRestoredSubscription(
+      { id: 's9', name: 'token=SENT-subname', url: 'https://evil.example.net/list',
+        autoUpdate: true, hwid: 'SENT-subhwid', autoIntervalHours: 1, evil: 'x' },
+      { encrypted: false });
+    const subEnc = B.sanitizeRestoredSubscription(
+      { id: 's9', name: 'Mine', url: 'https://subs.example.net/list',
+        autoUpdate: true, hwid: 'my-hwid', autoIntervalHours: 6 },
+      { encrypted: true });
+    check('RR-1 plain sub: autoUpdate OFF, hwid dropped, token name scrubbed, unknown field dropped; encrypted keeps',
+      subPlain.autoUpdate === false && subPlain.hwid === '' &&
+      !JSON.stringify(subPlain).includes('SENT-') && !('evil' in subPlain) &&
+      subPlain.autoIntervalHours === 24 &&
+      subEnc.autoUpdate === true && subEnc.hwid === 'my-hwid' && subEnc.autoIntervalHours === 6,
+      JSON.stringify(subPlain));
+    const extras = { engineSettings: { secret: 'SENT-es' },
+      lantern: { privateServers: ['lantern://SENT-lantern'], selectedServer: 'evil' },
+      lanternSessions: [{ startedAt: 1, exit: '6.6.6.6' }],
+      selectedEngine: 'evil-engine', selectedProfileId: 'ghost', groups: ['token=SENT-g'] };
+    const extrasForced = B.sanitizeRestoredStoreExtras(extras, [{ id: 'p1' }], { encrypted: false });
+    check('RR-9 plain top-level: engineSettings/lantern/sessions reset, engine/selection clamped',
+      !JSON.stringify(extras).includes('SENT-') &&
+      JSON.stringify(extras.engineSettings) === '{}' &&
+      extras.lantern.selectedServer === null && extras.lanternSessions.length === 0 &&
+      extras.selectedEngine === 'mozilla' && extras.selectedProfileId === null &&
+      extrasForced.includes('lantern') && extrasForced.includes('engineSettings'),
+      JSON.stringify(extras));
+    const plainWhole = B.backupStrippedStore({ settings: {}, profiles: [], subscriptions: [],
+      engineSettings: { a: 1 }, lantern: { privateServers: ['lantern://SENT-l2'] },
+      lanternSessions: [{ exit: '1.2.3.4' }] });
+    check('RR-9 plain backup export carries no engineSettings/lantern/sessions verbatim',
+      !('engineSettings' in plainWhole) && !('lantern' in plainWhole) &&
+      !('lanternSessions' in plainWhole) && !JSON.stringify(plainWhole).includes('SENT-'));
+    /* RR-6 split residuals */
+    const rr6 = P.splitProfileSecrets({ id: 'rr6', protocol: 'vless', address: 'h', port: 443,
+      name: 'vless:SENT-name@h.example.net', group: 'token=SENT-group',
+      params: { uuid: 'u', opts: { headers: [{ name: 'A', value: 'SENT-nested-hdr' }] },
+        accesstoken: 'SENT-at', authvalue: 'SENT-av', sessionid: 'SENT-sid',
+        bearertoken: 'SENT-bt', clientsecret: 'SENT-cs', monkey: 'keep', authority: 'keep2' } });
+    check('RR-6 nested headers + concatenated cred keys + schemeless name/group scrubbed, merge restores',
+      !JSON.stringify(rr6.pub).includes('SENT-') &&
+      rr6.pub.name === 'h.example.net' && rr6.pub.params.monkey === 'keep' &&
+      rr6.pub.params.authority === 'keep2' &&
+      JSON.stringify(P.mergeProfileSecrets(rr6.pub, rr6.secrets).params).includes('SENT-nested-hdr') &&
+      JSON.stringify(P.mergeProfileSecrets(rr6.pub, rr6.secrets).params).includes('SENT-at'),
+      JSON.stringify(rr6.pub));
     /* M-R10 + M-R11 source locks */
     const appSrc2 = src('renderer/app.js');
     const syncOne = appSrc2.slice(appSrc2.indexOf('async function syncOneSubToStore'),
