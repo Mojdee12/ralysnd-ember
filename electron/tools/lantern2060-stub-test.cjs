@@ -408,8 +408,13 @@ function partC() {
   const mainSrc = read('electron/main.js');
   ok(/new LanternManager\(\{ corePaths, log: hostLog, procManager \}\)/.test(mainSrc),
     'L2060-S4 main.js constructs the LanternManager on the host');
-  ok(/new QuitSettle\(\{ proc: procManager, lantern: lanternManager, log: hostLog \}\)/.test(mainSrc),
-    'L2060-S4a main.js wires the LanternManager into quit-settle (R-27)');
+  /* BUILD 2062 FIX (H-3/H-7): QuitSettle also takes the killswitch
+   * + sysproxy deps now (disarm + proxy restore are settle steps);
+   * the Lantern wiring is unchanged — the exact-shape regex is
+   * retired in favour of a shape pin that allows the two deps. */
+  ok(/new QuitSettle\(\{ proc: procManager, lantern: lanternManager, log: hostLog,/.test(mainSrc)
+    && /killswitch: \{ disarm:/.test(mainSrc) && /sysproxy: \{ restore:/.test(mainSrc),
+    'L2060-S4a main.js wires the LanternManager into quit-settle (R-27) + the H-3/H-7 killswitch/sysproxy settle deps');
   ok(/app\.on\('before-quit'/.test(mainSrc) && /await quitSettle\.settleForQuit\(\)/.test(mainSrc),
     'L2060-S4b main.js holds before-quit while quitSettle.settleForQuit() runs (R-27 wired — the daemon is stopped at quit)');
   const intSrc = read('electron/host/integration.js');

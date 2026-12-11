@@ -1115,6 +1115,12 @@ function loadSubs(stub) {
       const ok2 = await vm.runInContext('(async () => persistSubscriptions())()', ctx2);
       const written2 = ctx2.__storeWrites.find(w => w.key === 'subscriptions');
       check('FIX C-1 subscription URL stripped only after a verified vault write', ok2 === true && written2 && !JSON.stringify(written2.value).includes('example.com/sub') && ctx2.__vault['suburl:s1'] === 'https://example.com/sub?token=abc');
+      /* FIX B-3 (repair2048i): a fresh import set name = url but
+       * never sub.url, so persistSubscriptions had nothing to
+       * vault and every refresh died with "has no URL stored".
+       * Pin the assignment before the persist. */
+      check('FIX B-3 importSubscription puts the URL on the record so the persist can vault it (source pin)',
+        /sub\.url = url;[\s\S]{0,400}await persistSubscriptions\(\)/.test(appSrc));
     }
     // C-1 migration: inline legacy credentials survive a vault failure.
     {

@@ -299,11 +299,28 @@ function extractFn(src, marker) {
   let donorHooks = null;
   try {
     const donorSrc = [
+      /* BUILD 2062 FIX (M-3/B-2): the donor face now builds its
+       * proof opts (v2rayProofOpts) and, on the sing-box branch, a
+       * fresh per-session clash secret (newClashSecret) — both
+       * live outside the donor chunk, so pull them verbatim too
+       * (H-6b/H-6c died with "Bootstrap via v2ray failed" without
+       * them). */
+      extractFn(appSrc, 'function v2rayProofOpts'),
+      extractFn(appSrc, 'function newClashSecret'),
       extractFn(appSrc, 'async function startV2rayDonorFace'),
       extractFn(appSrc, 'async function stopV2rayDonorFace'),
       extractFn(appSrc, 'function wireMozillaDonorHooks'),
     ].join('\n');
     const CTRLS = EC.controllers;
+    /* BUILD 2062 FIX (B-2): the donor face now runs the through-
+     * tunnel proof (v2rayProofOpts) inside the face start — the
+     * harness's CTRLS is the engine map, which lacks the
+     * fetchThroughSocksProof the proof calls on the full
+     * EmberControllers surface. Stub the proof here (its own
+     * correctness is locked by the B-2 locks in
+     * build2062-stub-test); this section tests the donor
+     * ordering, not the proof. */
+    CTRLS.fetchThroughSocksProof = async () => ({ ok: true, ms: 1, exitIp: '1.2.3.4' });
     const EP = {
       buildXrayConfig: () => ({}),
       buildSingboxConfig: () => ({}),
@@ -316,6 +333,14 @@ function extractFn(src, marker) {
     const selectedProfileFor = () => selectedProf;
     let trafficSession = null;
     let v2rayHopActive = false;
+  /* BUILD 2062 FIX (appearance/H-4): the funnel reads/writes the
+   * auto-reconnect state (userStoppedEngine set on deliberate
+   * disconnect/cancel, autoReconnectState timer cleared on
+   * connect) — the declarations live outside the extracted funnel
+   * chunk, so the harness owns them here. */
+  let autoReconnectState = { timer: null, attempts: 0, engine: null };
+  let autoReconnectWasLive = {};
+  let userStoppedEngine = {};
     const endTrafficSession = async () => { S.endTrafficCalls++; trafficSession = null; };
     let toggleConnectCalls = 0;
     const toggleConnect = async () => { toggleConnectCalls++; };  // the funnel: must NEVER be used by the donor
@@ -469,6 +494,11 @@ function extractFn(src, marker) {
     const BYEDPI = { stopForHop: async () => {} };
     const endTrafficSession = async () => {};
     let v2rayHopActive = false;
+    /* BUILD 2062 FIX (appearance/H-4): same as repair2049d — the
+     * M-4 funnel reads/writes the auto-reconnect state. */
+    let autoReconnectState = { timer: null, attempts: 0, engine: null };
+    let autoReconnectWasLive = {};
+    let userStoppedEngine = {};
     eval(funnelSrc + '\n;funnel = { toggleConnect, notices };');
   } catch (e) { /* extraction failure = failed lock below */ }
   ok(!!funnel, 'M-4 harness: the real funnel extracted');

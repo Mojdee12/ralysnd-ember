@@ -216,6 +216,14 @@ const notices = { notes: [], errors: [], dialogs: [] };
    * L-3 caught it.) */
   const killSwitchUserDisconnected = async () => {};
   let v2rayHopActive = false;
+  /* BUILD 2062 FIX (appearance/H-4): the funnel reads/writes the
+   * auto-reconnect state (userStoppedEngine set on deliberate
+   * disconnect/cancel, autoReconnectState timer cleared on
+   * connect) — the declarations live outside the extracted funnel
+   * chunk, so the harness owns them here. */
+  let autoReconnectState = { timer: null, attempts: 0, engine: null };
+  let autoReconnectWasLive = {};
+  let userStoppedEngine = {};
   eval(funnelSrc + '\n;global.__funnel = { toggleConnect, resolveFromRealState, cancelInFlightConnect, userFacingFailureText };');
   const toggleConnect = global.__funnel.toggleConnect;
 

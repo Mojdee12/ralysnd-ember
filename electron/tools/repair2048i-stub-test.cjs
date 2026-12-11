@@ -304,6 +304,11 @@ async function part2(EC) {
     const LOGS = EC.logs;
     const TITLEBAR_HTML = '';
     let toggleConnect = async e => { calls.push(['toggleConnect', e]); };
+    /* BUILD 2062 FIX (appearance/H-4): checkUpdate notifies on an
+     * available update via notifyIfEnabled, which lives outside
+     * every extracted chunk — stub the leaf here (it only fires a
+     * desktop Notification when the setting is on). */
+    let notifyIfEnabled = () => {};
     let saveProblemReport = async () => { calls.push(['saveProblemReport']); };
     let scrollToCard = t => { calls.push(['scrollToCard', t]); };
     let render = () => { calls.push(['render']); };
@@ -320,9 +325,20 @@ async function part2(EC) {
      * assertions read unchanged. */
     async function storeSet(k, v) { calls.push(['store.set', k, v]); store[k] = v; return true; }
     async function storeGet(k) { return k === undefined ? store : store[k]; }
-    async function secretsGet(k) { return null; }
-    async function secretsSet(k, v) { return true; }
-    async function secretsHas(k) { return false; }
+    /* BUILD 2062 FIX (C-1): the harness vault — an in-memory Map
+     * behind the secrets stubs, so vaulted values round-trip
+     * (the subscription URL is vaulted on persist, then read back
+     * on refresh via secretsGet). The vault's own discipline is
+     * locked in build2062-stub-test; here it is just storage. */
+    const __fakeVault = new Map();
+    async function secretsGet(k) { return __fakeVault.has(k) ? __fakeVault.get(k) : null; }
+    async function secretsSet(k, v) { __fakeVault.set(k, v); return true; }
+    async function secretsHas(k) { return __fakeVault.has(k); }
+    async function secretsDelete(k) { calls.push(['secrets.delete', k]); __fakeVault.delete(k); return true; }
+    async function secretsListKeys() { return { keys: [...__fakeVault.keys()], corrupt: false }; }
+    const vaultedValues = new Map();
+    async function vaultPutMany(entries) { calls.push(['vaultPutMany', Object.keys(entries || {})]); for (const [k, v] of Object.entries(entries || {})) __fakeVault.set(k, v); return { written: Object.keys(entries || {}), failed: [] }; }
+    async function vaultDeleteMany(keys) { calls.push(['vaultDeleteMany', keys]); for (const k of (keys || [])) __fakeVault.delete(k); return { deleted: keys || [] }; }
     async function fetchText(url, headers) { calls.push(['fetchText', url, headers]); return fetchPlan.fn(url, headers); }
     async function tcpPing(host, port) { calls.push(['tcpPing', host, port]); return { ok: true, ms: 33 }; }
     async function speedTest(opts) { calls.push(['speedTest', opts]); return { ok: true, mbps: 12.5, bytes: 2000000, ms: 1300 }; }
@@ -403,7 +419,10 @@ async function part2(EC) {
 
     /* ---------- Servers inspector (fake DOM) ---------- */
     const insp = new El('div'); document._qs['.insp'] = insp;
-    const list = new El('div'); document._qs['.srvlist'] = list;
+    /* BUILD 2062 FIX (B-5 grouped view): rows live in group panels
+     * under .srvgroups now, not a flat .srvlist. */
+    const groups = new El('div'); document._qs['.srvgroups'] = groups;
+    const serverRows = () => groups.children.flatMap(panel => panel.children.filter(c => c.className.includes('srvrow')));
     // Inspector scenario A: the ADOPTED sing-box profile is selected
     store.selectedProfileId = 'sb1';
     CTRLS.v2ray.running = false; CTRLS.singbox.running = true; engineState.set('v2ray', 'Connected');
@@ -431,8 +450,8 @@ async function part2(EC) {
     // Inspector Ping
     renderInspector();
     await insp._q['#insp-ping'].onclick(); await tick();
-    t2(has(c => c[0] === 'tcpPing' && c[1] === 'de.example.net' && c[2] === 443) && xrP.ping === 33,
-      'Inspector Ping: net:tcpPing to the profile endpoint; ms stamped on the profile');
+    t2(has(c => c[0] === 'tcpPing' && c[1] === 'de.example.net' && c[2] === 443) && (store.profiles.find(x => x.id === 'xr1') || {}).ping === 33,
+      'Inspector Ping: net:tcpPing to the profile endpoint; ms stamped on the profile (live object — persistProfiles replaces store.profiles with fresh public copies, C-1)');
     // Inspector Speed test rides the live session (no scratch start)
     calls.length = 0; renderInspector();
     await insp._q['#insp-speed'].onclick();
@@ -476,26 +495,26 @@ async function part2(EC) {
     const pB = { id: 'pb', name: 'Beta Trojan', protocol: 'trojan', engine: 'v2ray', address: 'b.example.net', port: 443, security: 'tls', upBytes: 1, downBytes: 2 };
     store.profiles = [pA, pB]; store.selectedProfileId = 'pa';
     renderServersPage();
-    t2(list.children.length === 3 && list.children[1].innerHTML.includes('QUARANTINED'),
-      'Servers list: rows render with the quarantine badge on the cut config');
+    t2(serverRows().length === 2 && serverRows()[0].innerHTML.includes('QUARANTINED'),
+      'Servers list: rows render with the quarantine badge on the cut config (grouped view: one Imported panel, both rows)');
     serversQuery = 'beta';
     renderServersPage();
-    t2(list.children.length === 2 && list.children[1].innerHTML.includes('Beta Trojan'),
+    t2(serverRows().length === 1 && serverRows()[0].innerHTML.includes('Beta Trojan'),
       'Servers search: the list narrows to the matching config');
     serversQuery = ''; serversFilter = 'vless';
     renderServersPage();
-    t2(list.children.length === 2 && list.children[1].innerHTML.includes('Alpha VLESS'),
+    t2(serverRows().length === 1 && serverRows()[0].innerHTML.includes('Alpha VLESS'),
       'Servers filter chips: the list filters by protocol');
     serversFilter = 'all';
     renderServersPage();
-    const rowB = list.children[2];
+    const rowB = serverRows()[1];
     await rowB.onclick();
     t2(store.selectedProfileId === 'pb' && has(c => c[0] === 'store.set' && c[1] === 'selectedProfileId' && c[2] === 'pb'),
       'Servers row click: selection changes AND persists');
 
     /* ---------- Kebab menu: the four mutations ---------- */
     renderServersPage();
-    const rowA = list.children[1];
+    const rowA = serverRows()[0];
     rowA._q['.kebab'].onclick({ stopPropagation() {} });
     let menu = lastMenu();
     t2(!!menu && !!menuItem(menu, 'Restore from quarantine') && !!menuItem(menu, 'Reset traffic')
@@ -514,7 +533,7 @@ async function part2(EC) {
     t2(pA.name === 'Alpha Renamed', 'Kebab Rename: emberPrompt value persisted on the profile');
     store.selectedProfileId = 'pb';
     renderServersPage();
-    const rowB2 = list.children[2];
+    const rowB2 = serverRows()[1];
     rowB2._q['.kebab'].onclick({ stopPropagation() {} }); menu = lastMenu();
     menuItem(menu, 'Delete').onclick({ stopPropagation() {} }); await tick();
     dlg = lastDialog(); parts = dialogParts(dlg); parts.ok.click(); await tick();
@@ -546,16 +565,22 @@ async function part2(EC) {
     const bSpeed = new El('div'); bSpeed.textContent = 'Speed test';
     const bDns = new El('div'); bDns.textContent = 'Edit DNS';
     document._qsa['.tbtn'] = [bImport, bSpeed, bDns];
-    const chipAll = new El('span'); chipAll.textContent = 'All';
-    const chipTrojan = new El('span'); chipTrojan.textContent = 'Trojan';
-    document._qsa['.fchip'] = [chipAll, chipTrojan];
+    /* BUILD 2062 FIX (B-5): the static .fchip chips are gone —
+     * group chips render into #srv-chips and protocol filtering
+     * moved to the FILTER button's menu. Exercise that menu. */
+    const filterBtn = new El('div');
+    document._qsa['[data-act="filter"]'] = [filterBtn];
     store.profiles = []; store.selectedProfileId = null; store.settings = { hwid: 'HWID-1' };
     wireServersPage();
     srvQ.oninput({ target: { value: 'ALPHA' } });
     t2(serversQuery === 'alpha', 'Servers search input: typing re-filters (query lower-cased into the render)');
-    chipTrojan.onclick();
-    t2(serversFilter === 'trojan', 'Servers filter chip click: filter state switches to trojan');
-    chipAll.onclick();
+    filterBtn.onclick(); menu = lastMenu();
+    t2(!!menuItem(menu, 'Trojan'), 'Servers FILTER button: protocol menu offers Trojan');
+    menuItem(menu, 'Trojan').onclick({ stopPropagation() {} });
+    t2(serversFilter === 'trojan', 'Servers filter menu: Trojan switches the protocol filter to trojan');
+    filterBtn.onclick(); menu = lastMenu();
+    menuItem(menu, 'All protocols').onclick({ stopPropagation() {} });
+    t2(serversFilter === 'all', 'Servers filter menu: All protocols restores the filter');
     bImport.onclick(); menu = lastMenu();
     t2(!!menuItem(menu, 'Paste link…') && !!menuItem(menu, 'QR image…') && !!menuItem(menu, 'Add subscription…'),
       'Import menu: Paste link / file / QR image / Add subscription all offered');
@@ -584,8 +609,8 @@ async function part2(EC) {
       && fetchCall[2] && fetchCall[2]['x-hwid'] === 'HWID-1',
       'Add subscription: body fetched via net:fetchText WITH the inherited x-hwid header', JSON.stringify(fetchCall));
     t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 2
-      && store.subscriptions.length === 1 && store.subscriptions[0].url === 'https://sub.example.com/feed',
-      'Add subscription: configs added under the group; the subscription record persisted');
+      && store.subscriptions.length === 1 && (await subscriptionUrl(store.subscriptions[0])) === 'https://sub.example.com/feed',
+      'Add subscription: configs added under the group; the subscription record persisted (URL vaulted, recoverable via subscriptionUrl — C-1, no longer inline)');
     fetchPlan.fn = async () => ({ ok: true, text: Buffer.from(VLESS2).toString('base64') });
     const note = await importSubscription('https://sub.example.com/feed', store.subscriptions[0]);
     t2(store.profiles.filter(p => p.group === 'https://sub.example.com/feed').length === 1
@@ -630,7 +655,7 @@ async function part2(EC) {
       'Logs source chips: the view filters to the chosen source');
     LOGS.push('xray', 'line two'); btnRefresh.onclick();
     t2(logsView.textContent.includes('line two'), 'Logs Refresh: newly arrived lines render');
-    calls.length = 0; btnClear.onclick();
+    calls.length = 0; await btnClear.onclick();
     t2(LOGS.lines('xray').length === 0 && LOGS.lines('service').length === 1 && has(c => c[0] === 'render'),
       'Logs Clear: only the shown source buffer empties; the page re-renders');
 

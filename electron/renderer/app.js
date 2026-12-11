@@ -705,6 +705,14 @@ async function importSubscription(url, existing) {
   profiles.forEach(p => { p.subId = sub.id; p.group = sub.name; });
   await addProfiles(profiles);
   sub.updatedAt = Date.now(); sub.lastFetchedAt = Date.now();
+  /* BUILD 2062 FIX (B-3): the fresh import sets name = url but
+   * never set sub.url — persistSubscriptions() below only vaults
+   * sub.url, so the URL was never stored anywhere and every later
+   * refresh died with "has no URL stored". The URL is the
+   * credential: put it on the record HERE so the persist vaults
+   * it (and strips it from the stored form) — without this line
+   * a subscription works once and can never refresh. */
+  sub.url = url;
   if (!existing) {
     /* BUILD 2062 FIX (C-1): no direct vault write here — the
      * persist below vaults the URL in bulk and keeps it inline

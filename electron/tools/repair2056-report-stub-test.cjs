@@ -314,7 +314,12 @@ function sectionPins() {
   ok(mainSrc.includes('readServiceLogTail(hostLog.filePath)'),
     'C: both routes call the real host reader over the live service.log path');
   const awaits = appSrc.split('await buildProblemReport()').length - 1;
-  ok(awaits === 2, 'C: saveProblemReport AND the daily path await the SAME builder (no second export path)', 'got ' + awaits);
+  /* BUILD 2062 FIX (appearance-C, M-1): a THIRD caller joined by
+   * design — exportDiagnostics() saves the SAME secret-free report
+   * through the SAME save path (ember-diagnostics.txt). Still one
+   * builder, no second export path; the count is pinned at 3. */
+  ok(awaits === 3 && /async function exportDiagnostics\(\)/.test(appSrc),
+    'C: saveProblemReport + exportDiagnostics + the daily path await the SAME builder (no second export path)', 'got ' + awaits);
   ok(!appSrc.includes('LOGS.lines(null)'), 'C: app.js no longer merges all log sources anywhere');
 }
 

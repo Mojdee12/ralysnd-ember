@@ -136,8 +136,16 @@ ok(!/engineLabel\s*\(/.test(appSrcCode),
   }
   ok(tpl.home.includes('class="mapcard"') && tpl.home.includes('id="map-cap"') && tpl.home.includes('id="home-selected"') && tpl.home.includes('id="home-fastest"') && !tpl.home.includes('route-arc') && !tpl.home.includes('emlink'),
     'A-5: home ships the 252px map card + caption + selected config + fastest list, no arc / no emergency link (2060 win-fresh re-pin)');
-  ok(tpl.servers.includes('class="search"') && tpl.servers.includes('srvlist') && tpl.servers.includes('fchip') && tpl.servers.includes('insp'),
-    'A-5: servers ships search + filter chips + the server list + the inspector (2060 win-fresh re-pin)');
+  /* BUILD 2062 FIX (B-5 grouped view): the flat .srvlist + static
+   * .fchip chips + .insp inspector panel are gone by design — the
+   * page ships a search box, a FILTER button (protocol menu), the
+   * #srv-chips group chips (rendered by renderServersPage), and
+   * the .srvgroups grouped panels; the inspector's actions live
+   * in each row's kebab menu. The old markers must NOT return. */
+  ok(tpl.servers.includes('class="search"') && tpl.servers.includes('srvgroups') && tpl.servers.includes('id="srv-chips"')
+    && tpl.servers.includes('data-act="filter"') && tpl.servers.includes('data-act="addsub"')
+    && !tpl.servers.includes('srvlist') && !tpl.servers.includes('fchip') && !tpl.servers.includes('insp'),
+    'A-5: servers ships search + FILTER button + #srv-chips + grouped .srvgroups panels, no flat list / static chips / inspector (2062 B-5 re-pin)');
 
   /* The real render path under a string-backed DOM stub: the
    * stub answers class queries by scanning the painted HTML, so

@@ -327,10 +327,13 @@ async function sectionStateValue(tmp) {
  * forward). Entries marked "scope" are sites the audit's own
  * scope (connect-adjacent paths) places outside its 18, with the
  * analogous audit site named; they are dispositioned here so the
- * enumeration is complete, not sampled. Sync SPAWNS have no
- * entries at all: the audit's verdict is zero, so any
- * spawnSync/execSync/execFileSync found anywhere fails. The scan
- * anchors on the fs/fsx/fsImpl receiver, so non-IO namesakes
+ * enumeration is complete, not sampled. Sync SPAWNS have exactly
+ * two entries (SYNC_SPAWN_DISPOSITIONS, audit #25): the sync-settle
+ * helpers, which run only on the session-end quit path where async
+ * cannot run. Any spawnSync/execSync/execFileSync OUTSIDE those
+ * two functions fails, and a dispositioned helper that no longer
+ * spawns also fails (stale disposition). The scan anchors on the
+ * fs/fsx/fsImpl receiver, so non-IO namesakes
  * (crypto.generateKeyPairSync, proc.killAllSync) are not IO. */
 const SYNC_IO_DISPOSITIONS = [
   /* main.js — audit sites #1/#2 (cached reads), #3, #4, #5, #8, #9, #10, #17 */
@@ -339,7 +342,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['main.js', 'writeFileSync', '#4/#5/#8/#9/#17', 'saveState + secret writes (tmp+rename, user-action, durability-before-reply), Mozilla config + engine-config staging writes, user-invoked save-text/problem-report/backup export'],
   ['main.js', 'renameSync', '#4/#5/#8/#9', 'the tmp+rename half of the store/vault/config/staging writes above'],
   ['main.js', 'mkdirSync', '#4/#8/#9/#17', 'directory creation paired with the dispositioned writes above (store, Mozilla data dir, reports, engine-configs)'],
-  ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare'],
+  ['main.js', 'copyFileSync', '#8', 'Mozilla prepare: backup of an unparseable config.json before refusing — once per prepare; + the vault .bak (BUILD 2062 FIX W-9): a copy of the last good ember-secrets.json before any vault write'], 
   ['main.js', 'unlinkSync', '#22', 'port-file removal on quit (before-quit + session-end, BUILD 2059 Phase 2 scan-to-zero F3) — the main.js half of the #22 port-file lifecycle; session-end is sync-only so async cannot run there, and the quit path is never a connect path'],
   ['main.js', 'existsSync', '#10 + scope', 'tray-icon candidate probe at launch — not a per-call leg'],
   /* host/converge.js — audit site #12 */
@@ -357,6 +360,7 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/host-log.js', 'mkdirSync', '#13', 'startup log directory creation'],
   ['host/host-log.js', 'statSync', '#13', 'startup roll size check, once at surface start'],
   ['host/host-log.js', 'existsSync', '#13', 'HostLog DACL pass (BUILD 2055, W-H2): which of service.log / service.log.old exist to be tightened — once per construction, startup-only, beside the other #13 startup sites'],
+  ['host/host-log.js', 'truncateSync', '#26 (BUILD 2062 O-6)', 'clearServiceLog truncates the live service.log to 0 (clear-all rule) — user-invoked cadence only (Logs Clear button / clear-on-exit), never a connect path or a poll; the truncate IS the operation'], 
   ['host/host-log.js', 'readFileSync', '#21', 'service-log tail reader (BUILD 2056, WS-C): the shell.logTail verb reads service.log.old + service.log for the problem report — user-invoked cadence only (save / daily report), never a connect path; the #17 class'],
   /* host/job-object.js — scope exclusion */
   ['host/job-object.js', 'existsSync', 'scope', 'one-time Linux setpriv probe at backend selection (dev/test analogue); win32 path uses koffi, not fs'],
@@ -398,6 +402,15 @@ const SYNC_IO_DISPOSITIONS = [
   ['host/http-api.js', 'mkdirSync', '#22', 'port-file directory creation, once per process start'],
   ['host/http-api.js', 'writeFileSync', '#22', 'port-file write, once per process start — must be on disk before the window opens (durability-before-open, cf. #4)'],
   ['host/http-api.js', 'unlinkSync', '#22', 'port-file removal, once per server shutdown'],
+];
+/* BUILD 2062 FIX (audit #25): the ONLY allowed sync spawns — the
+ * sync-settle helpers, session-end quit path only (async cannot run
+ * there). Each entry is [file (relative to electron/), function,
+ * audit site, reason]. A spawn outside these functions fails; a
+ * listed function that no longer spawns fails as a stale entry. */
+const SYNC_SPAWN_DISPOSITIONS = [
+  ['host/killswitch-helper.js', 'killswitchDisarmSync', '#25', 'session-end disarm: one helper invocation, 5 s timeout, never throws — async cannot run on the sync settle path, and leaving the block behind violates the Dec 9 security constraint'],
+  ['host/sysproxy.js', 'sysproxyRestoreSync', '#25', 'session-end proxy restore: one helper invocation, 5 s timeout, never throws — async cannot run on the sync settle path, and leaving the proxy pointed at a closed local port violates the Dec 9 security constraint'],
 ];
 function sectionSyncIo() {
   console.log('I. sync-IO caches on the Mozilla-token + vault paths (scan F-09)');
@@ -444,8 +457,34 @@ function sectionSyncIo() {
       }
     });
   }
-  ok(spawnOffenders.length === 0,
-    'I: sync spawns are ZERO in main + host (audit verdict — no disposition exists for any of them)', spawnOffenders.join(', '));
+  /* BUILD 2062 FIX (audit #25): a sync spawn is allowed ONLY inside
+   * a dispositioned sync-settle helper. Enclosing function = the
+   * nearest top-level `function NAME(` above the spawn line, ending
+   * at the first column-0 `}` after it (both helpers are top-level). */
+  const spawnDispositions = new Map(SYNC_SPAWN_DISPOSITIONS.map(([f, fn, site, why]) => [f + ':' + fn, { site, why }]));
+  const spawnBad = [];
+  for (const file of scanFiles) {
+    const rel = path.relative(electronDir, file).split(path.sep).join('/');
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      for (const m of line.matchAll(/\b(spawnSync|execSync|execFileSync)\s*\(/g)) {
+        let fnName = null;
+        for (let j = i; j >= 0; j--) {
+          const fm = lines[j].match(/^function ([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/);
+          if (fm) { fnName = fm[1]; break; }
+          if (/^\}/.test(lines[j])) break; // crossed into another top-level function
+        }
+        const pair = rel + ':' + (fnName || '?');
+        if (!spawnDispositions.has(pair)) spawnBad.push(rel + ':' + (i + 1) + ' ' + m[1] + ' in ' + (fnName || '(no enclosing function)'));
+        else spawnDispositions.delete(pair);
+      }
+    });
+  }
+  ok(spawnBad.length === 0,
+    'I: sync spawns exist ONLY in the dispositioned sync-settle helpers (audit #25)', spawnBad.join(', '));
+  ok(spawnDispositions.size === 0,
+    'I: no stale sync-spawn dispositions — every listed helper still spawns',
+    [...spawnDispositions.keys()].join(', '));
   for (const [pair, where] of [...found.entries()].sort()) {
     const d = dispositioned.get(pair);
     ok(!!d, 'I: sync-IO site dispositioned — ' + pair + ' (first at ' + where + ')',

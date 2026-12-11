@@ -227,8 +227,16 @@ function sectionMainPins() {
   ok(!main.includes('class ServiceClient') && !main.includes("ipcMain.handle('svc:status'")
     && !main.includes("ipcMain.handle('svc:install'") && !main.includes('service.call('),
     'D: the pipe client, svc:status and svc:install are retired (R-01/R-04)');
-  ok(main.includes('createSvcRouter({') && main.includes('killswitchRun: createKillswitchRun('),
-    'D: main constructs the router with the killswitch helper seam');
+  /* BUILD 2062 FIX (H-3): the seam is now ONE shared run function —
+   * `const killswitchRun = createKillswitchRun(...)` — used by BOTH
+   * the svcRouter's killswitch verbs and the quit settle's disarm,
+   * so a quit can never disarm through a parallel path. The old
+   * inline `killswitchRun: createKillswitchRun(` shape is retired
+   * by design; the seam's substance (one run fn, router + settle)
+   * is what this pins now. */
+  ok(main.includes('createSvcRouter({') && main.includes('const killswitchRun = createKillswitchRun(')
+    && main.includes('killswitchRun,') && main.includes("killswitch: { disarm: () => killswitchRun('disarm')"),
+    'D: main constructs the router with the killswitch helper seam (one shared run fn: router + quit settle)');
   {
     /* Exact-shape pin: the managers object literal is
      * exactly { tun, lantern } — any deleted-engine manager
@@ -260,9 +268,16 @@ function sectionScanRound2() {
   console.log('F. SCAN 2050 round 2 — R2-01 / R2-02 renderer pins');
   const appSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'app.js'), 'utf8');
   const ctrlSrc = fs.readFileSync(path.join(electronDir, 'renderer', 'controllers.js'), 'utf8');
-  ok(appSrc.includes('the host tun.start contract carries no MTU field')
-    && !appSrc.includes('the service tun.start contract'),
-    'F: R2-01 — the MTU disabled-reason names the HOST tun.start contract (substance unchanged: the contract still carries no MTU field)');
+  /* BUILD 2062 FIX (B-1): R2-01's substance is retired by design —
+   * the host tun.start contract DOES carry an MTU field now (the
+   * 9000 default became 1400, and the Settings row is a working
+   * control). The lock pins the new truth instead of the dead
+   * disabled-reason: the contract carries mtu end to end. */
+  const tunMgr = fs.readFileSync(path.join(electronDir, 'host', 'tun-manager.js'), 'utf8');
+  ok(!appSrc.includes('the host tun.start contract carries no MTU field')
+    && /mtu/.test(tunMgr) && ctrlSrc.includes('mtu: (opts && Number.isInteger(opts.mtu))')
+    && appSrc.includes('Automatic (1400)'),
+    'F: R2-01 — superseded by B-1: tun.start carries MTU (bridge -mtu + controllers forward + Settings row cycles Automatic (1400))');
   /* Executable shapes only — the names survive in comments as
    * the retirement's paper trail, never as code. */
   ok(!appSrc.includes('window.__lastSvcState') && !appSrc.includes("'Service: '")

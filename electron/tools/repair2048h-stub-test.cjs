@@ -499,7 +499,18 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
      * before the cut, verified against HEAD) — pull its
      * declaration verbatim from the live source. */
     const enginesDecl = /^const ENGINES = [^;\n]+;/m.exec(appSrc)[0];
-    await eval(enginesDecl + '\n' + [chunks.defaults, chunks.persist, chunks.toggles, chunks.pin, chunks.gate,
+    /* BUILD 2062 FIX (H-1): importSubscription (inside the subs
+     * chunk) calls carryTrafficCounters + profileIdentityKey, which
+     * live BEFORE the subs chunk starts — pull both declarations
+     * verbatim too, or the harness dies with a ReferenceError. */
+    const countersDecl = sliceOf(appSrc, 'function profileIdentityKey(p) {', 'async function syncSubsProfilesToStore()');
+    ok(countersDecl.includes('function carryTrafficCounters'), 'C: carryTrafficCounters + profileIdentityKey pulled verbatim for the subs chunk');
+    /* BUILD 2062 FIX (MATRIX-4): importBackup (inside the backup
+     * chunk) calls markInterruptedLanternSessions, which lives in
+     * the Lantern section — pull it verbatim too. */
+    const markDecl = sliceOf(appSrc, 'function markInterruptedLanternSessions() {', 'function lanternSessions()');
+    ok(markDecl.includes('interrupted = true'), 'C: markInterruptedLanternSessions pulled verbatim for the backup chunk');
+    await eval(enginesDecl + '\n' + countersDecl + '\n' + markDecl + '\n' + [chunks.defaults, chunks.persist, chunks.toggles, chunks.pin, chunks.gate,
       chunks.backup, chunks.subs, chunks.traffic, chunks.report, chunks.nav,
       chunks.scan].join('\n') + '\n;(async () => {' + driver + '\n})()');
   })();
@@ -515,9 +526,13 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
   ok(!!tb.browserFallback.disabled && !/no account sign-in/i.test(tb.browserFallback.disabled) &&
      /sign-in view/.test(tb.browserFallback.disabled),
     'C FIX F1: Browser sign-in fallback reason is TRUE now (sign-in exists; no fallback setting is consumed)', tb.browserFallback.disabled);
-  ok(!!tb.autoReconnect.disabled && /not implemented on Windows yet/.test(tb.autoReconnect.disabled) &&
-     /Connect on startup/.test(tb.autoReconnect.disabled),
-    'C FIX F2: Advanced Auto-reconnect is disabled with the true reason (no drop-reconnect exists; boot switch named)', tb.autoReconnect.disabled);
+  /* BUILD 2062 FIX (Appearance-B/H-4): auto-reconnect IS implemented
+   * now (the autoReconnectOnWord watcher re-dials after an
+   * unexpected drop, bounded by reconnectAttempts/delay) — the old
+   * "not implemented" disable is retired by design. The lock pins
+   * the live binding instead. */
+  ok(tb.autoReconnect.key === 'autoReconnect' && !tb.autoReconnect.disabled,
+    'C FIX F2: Advanced Auto-reconnect is a LIVE toggle on autoReconnect (implemented in 2062, the old disable is retired)', JSON.stringify(tb.autoReconnect));
   ok(!!tb.fragSb.disabled && /buildSingboxConfig has no fragmentation option/.test(tb.fragSb.disabled),
     'C FIX F5: Fragmentation (sing-box) reason states the verified builder fact', tb.fragSb.disabled);
   ok(!!tb.rotateFp.disabled && /fixed per profile/.test(tb.rotateFp.disabled),

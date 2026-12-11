@@ -338,7 +338,13 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   ok(acctSrc.includes('Ralysnd') && !acctSrc.includes('Data & privacy') && !acctSrc.includes('Licences') && !acctSrc.includes('About'),
     'W-7: Account page shows "Ralysnd" and NO Data & privacy / Licences / About card (owner order)');
   const setcards = (tpl.settings.match(/setcard/g) || []).length;
-  ok(setcards === 15, 'W-7: Settings keeps all 15 existing cards (nothing silently dropped)', 'found ' + setcards);
+  /* BUILD 2062 FIX (Appearance-B): 15 -> 14 by design — the whole
+   * "Traffic & groups" section was dropped (empty after pruning:
+   * its rows moved to the kebab/per-sub Ping/DNS homes), and the
+   * 14 kept cards are all still present. The count is pinned at 14
+   * so a further silent drop fails here. */
+  ok(setcards === 14, 'W-7: Settings keeps all 14 kept cards (Traffic & groups dropped whole by design in 2062, nothing else silently dropped)', 'found ' + setcards);
+  ok(!/Traffic & groups/.test(tpl.settings), 'W-7: the dropped section is exactly Traffic & groups');
   ok(!/About/.test(tpl.settings) && /leaves behind/i.test(tpl.settings),
     'W-7: Settings has no About card and keeps the "What Ember leaves behind" strip');
   ok(!/[\u0600-\u06FF\uFB50-\uFDFF\u06F0-\u06F9\u0660-\u0669]/.test(JSON.stringify(tpl)),
