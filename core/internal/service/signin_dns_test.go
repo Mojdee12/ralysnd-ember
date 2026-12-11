@@ -32,7 +32,7 @@ func TestSignInDNSFailureNamesTheBootstrapRoute(t *testing.T) {
 	if problem.code != signInDNS {
 		t.Fatalf("code %q, want %q", problem.code, signInDNS)
 	}
-	if !strings.Contains(problem.message, "bootstrap") {
-		t.Fatalf("message %q does not name the bootstrap route", problem.message)
+	if !strings.Contains(problem.text, "bootstrap") {
+		t.Fatalf("message %q does not name the bootstrap route", problem.text)
 	}
 }
