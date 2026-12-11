@@ -81,6 +81,16 @@
   var picker = 'all';         // 'all' or a sub id
   var stopRequested = false;
   var pingInFlight = null;    // subId currently being measured, or null
+  /* BUILD 2062 (B-4): a per-subscription ping run is CAPPED — at most
+   * PING_CAP profiles and PING_BUDGET_MS of wall time. DarkPX carries
+   * ~5,215 configs; an uncapped sequential run is hours of throwaway
+   * xray spawns and an unusable Ping button. Order is fastest-known
+   * first (measured ms ascending), then untested in list order, so a
+   * capped run still finds the subscription's best configs. The
+   * result reports capped/total/stopped so the UI can say exactly
+   * how much of the subscription was measured. */
+  var PING_CAP = 50;
+  var PING_BUDGET_MS = 5 * 60 * 1000;
 
   function now() { return Date.now(); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -404,13 +414,24 @@
     var sub = findSubscription(id);
     if (!sub) throw new Error('No such subscription: ' + String(id));
     if (pingInFlight) throw new Error('A subscription ping is already running (' + pingInFlight + ')');
-    var list = profilesOf(id);
+    var all = profilesOf(id);
+    /* Fastest-known first, then untested in list order; capped. */
+    var ordered = all.slice().sort(function (a, b) {
+      var am = (typeof a.lastPingMs === 'number') ? a.lastPingMs : Infinity;
+      var bm = (typeof b.lastPingMs === 'number') ? b.lastPingMs : Infinity;
+      return am - bm;
+    });
+    var list = ordered.slice(0, PING_CAP);
+    var capped = all.length > list.length;
+    var deadline = Date.now() + PING_BUDGET_MS;
+    var budgetStopped = false;
     stopRequested = false;
     pingInFlight = id;
     var measured = 0, failed = 0, best = null;
     try {
       for (var i = 0; i < list.length; i++) {
         if (stopRequested) break;
+        if (Date.now() > deadline) { budgetStopped = true; break; }
         var r;
         try { r = await pingProfile(list[i]); }
         catch (e) {
@@ -434,7 +455,8 @@
     }
     var m = members[id];
     if (m) m.lastPingAt = now();
-    return { sub: sub, measured: measured, failed: failed, stopped: stopRequested, best: best };
+    return { sub: sub, measured: measured, failed: failed, stopped: stopRequested || budgetStopped,
+      capped: capped, total: all.length, budgetStopped: budgetStopped, best: best };
   }
   function requestStop() { stopRequested = true; }
 

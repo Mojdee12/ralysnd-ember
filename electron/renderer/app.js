@@ -1152,7 +1152,6 @@ const ROUTING_LABELS = { 'global': 'Global', 'bypass-lan': 'Bypass LAN', 'bypass
  * background fetch of all subscriptions, then feeds the
  * fetched profiles into store.profiles. */
 let v2raySubsUpdating = false;
-let v2raySubsFetchedOnce = false;
 async function paintV2raySubs() {
   const mount = document.getElementById('v2ray-subs');
   if (!mount) return;
@@ -1215,11 +1214,14 @@ async function paintV2raySubs() {
     upd.onclick = async () => {
       if (v2raySubsUpdating) return;
       v2raySubsUpdating = true;
+      const oldLabel = upd.textContent;
+      upd.textContent = 'Updating…'; // BUILD 2062 (B-4): the explicit fetch shows progress
       try {
         await S.updateAllSubscriptions();
         await syncSubsProfilesToStore();
       } catch (e) { showSvcError(e); }
       v2raySubsUpdating = false;
+      upd.textContent = oldLabel;
       paintV2raySubs().catch(() => {});
       if (currentScreen === 'v2ray') paintEnginePage();
     };
@@ -1242,17 +1244,13 @@ async function paintV2raySubs() {
       paintEnginePage();
     };
   });
-  /* First paint with no fetched data: one background fetch of
-   * all subscriptions (the module's members start empty). */
-  const total = groups.reduce((a, g) => a + (g.profiles || []).length, 0);
-  if (total === 0 && !v2raySubsUpdating && !v2raySubsFetchedOnce) {
-    v2raySubsFetchedOnce = true;
-    v2raySubsUpdating = true;
-    S.updateAllSubscriptions()
-      .then(() => syncSubsProfilesToStore())
-      .catch(() => {})
-      .finally(() => { v2raySubsUpdating = false; if (currentScreen === 'v2ray') paintV2raySubs().catch(() => {}); });
-  }
+  /* BUILD 2062 (B-4/H-10): NO silent auto-fetch. The first paint
+   * used to fetch BOTH built-ins in the background (DarkPX alone is
+   * a 1.2 MB body / ~5,215 configs parsed in the renderer, then
+   * written to the store) with no progress shown. Subscriptions are
+   * fetched only when the user taps Update — the button shows its
+   * progress via the updating flag, and each group card says so
+   * ("No servers yet — tap Update to fetch this subscription"). */
 }
 function paintEnginePage() {
   const eng = currentScreen;
@@ -3836,10 +3834,19 @@ function renderServersPage() {
   head.className = 'growhead';
   head.innerHTML = `<div><span class="micro">My configs</span><div class="ds">${profiles.length} config(s) stored on this device</div></div>`;
   list.appendChild(head);
-  let shown = 0;
+  /* BUILD 2062 (B-4): the list is CAPPED — at most
+   * SERVERS_RENDER_CAP rows are built per paint. A DarkPX refresh
+   * puts ~5,215 profiles in the store; rendering one DOM row per
+   * profile froze the page. The footer row below says exactly how
+   * many matching configs were left out; the filter / search
+   * narrows to the rest. */
+  const SERVERS_RENDER_CAP = 200;
+  let shown = 0, matched = 0;
   for (const p of profiles) {
     if (serversFilter !== 'all' && p.protocol !== serversFilter) continue;
     if (serversQuery && !(p.name + ' ' + p.address + ' ' + p.protocol).toLowerCase().includes(serversQuery)) continue;
+    matched++;
+    if (shown >= SERVERS_RENDER_CAP) continue;
     shown++;
     const row = document.createElement('div');
     row.className = 'srvrow' + (p.id === store.selectedProfileId ? ' sel' : '');
@@ -3895,6 +3902,12 @@ function renderServersPage() {
       ]);
     };
     list.appendChild(row);
+  }
+  if (matched > shown) {
+    const more = document.createElement('div');
+    more.className = 'srvrow';
+    more.innerHTML = '<div class="grow"><div class="nm">Showing ' + shown + ' of ' + matched + ' matching configs</div><div class="meta">Use the filter or search above to narrow the list — the rest are stored and pingable from the V2Ray page.</div></div>';
+    list.appendChild(more);
   }
   if (!shown) {
     const empty = document.createElement('div');
