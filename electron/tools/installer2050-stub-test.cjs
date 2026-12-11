@@ -460,7 +460,33 @@ async function sectionSmokeTimeout() {
  * spawn (long-lived child, piped stdio, detached:false, no
  * unref) + process.exit(0) exits promptly WHILE the child
  * survives — and the same shape WITHOUT the explicit exit
- * stays alive, proving the loop-hold is real. */
+ * stays alive, proving the loop-hold is real.
+ * BUILD 2061 (FIX-LEG-SURVIVAL, CI run 48685257881): (d)'s
+ * survival half is REPLACED, not silently deleted — the
+ * piped / detached:false / no-unref shape passes on Linux
+ * and FAILS on Windows (the child is dead after the parent's
+ * process.exit(0) on the runner), because on Windows a
+ * non-detached child whose stdio is connected to the parent
+ * does not survive the parent's exit (Node docs,
+ * child_process options.detached). The behavioural proof
+ * now pins the DAEMONIZE shape the leg actually uses
+ * (detached:true + stdio:'ignore' + unref): that child
+ * survives on both platforms as far as Linux can prove it.
+ * The check itself is made Windows-correct: the alive probe
+ * settles (polls up to 5 s, covering slow node startup on
+ * the runner) and falls back to tasklist on win32 (the old
+ * single process.kill(pid, 0) swallowed every error as
+ * "dead"), and reaping uses taskkill /F /T on win32 (SIGKILL
+ * is emulated there). The no-exit control is unchanged: it
+ * still proves the loop-hold with the OLD piped shape,
+ * because a parent that never exits holds its child either
+ * way. What CI proves on Windows: the survival assertion
+ * runs there too (same code, no Linux-only guard) — a
+ * Windows-only spawn shape would be a trap, not a lock.
+ * Residual (see spawnDetached): detached does not escape a
+ * kill-on-close job object; the job teardown fires at step
+ * end, not at parent exit, so it cannot explain the
+ * mid-step 48685257881 failure. */
 async function sectionLegHang() {
   const { spawn, execFile } = require('child_process');
   const leg = fs.readFileSync(path.join(__dirname, 'harness2061-uninstall-running-leg.cjs'), 'utf8');
@@ -476,19 +502,39 @@ async function sectionLegHang() {
       'U: the PASS line is written with a flush callback, so it lands before process.exit(0) cuts the pipe');
     ok(!leg.includes('so the host keeps running after this leg exits'),
       'U: the old SURVIVAL NOTE claim (plain exit suffices) is gone');
-    ok(leg.includes('no kill-on-close job object is attached') && leg.includes('FIX-LEG-HANG'),
-      'U: the corrected SURVIVAL NOTE names the real mechanism (explicit process.exit(0); no kill-on-close job object)');
+    ok(leg.includes('launchDetachedPackagedHost(installRoot)') && !leg.includes('launchPackagedHost(installRoot)'),
+      'U: the running leg launches through launchDetachedPackagedHost, not launchPackagedHost (the piped spawn shape is gone from this leg)');
+    ok(leg.includes('FIX-LEG-SURVIVAL') && leg.includes('continue running after the parent exits') && leg.includes('file-backed stdio'),
+      'U: the SURVIVAL NOTE names the real mechanism (detached + stdio-not-connected-to-the-parent + unref, per the Node docs rule) — the job-object premise is kept only as the disproved claim');
+    ok(leg.includes('await pidAlive(host.hostPid)'),
+      'U: the leg awaits pidAlive (the un-awaited check was vacuous — a Promise is truthy)');
     ok(leg.includes('await host.kill()'),
       'U: the failure path still kills the host before exit 1 (no stray process left)');
   }
-  // (b) The premises in spawnCaptured, firsthand from source.
+  // (b) The premises in spawnCaptured, firsthand from source —
+  // plus the daemonize shape in spawnDetached (FIX-LEG-SURVIVAL).
   {
     ok(hostLeg.includes("detached: false") && hostLeg.includes("stdio: ['ignore', 'pipe', 'pipe']"),
       'U: spawnCaptured spawns detached:false with piped stdio — the loop-hold shape');
-    ok(!hostLeg.includes('.unref('),
-      'U: spawnCaptured never unrefs the child (no unref anywhere in harness2050-host-leg.cjs)');
+    const capBody = hostLeg.slice(hostLeg.indexOf('function spawnCaptured'), hostLeg.indexOf('function spawnDetached'));
+    ok(capBody.length > 0 && !capBody.includes('.unref('),
+      'U: spawnCaptured never unrefs the child (no unref inside spawnCaptured — the first-launch leg still relies on the live handle)');
     ok(!/require\([^)]*job-object/.test(hostLeg) && !/require\([^)]*proc-manager/.test(hostLeg),
       'U: launchPackagedHost requires no job-object / proc-manager module — no kill-on-close job on this path (the one proc-manager mention is a comment, not a require)');
+  }
+  // (b2) The daemonize shape (FIX-LEG-SURVIVAL), firsthand from source.
+  {
+    const detBody = hostLeg.slice(hostLeg.indexOf('function spawnDetached'));
+    ok(detBody.includes('detached: true') && detBody.includes("['ignore', outFd, errFd]"),
+      'U: spawnDetached spawns detached:true with file-backed stdio (capture-file fds, no pipes held by the parent)');
+    ok(detBody.includes('child.unref()'),
+      'U: spawnDetached unrefs the child (the leg can exit while the host lives)');
+    ok(!detBody.includes('.pipe(') && detBody.includes('fs.openSync(capturePath'),
+      'U: spawnDetached pipes NOTHING (no .pipe() — the FIX-5 capture survives via the file fds, not via pipes)');
+    ok(hostLeg.includes('spawnDetached(exe, HOST_LAUNCH_ARGS') && hostLeg.includes('spawnCaptured(exe, HOST_LAUNCH_ARGS'),
+      'U: launchDetachedPackagedHost spawns through spawnDetached AND launchPackagedHost still spawns through spawnCaptured (the first-launch shape is untouched)');
+    ok(hostLeg.includes('launchDetachedPackagedHost') && hostLeg.includes('spawnDetached, HOST_LAUNCH_ARGS'),
+      'U: spawnDetached + launchDetachedPackagedHost are exported (the running leg can use them)');
   }
   // (c) The smoke bounds the leg invocation.
   {
@@ -506,8 +552,12 @@ async function sectionLegHang() {
       'U: the leg timeout throws LOUDLY (never a silent skip)');
   }
   // (d) Behavioural proof of the mechanism, Linux-runnable.
-  // The leg-shaped parent: long-lived child, piped stdio,
-  // detached:false, no unref — exactly spawnCaptured's shape.
+  // FIX-LEG-SURVIVAL: the parent now uses the DAEMONIZE shape
+  // (detached:true + stdio:'ignore' + unref) — exactly the
+  // shape spawnDetached gives the running leg. The OLD piped /
+  // detached:false parent is NOT kept as a survival assertion:
+  // it passes on Linux and fails on Windows (run 48685257881),
+  // so asserting on it would be a trap, not a lock.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2061-leghang-'));
   try {
     const parentWithExit = path.join(dir, 'parent-exit.cjs');
@@ -515,7 +565,9 @@ async function sectionLegHang() {
       "'use strict';\n" +
       "const { spawn } = require('child_process');\n" +
       "const child = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'],\n" +
-      "  { stdio: ['ignore', 'pipe', 'pipe'], detached: false });\n" +
+      "  { stdio: 'ignore', detached: true });\n" +
+      "child.on('error', (e) => { process.stdout.write('SPAWN_ERROR=' + e.message + '\\n', () => process.exit(1)); });\n" +
+      "child.unref();\n" +
       "process.stdout.write('CHILD_PID=' + child.pid + '\\n', () => process.exit(0));\n");
     const parentNoExit = path.join(dir, 'parent-noexit.cjs');
     fs.writeFileSync(parentNoExit,
@@ -524,7 +576,35 @@ async function sectionLegHang() {
       "const child = spawn(process.execPath, ['-e', 'setInterval(function(){},1000)'],\n" +
       "  { stdio: ['ignore', 'pipe', 'pipe'], detached: false });\n" +
       "console.log('CHILD_PID=' + child.pid);\n");
-    const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    // Windows-correct liveness: process.kill(pid, 0) alone
+    // swallows every error as "dead"; on win32 a tasklist
+    // probe is the second opinion, and the check settles
+    // (polls up to 5 s) instead of firing once at the instant
+    // the parent exits, when node startup on the runner may
+    // still be in flight. Reaping is taskkill /F /T on win32
+    // (SIGKILL is emulated there and kills only the pid, not
+    // the tree).
+    const aliveNow = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
+    const aliveTasklist = (pid) => new Promise((resolve) => {
+      execFile('tasklist.exe', ['/FI', 'PID eq ' + pid, '/NH'], { windowsHide: true },
+        (err, stdout) => resolve(!err && String(stdout).includes(String(pid))));
+    });
+    const alive = async (pid) => aliveNow(pid) || (process.platform === 'win32' && await aliveTasklist(pid));
+    const waitAlive = async (pid, ms) => {
+      const t0 = Date.now();
+      for (;;) {
+        if (await alive(pid)) return true;
+        if (Date.now() - t0 > ms) return false;
+        await new Promise((r) => setTimeout(r, 250));
+      }
+    };
+    const reap = async (pid) => {
+      if (process.platform === 'win32') {
+        await new Promise((r) => execFile('taskkill.exe', ['/F', '/T', '/PID', String(pid)], { windowsHide: true }, () => r()));
+      } else { try { process.kill(pid, 'SIGKILL'); } catch {} }
+      const t0 = Date.now();
+      while (await alive(pid) && Date.now() - t0 < 5000) await new Promise((r) => setTimeout(r, 250));
+    };
     // With process.exit(0): the parent exits promptly AND the
     // child survives it (the fix's whole mechanism).
     {
@@ -535,15 +615,16 @@ async function sectionLegHang() {
         });
       });
       const elapsed = Date.now() - t0;
+      ok(!out.includes('SPAWN_ERROR='),
+        'U: the daemonize parent reports no spawn error (a spawn failure is observed now, never silent)', out.slice(0, 200));
       const m = out.match(/CHILD_PID=(\d+)/);
-      ok(m !== null, 'U: the leg-shaped parent reports its child pid', out.slice(0, 200));
+      ok(m !== null, 'U: the daemonize parent reports its child pid', out.slice(0, 200));
       const childPid = m ? Number(m[1]) : 0;
-      ok(elapsed < 10000, 'U: the leg-shaped parent exits promptly with process.exit(0) (' + elapsed + ' ms)');
-      ok(childPid > 0 && alive(childPid),
-        'U: the child SURVIVES the parent process.exit(0) (pid ' + childPid + ' alive after the parent exited)');
-      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
-      await new Promise((r) => setTimeout(r, 300));
-      ok(!alive(childPid), 'U: the surviving child is reaped by the test afterwards (no stray process left)');
+      ok(elapsed < 10000, 'U: the daemonize parent exits promptly with process.exit(0) (' + elapsed + ' ms)');
+      ok(childPid > 0 && (await waitAlive(childPid, 5000)),
+        'U: the child SURVIVES the parent process.exit(0) (pid ' + childPid + ' alive after the parent exited — settle-polled up to 5 s, tasklist-backed on win32)');
+      if (childPid > 0) await reap(childPid);
+      ok(!(await alive(childPid)), 'U: the surviving child is reaped by the test afterwards (taskkill /F /T on win32 — no stray process left)');
     }
     // Without process.exit(0): the same shape stays alive —
     // the loop-hold is real, not hypothetical.
@@ -558,9 +639,8 @@ async function sectionLegHang() {
       ok(stillRunning,
         'U: WITHOUT process.exit(0) the leg-shaped parent is STILL RUNNING after 3 s (the event loop is held by the live child — this is the 48678853995 hang)');
       p.kill('SIGKILL');
-      if (childPid > 0) { try { process.kill(childPid, 'SIGKILL'); } catch {} }
-      await new Promise((r) => setTimeout(r, 300));
-      ok(!alive(childPid), 'U: the no-exit control child is reaped afterwards (no stray process left)');
+      if (childPid > 0) await reap(childPid);
+      ok(!(await alive(childPid)), 'U: the no-exit control child is reaped afterwards (no stray process left)');
     }
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });

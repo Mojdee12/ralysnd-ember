@@ -146,6 +146,77 @@ function spawnCaptured(exe, args, opts) {
   child.on('exit', (code, signal) => { hostState.exited = true; hostState.exitCode = code; hostState.exitSignal = signal; });
   return { child, hostState, capturePath };
 }
+/* BUILD 2061 (FIX-LEG-SURVIVAL) — spawnDetached(exe, args, { env,
+ * capturePath }) → { child, hostState, capturePath }.
+ * The DAEMONIZE spawn shape, for the ONE leg that must leave
+ * its host running after the leg itself exits (the 2061
+ * uninstall-running leg). DIAGNOSED (CI run 48685257881,
+ * Locks step): the old shape — spawnCaptured, piped stdio,
+ * detached:false, no unref — passes on Linux and FAILS on
+ * Windows: the child is dead after the parent's
+ * process.exit(0). The mechanism is the Windows platform
+ * rule Node documents, not a job object: "On Windows,
+ * setting options.detached to true makes it possible for the
+ * child process to continue running after the parent exits"
+ * — and a detached process "will not stay running in the
+ * background after the parent exits unless it is provided
+ * with a stdio configuration that is not connected to the
+ * parent". A non-detached child whose stdout/stderr pipes
+ * are held by the parent does not survive the parent's exit
+ * on Windows (console / stdio attachment teardown); on
+ * POSIX the same shape survives, which is why the Linux
+ * suite passed 152/0 while the Windows runner failed the
+ * one survival check. The FIX-LEG-HANG premise ("no
+ * kill-on-close job object ⇒ survives") was therefore
+ * WRONG: absence of a job object is not sufficient on
+ * Windows — detached + stdio-not-connected-to-the-parent +
+ * unref is the documented necessary shape (Node docs,
+ * child_process options.detached, verified 2026-12-11).
+ *   Residual, stated honestly: detached does NOT take the
+ * child out of a kill-on-close job object (Microsoft: "After
+ * a process is associated with a job, by default any child
+ * processes it creates using CreateProcess are also
+ * associated with the job"; libuv sets no
+ * CREATE_BREAKAWAY_FROM_JOB). A runner job teardown fires
+ * at STEP end, not at parent exit, so it cannot explain
+ * the mid-step failure in run 48685257881 — and the real
+ * leg only needs the host alive inside the smoke step,
+ * until the uninstall in that same step closes it — but if
+ * a runner ever tore the tree down mid-step, no in-process
+ * spawn shape could help; the smoke's pre-uninstall
+ * Get-Process assertion stays the loud detector for that.
+ *   This shape keeps the FIX-5 capture WITHOUT pipes: the
+ * host's stdout+stderr go to the capture FILE (numeric
+ * fds), so no pipe handle held by the leg keeps the loop
+ * alive and no pipe breaks when the leg exits; the
+ * parent-side fd copies are closed once CreateProcess has
+ * inherited them (synchronous in uv_spawn). Do NOT use
+ * this for the first-launch / lantern / r35 legs: they rely
+ * on the live child handle for kill/health, which is
+ * exactly what spawnCaptured gives them. */
+function spawnDetached(exe, args, opts) {
+  opts = opts || {};
+  const capturePath = opts.capturePath || captureFilePath();
+  let outFd = null;
+  let errFd = null;
+  try {
+    fs.mkdirSync(path.dirname(capturePath), { recursive: true });
+    outFd = fs.openSync(capturePath, 'w');
+    errFd = fs.openSync(capturePath, 'w');
+  } catch { outFd = null; errFd = null; }
+  const stdio = (outFd !== null && errFd !== null) ? ['ignore', outFd, errFd] : 'ignore';
+  const child = spawn(exe, args || [], {
+    env: opts.env || process.env,
+    windowsHide: true, stdio, detached: true,
+  });
+  child.unref();
+  if (outFd !== null) { try { fs.closeSync(outFd); } catch {} }
+  if (errFd !== null) { try { fs.closeSync(errFd); } catch {} }
+  const hostState = { exited: false, exitCode: null, exitSignal: null, spawnError: null };
+  child.on('error', (e) => { hostState.spawnError = e; });
+  child.on('exit', (code, signal) => { hostState.exited = true; hostState.exitCode = code; hostState.exitSignal = signal; });
+  return { child, hostState, capturePath };
+}
 /* The last `lines` lines of the host log, or an honest note
  * that there is none to show. */
 function logTail(logPath, lines) {
@@ -314,5 +385,46 @@ async function launchPackagedHost(installRoot, extraEnv) {
     },
   };
 }
-module.exports = { launchPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail,
-  captureFilePath, captureTail, formatCaptureSection, spawnCaptured, HOST_LAUNCH_ARGS, daemonVoiceSection };
+/* BUILD 2061 (FIX-LEG-SURVIVAL) — launchDetachedPackagedHost:
+ * launchPackagedHost's twin for the ONE leg that leaves the
+ * host running (the 2061 uninstall-running leg). Identical
+ * launch + verified-unlink + waitForSurface discipline, but
+ * the host is spawned through spawnDetached (detached +
+ * file-backed stdio + unref) instead of spawnCaptured, so
+ * the leg's process.exit(0) leaves the host alive on
+ * Windows. The returned kill() is unchanged (the failure
+ * path still taskkills the host; the success path never
+ * calls it — the uninstaller closes the host, and the
+ * smoke finally force-stops 'Ralysnd Ember' if it does
+ * not). */
+async function launchDetachedPackagedHost(installRoot, extraEnv) {
+  const exe = path.join(installRoot, 'Ralysnd Ember.exe');
+  if (!fs.existsSync(exe)) throw new Error('packaged host exe not found: ' + exe);
+  const tf = tokenFilePath();
+  try { fs.unlinkSync(tf); } catch {}
+  if (fs.existsSync(tf)) {
+    throw new Error('packaged host launch refused: the stale test-control token file could not be removed: ' + tf +
+      ' — an earlier host may still hold it; refusing to dial a port this launch did not publish\n' +
+      '  --- host log tail (' + hostLogPath() + ') ---\n' + logTail(hostLogPath(), 40) + '\n  --- end host log tail ---');
+  }
+  const t0 = Date.now();
+  const { child, hostState, capturePath } = spawnDetached(exe, HOST_LAUNCH_ARGS, {
+    env: { ...process.env, EMBER2050_TEST: '1', ...(extraEnv || {}) },
+    capturePath: captureFilePath(),
+  });
+  const hostPid = child.pid;
+  const client = await waitForSurface({ tokenFile: tf, hostPid, hostState, logPath: hostLogPath(), capturePath, timeoutMs: 60000 });
+  const coldStartMs = Date.now() - t0;
+  console.log('MEASURE host cold-start spawn→surface: ' + coldStartMs + ' ms (pid ' + hostPid + ')');
+  return {
+    coldStartMs,
+    client, hostPid, tokenFile: tf, hostState, capturePath,
+    captureTail: (lines) => captureTail(capturePath, lines),
+    async kill() {
+      await new Promise((resolve) => execFile('taskkill.exe', ['/F', '/PID', String(hostPid)],
+        { windowsHide: true }, () => resolve()));
+    },
+  };
+}
+module.exports = { launchPackagedHost, launchDetachedPackagedHost, tokenFilePath, hostLogPath, pidAlive, waitFor, waitForSurface, logTail,
+  captureFilePath, captureTail, formatCaptureSection, spawnCaptured, spawnDetached, HOST_LAUNCH_ARGS, daemonVoiceSection };
