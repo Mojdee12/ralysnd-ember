@@ -628,6 +628,14 @@ function loadSubs(stub) {
     check('M-5 report redacts secret settings values ([excluded]), keeps the plain ones', rep.includes('somePassword: [excluded]') && rep.includes('apiToken: [excluded]') && rep.includes('hwid: [excluded]') && rep.includes('remoteDns: "https://cloudflare-dns.com/dns-query"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
     check('M-5 report names the LAN username (documented: a username, password is vault-only)', rep.includes('lanAuthUser: "bob"'), rep.slice(rep.indexOf('Settings:'), rep.indexOf('Settings:') + 500));
   }
+
+  /* ---------- M-6: wizard failure surface (WebView2 offline) ---------- */
+  const wizMain = srcRepo('app/windows/installer/wizard/main_windows.go');
+  const wizSetup = srcRepo('app/windows/installer/wizard/webview2_setup_windows.go');
+  check('M-6 wizard names the download failure stage explicitly (offline machine cannot recover)', /case "download":/.test(wizMain) && /could not be downloaded\. Check your internet connection and run Setup again\./.test(wizMain));
+  check('M-6 wizard shows an explicit error and exits non-zero — never a silent fallback to the stock wizard', /os\.Exit\(1\)/.test(wizMain) && /NEVER launched — not silently, not as a fallback/.test(wizMain));
+  check('M-6 the bootstrapper is a web stub (Evergreen fwlink), not a bundled runtime — offline fallback is REMAINING, pending the owner size decision', /webView2BootstrapperURL = "https:\/\/go\.microsoft\.com\/fwlink\/p\/\?LinkId=2124703"/.test(wizSetup) && /~150 MB runtime at install time/.test(wizMain));
+  check('M-6 wizard names the install failure (declined UAC) separately from the download failure', /case "install":/.test(wizMain) && /declined the permission prompt/.test(wizMain));
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
   for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {
