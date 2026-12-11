@@ -659,7 +659,10 @@ function loadSubs(stub) {
   // L-3: Electron + koffi FFI offsets are tier-(b) proof only on this VM — recorded UNPROVEN, no code change possible here
   check('L-3 koffi offsets are pinned authoritatively in code (the live Windows read stays UNPROVEN on this VM)', /GetIfEntry2/.test(src('host/tun-manager.js')));
   // L-4: dev artefacts are git-ignored / not user-facing
-  check('L-4 electron/dist is git-ignored (dev artefact, not shipped)', (() => { try { return require('child_process').execSync('git check-ignore electron/dist', { cwd: REPO }).toString().trim() === 'electron/dist'; } catch { return false; } })());
+  // BUILD 2064 CI repair: check-ignore on the bare dir fails when
+  // dist/ does not exist yet (fresh CI checkout, Locks before Build);
+  // a path under it proves the same ignore rule in both states.
+  check('L-4 electron/dist is git-ignored (dev artefact, not shipped)', (() => { try { return require('child_process').execSync('git check-ignore electron/dist/probe.bin', { cwd: REPO }).toString().trim() === 'electron/dist/probe.bin'; } catch { return false; } })());
   // L-5: Logs Clear follows the 2171 clear-all rule (O-6); the M-1 owner decision stays open
   check('L-5 Logs Clear follows the 2171 clear-all rule (O-6) — the M-1 decision is still open, not pre-empted silently', /LOG_CLEAR_RULE = 'clear-all'/.test(src('host/host-log.js')));
 
