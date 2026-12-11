@@ -208,9 +208,9 @@ check('LOW WebDAV https-only, encrypted envelope only, vault password',
   !/webdavPass: /.test(mainSrc));
 
 /* ---- version bump ---- */
-check('WF stamps are 2063 everywhere pinned',
-  /v2063/.test(JSON.stringify(tpl)) && !/v2062|BUILD 2062/.test(JSON.stringify(tpl)) &&
-  /WINDOWS &middot; v2063/.test(appSrc) && /Ralysnd-Ember\/2063/.test(mgrSrc));
+check('WF stamps are 2064 everywhere pinned',
+  /v2064/.test(JSON.stringify(tpl)) && !/v2063|v2062|BUILD 2062/.test(JSON.stringify(tpl)) &&
+  /WINDOWS &middot; v2064/.test(appSrc) && /Ralysnd-Ember\/2064/.test(mgrSrc));
 
 
 /* ---------- BUILD 2063 fix round locks (M-R7/M-R8) ---------- */

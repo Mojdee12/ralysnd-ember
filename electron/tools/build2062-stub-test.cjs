@@ -146,9 +146,9 @@ check('APP-A footer Home shows session counters', appSrc.includes("Session ' + f
 check('APP-A footer Servers shows config count', appSrc.includes("No tunnel. ' + n + ' configs ready.'"));
 check('APP-A footer Settings counts optional features', appSrc.includes('All optional features off.'));
 check('APP-A footer Mozilla/Account use the signed-in tri-state', appSrc.includes('mozillaAccountState'));
-check('APP-A version stamps are 2063 (templates + app.js) [re-pinned BUILD 2063 W-F; BUILD 2062 history comments in app.js are not stamps]', !/v206[12]|BUILD 206[12]|>206[12] &middot;/.test(src('renderer/templates.json')) && !/v206[12]|BUILD 2061|BUILD 2062<\/div>|>2062 &middot;/.test(appSrc) && /v2063/.test(src('renderer/templates.json')) && /BUILD 2063<\/div>/.test(appSrc));
-  check('SCAN M-1 the build stamp is 2063 in both places (ps1 default + CI Build stage passes it explicitly) [re-pinned BUILD 2063 W-F]',
-    /\$BuildNumber = 2063/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')));
+check('APP-A version stamps are 2064 (templates + app.js) [re-pinned BUILD 2064; history comments in app.js are not stamps]', !/v206[123]|>206[123] &middot;/.test(src('renderer/templates.json')) && !/v206[123]|BUILD 206[123]<\/div>|>206[123] &middot;/.test(appSrc) && /v2064/.test(src('renderer/templates.json')) && />2064 &middot;/.test(appSrc));
+  check('SCAN M-1 the build stamp is 2064 in both places (ps1 default + CI Build stage passes it explicitly) [re-pinned BUILD 2064]',
+    /\$BuildNumber = 2064/.test(src('../scripts/build-windows.ps1')) && /-Stage Build -BuildNumber 2064/.test(src('../.github/workflows/windows.yml')));
   check('SCAN M-2 paintV2raySubs reuses profileFlag (no second flag regex — ab1/go9 never stamp a fabricated flag)',
     /const flag = profileFlag\(r\);/.test(appSrc) && (appSrc.match(/\[a-z\]\{2\}/g) || []).length === 1);
   check('SCAN L-7 dist artifact filenames carry the build number (setup + portable zip + bundle zip)',
@@ -171,8 +171,8 @@ check('APP-A version stamps are 2063 (templates + app.js) [re-pinned BUILD 2063 
     /\$missingArtifacts = @\(\$builtArtifacts \| Where-Object \{ -not \(Test-Path \$_\) \}\)/.test(src('../scripts/build-windows.ps1')) &&
     /throw \("Package did not produce expected artifact\(s\): "/.test(src('../scripts/build-windows.ps1')));
   check('CI-REPAIR CI passes -BuildNumber explicitly to Package and Smoke (filenames carry it; no default dependence) [2063 W-F]',
-    /-Stage Package -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')) &&
-    /-Stage Smoke -BuildNumber 2063/.test(src('../.github/workflows/windows.yml')));
+    /-Stage Package -BuildNumber 2064/.test(src('../.github/workflows/windows.yml')) &&
+    /-Stage Smoke -BuildNumber 2064/.test(src('../.github/workflows/windows.yml')));
   // ---------- BUILD 2062 CI hardening (run 48749221583, twice): flutter-action unzip exit 127 ----------
   // The windows-latest runner image lost `unzip` from the
   // flutter-action bash PATH, so setup.sh died extracting the
@@ -886,10 +886,18 @@ function loadSubs(stub) {
   const ctcMatch = appSrc.match(/function carryTrafficCounters\(freshList, oldList\) \{([\s\S]*?)\n\}/);
   check('H-1 carryTrafficCounters extractable', !!ctcMatch);
   if (ctcMatch) {
-    const ctcCtx = { console, Map };
+    const ctcCtx = { console, Map, EP: P };
     vm.createContext(ctcCtx);
     vm.runInContext('var __ctc = ' + ctcMatch[0].replace('function carryTrafficCounters', 'function') + ';', ctcCtx);
-    vm.runInContext('var __pik = ' + appSrc.match(/function profileIdentityKey\(p\) \{[^}]*\}/)[0].replace('function profileIdentityKey', 'function') + ';', ctcCtx);
+    // BUILD 2064 (M-1): profileIdentityKey gained a nested block —
+    // extract with a balanced-brace scan, not [^}]*.
+    const pikStart = appSrc.indexOf('function profileIdentityKey(p) {');
+    let pikEnd = pikStart, pikDepth = 0;
+    for (let i = appSrc.indexOf('{', pikStart); i < appSrc.length; i++) {
+      if (appSrc[i] === '{') pikDepth++;
+      else if (appSrc[i] === '}' && --pikDepth === 0) { pikEnd = i + 1; break; }
+    }
+    vm.runInContext('var __pik = ' + appSrc.slice(pikStart, pikEnd).replace('function profileIdentityKey', 'function') + ';', ctcCtx);
     // carryTrafficCounters references profileIdentityKey by name — rebind it in-context
     vm.runInContext('var profileIdentityKey = __pik;', ctcCtx);
     const oldList = [{ subId: 's1', name: 'A', address: 'de1', port: 443, upBytes: 12345, downBytes: 67890 }, { subId: 's1', name: 'B', address: 'nl1', port: 443, upBytes: 1, downBytes: 2 }];
