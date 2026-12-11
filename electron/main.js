@@ -933,11 +933,20 @@ async function fetchTextNet(opts) {
     // (case-insensitive) passes; everything else is dropped, so
     // the fixed User-Agent below can never be overridden and no
     // renderer code can attach arbitrary headers to a fetch.
+    // BUILD 2062 (M-3): one carve-out — 'authorization' passes
+    // ONLY to a loopback URL (127.0.0.1/localhost/::1). The
+    // traffic poller needs it for the sing-box clash API
+    // (Authorization: Bearer <per-session secret> to
+    // 127.0.0.1:49202/connections). External fetches never see
+    // an Authorization header from this function, so the L4
+    // guarantee stands for every URL that leaves the machine.
+    const isLoopback = /^(https?:\/\/)(127\.0\.0\.1|localhost|\[::1\])(:\d+)?\//i.test(url);
     const headers = { 'user-agent': 'RalysndEmber/2.2' };
     if (opts && opts.headers && typeof opts.headers === 'object') {
       for (const [k, v] of Object.entries(opts.headers)) {
-        if (String(k).toLowerCase() !== 'x-hwid') continue;
-        if (v != null && String(v) !== '') headers['x-hwid'] = String(v);
+        const lk = String(k).toLowerCase();
+        if (lk === 'x-hwid') { if (v != null && String(v) !== '') headers['x-hwid'] = String(v); continue; }
+        if (lk === 'authorization' && isLoopback) { if (v != null && String(v) !== '') headers['authorization'] = String(v); continue; }
       }
     }
     const res = await fetch(url, { signal: ctl.signal, redirect: 'follow', headers });

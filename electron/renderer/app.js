@@ -1511,6 +1511,21 @@ function v2rayProofOpts(socksPort) {
     },
   };
 }
+/* BUILD 2062 (M-3): the sing-box clash API secret — 32 hex chars
+ * from crypto randomness, fresh on every connect. Falls back to
+ * Math.random only if crypto is unavailable (never in Electron);
+ * the secret is per-session either way and never persisted. */
+function newClashSecret() {
+  try {
+    const b = new Uint8Array(16);
+    (window.crypto || self.crypto).getRandomValues(b);
+    return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+  } catch {
+    let s = '';
+    for (let i = 0; i < 32; i++) s += '0123456789abcdef'[Math.floor(Math.random() * 16)];
+    return s;
+  }
+}
 async function startV2rayDonorFace() {
   const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
   if (CTRLS.v2ray.running) return CTRLS.v2ray;
@@ -1521,6 +1536,12 @@ async function startV2rayDonorFace() {
   if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined — restore it on the Servers page first.');
   const proxyMode = settingGet('tunMode') === false;
   if (p.engine === 'singbox') {
+    /* BUILD 2062 (M-3): the per-session clash API secret — 32
+     * hex chars from crypto randomness, fresh on EVERY connect,
+     * never persisted (it rides only the ephemeral
+     * singbox-config.json, deleted on stop, and renderer
+     * memory). The poller reads it off the controller instance. */
+    const clashSecret = newClashSecret();
     const sbCfg = EP.buildSingboxConfig(p, {
       remoteDns: settingGet('remoteDns'),
       dnsPreset: settingGet('dnsPreset'),
@@ -1528,7 +1549,9 @@ async function startV2rayDonorFace() {
       localDns: settingGet('localDns'),
       listenAddress: settingGet('listenAddress'),
       lanSharing: settingGet('lanSharing'),
+      clashSecret,
     });
+    CTRLS.singbox.clashSecret = clashSecret;
     await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     return sb;
@@ -5530,9 +5553,10 @@ async function toggleConnect(engine) {
           // config is built by profiles.js buildSingboxConfig and
           // delivered as a FILE via main (sing-box has no stdin
           // mode). No ByeDPI hop (the sing-box builder emits no
-          // chaining) and no traffic counters (the poller reads the
-          // Xray metrics endpoint, which sing-box does not serve —
-          // the session honestly shows none).
+          // chaining). BUILD 2062 (M-3): traffic counters now come
+          // from the per-session clash API (secret below) — the
+          // session no longer honestly shows none.
+          const clashSecret = newClashSecret();
           const sbCfg = EP.buildSingboxConfig(p, {
             remoteDns: settingGet('remoteDns'),
             dnsPreset: settingGet('dnsPreset'),
@@ -5540,7 +5564,9 @@ async function toggleConnect(engine) {
             localDns: settingGet('localDns'),
             listenAddress: settingGet('listenAddress'),
             lanSharing: settingGet('lanSharing'),
+            clashSecret,
           });
+          CTRLS.singbox.clashSecret = clashSecret;
           await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
           refreshRailStates(); refreshConnectBar();

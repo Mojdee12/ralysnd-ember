@@ -432,6 +432,91 @@ function loadSubs(stub) {
     v = pgVals();
     check('M-2 the core stored last_test paints without a fresh test run', v.last.includes('96 ms') && v.route === '451 relay · NL', JSON.stringify(v));
   }
+
+  /* ---------- M-3: sing-box traffic accounting via the clash API ---------- */
+  const ctrlsSrc = src('renderer/controllers.js');
+  // buildSingboxConfig functional: clash_api emitted only with a secret
+  const sbProfile = P.parseLink('hysteria2://user:pass@hy2.example.net:443?sni=hy2.example.net#HY2');
+  const sbCfgSecret = P.buildSingboxConfig(sbProfile, { clashSecret: 'aabbccddeeff00112233445566778899' });
+  check('M-3 clash_api emitted with a per-session secret (loopback 49202)', !!(sbCfgSecret.experimental && sbCfgSecret.experimental.clash_api && sbCfgSecret.experimental.clash_api.external_controller === '127.0.0.1:49202' && sbCfgSecret.experimental.clash_api.secret === 'aabbccddeeff00112233445566778899'), JSON.stringify(sbCfgSecret.experimental));
+  const sbCfgPlain = P.buildSingboxConfig(sbProfile, {});
+  check('M-3 no secret → no clash API section (throwaway/ping configs never open it)', !sbCfgPlain.experimental);
+  check('M-3 both V2Ray connect sites generate a fresh secret + pass it to the builder + store it on the controller', (appSrc.match(/newClashSecret\(\)/g) || []).length >= 2 && (appSrc.match(/clashSecret,/g) || []).length >= 2 && (appSrc.match(/CTRLS\.singbox\.clashSecret = clashSecret/g) || []).length >= 2);
+  check('M-3 newClashSecret is 32 hex chars from crypto randomness, never persisted', /function newClashSecret/.test(appSrc) && /getRandomValues/.test(appSrc) && !/storeSet\('.*[Cc]lash/.test(appSrc) && !/clashSecret/.test(src('main.js').split('DEFAULT_STATE')[0] || ''));
+  check('M-3 SingboxEngine.stop clears the secret with the session', /this\.clashSecret = null/.test(ctrlsSrc));
+  check('M-3 Xray metrics inbound is gated on the accounting flag (loopback-only, totals-only)', /if \(accounting\)/.test(src('renderer/profiles.js')) && /port: 49201/.test(src('renderer/profiles.js')));
+  // fetchTextNet functional: extract + vm, stub fetch records headers
+  const ftMatch = src('main.js').match(/async function fetchTextNet\(opts\) \{/);
+  check('M-3 fetchTextNet extractable for the functional check', !!ftMatch);
+  if (ftMatch) {
+    const start = src('main.js').indexOf(ftMatch[0]);
+    let depth = 0, end = -1;
+    for (let i = start; i < src('main.js').length; i++) {
+      const ch = src('main.js')[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    const ftSrc = src('main.js').slice(start, end);
+    const ftCtx = { console, AbortController, setTimeout, clearTimeout, fetch: async (url, o) => { ftCtx.__last = { url, headers: (o && o.headers) || {} }; return { ok: true, status: 200, text: async () => 'ok' }; } };
+    vm.createContext(ftCtx);
+    vm.runInContext(ftSrc + '\nthis.__ft = fetchTextNet;', ftCtx);
+    let r = await vm.runInContext('__ft({ url: "http://127.0.0.1:49202/connections", headers: { authorization: "Bearer secret1" } })', ftCtx);
+    check('M-3 loopback fetch carries Authorization (the clash poll)', r.ok === true && ftCtx.__last.headers.authorization === 'Bearer secret1', JSON.stringify(ftCtx.__last));
+    r = await vm.runInContext('__ft({ url: "https://example.com/sub", headers: { authorization: "Bearer secret1", "x-hwid": "HWID-1" } })', ftCtx);
+    check('M-3 external fetch DROPS Authorization but keeps x-hwid', r.ok === true && !('authorization' in ftCtx.__last.headers) && ftCtx.__last.headers['x-hwid'] === 'HWID-1', JSON.stringify(ftCtx.__last));
+    r = await vm.runInContext('__ft({ url: "https://example.com/sub", headers: { "user-agent": "Evil/1.0" } })', ftCtx);
+    check('M-3 User-Agent can never be overridden by caller headers', ftCtx.__last.headers['user-agent'] === 'RalysndEmber/2.2', JSON.stringify(ftCtx.__last));
+  }
+  // trafficPoller functional: extract the object, drive tick() with stubbed seams
+  const tpStart = ctrlsSrc.indexOf('const trafficPoller = {');
+  check('M-3 trafficPoller extractable for the functional check', tpStart >= 0);
+  if (tpStart >= 0) {
+    let depth = 0, end = -1;
+    for (let i = tpStart; i < ctrlsSrc.length; i++) {
+      const ch = ctrlsSrc[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) { end = i + 1; break; } }
+    }
+    const tpSrc = ctrlsSrc.slice(tpStart, end);
+    const calls = [];
+    const tpCtx = {
+      console, setTimeout, clearTimeout,
+      apiPost: async (pathName, body) => {
+        calls.push({ pathName, url: body && body.url, headers: body && body.headers });
+        // Totals GROW per call so the second tick yields a real delta.
+        const n = calls.filter(c => c.url === (body && body.url)).length;
+        if (body && body.url && body.url.includes('49202')) return { ok: true, text: JSON.stringify({ downloadTotal: 1000 + (n - 1) * 300, uploadTotal: 500 + (n - 1) * 150, connections: [], memory: 0 }) };
+        if (body && body.url && body.url.includes('49201')) return { ok: true, text: JSON.stringify({ stats: { outbound: { proxy: { uplink: 700 + (n - 1) * 200, downlink: 1500 + (n - 1) * 300 } } } }) };
+        return { ok: false };
+      },
+      engineState: { get: () => 'Connected' },
+      telemetryEvery: (fn) => ({ stop: () => {} }),
+      controllers: { singbox: { running: false, clashSecret: null }, v2ray: { running: true } },
+      window: { EmberControllers: { onTraffic: (d) => tpCtx.__traffic.push(d) } },
+      __traffic: [],
+    };
+    vm.createContext(tpCtx);
+    vm.runInContext(tpSrc + '\nthis.__tp = trafficPoller;', tpCtx);
+    const tp = tpCtx.__tp;
+    check('M-3 parseClashTotals reads downloadTotal/uploadTotal', eq(tp.parseClashTotals(JSON.stringify({ downloadTotal: 1000, uploadTotal: 500 })), { up: 500, down: 1000 }));
+    check('M-3 parseClashTotals accepts the Download/Upload spelling too', eq(tp.parseClashTotals(JSON.stringify({ Download: 2000, Upload: 800 })), { up: 800, down: 2000 }));
+    check('M-3 parseClashTotals rejects garbage (never invents counters)', tp.parseClashTotals('not json') === null && tp.parseClashTotals('{}') === null);
+    // xray tick: baseline then delta
+    await tp.tick(); await tp.tick();
+    check('M-3 xray tick polls /debug/vars and reports the delta', calls.some(c => c.url && c.url.includes('49201')) && tpCtx.__traffic.length === 1 && tpCtx.__traffic[0].up === 200 && tpCtx.__traffic[0].down === 300, JSON.stringify({ calls, traffic: tpCtx.__traffic }));
+    // sing-box tick: clash snapshot with Bearer
+    tpCtx.controllers.singbox.running = true;
+    tpCtx.controllers.singbox.clashSecret = 'deadbeef0123456789abcdef01234567';
+    tp.last = null; tpCtx.__traffic.length = 0; calls.length = 0;
+    await tp.tick(); await tp.tick();
+    const clashCall = calls.find(c => c.url && c.url.includes('49202'));
+    check('M-3 sing-box tick polls /connections with the Bearer secret', !!clashCall && clashCall.headers && clashCall.headers.authorization === 'Bearer deadbeef0123456789abcdef01234567', JSON.stringify(calls));
+    check('M-3 sing-box tick reports the clash delta through the same onTraffic', tpCtx.__traffic.length === 1 && tpCtx.__traffic[0].up === 150 && tpCtx.__traffic[0].down === 300, JSON.stringify(tpCtx.__traffic));
+    // no secret → no fetch, no counters
+    tpCtx.controllers.singbox.clashSecret = null; tp.last = null; calls.length = 0;
+    await tp.tick();
+    check('M-3 sing-box tick with no secret fetches nothing (never invents counters)', calls.length === 0, JSON.stringify(calls));
+  }
   check('H-4 Settings template keeps the "What Ember leaves behind" footer', st.includes('What Ember leaves behind') && st.includes('no persistent firewall rule'));
   check('H-4 Settings template has the Advanced intro + pruned setgrid', st.includes('Advanced — every other working control') && st.includes('class="setgrid"'));
   for (const dead of ['Start on boot', 'Per-app routing', 'Fallback chain', 'Leak test', 'Block ads & trackers', 'Smart routing', 'Fragment via FinalMask', 'Sudoku', 'Traffic history', 'Stall failover window', 'Mux concurrency', 'Dedicated browser port']) {

@@ -1115,6 +1115,26 @@ function buildSingboxConfig(profile, settings, opts) {
     outbounds,
     route: { final: 'proxy' },
   };
+  /* BUILD 2062 (M-3): sing-box traffic accounting. The Xray
+   * metrics poller reads 127.0.0.1:49201/debug/vars, which
+   * sing-box does not serve — sing-box sessions reported no
+   * counters ("0 MB" for a live session). sing-box's clash API
+   * (experimental.clash_api, official releases are built with
+   * the with_clash_api tag) serves a one-shot JSON snapshot on
+   * GET /connections — { downloadTotal, uploadTotal, ... } —
+   * which the traffic poller reads instead. The API is bound to
+   * loopback on 127.0.0.1:49202 (next to Xray's 49201) with a
+   * per-session random secret the shell generates at connect
+   * (o.clashSecret) — the poller sends it as
+   * Authorization: Bearer <secret>, and the loopback-only
+   * carve-out in main.js fetchTextNet lets that header through.
+   * No secret → no experimental section (throwaway/ping configs
+   * never open the API). The secret lives only in the ephemeral
+   * singbox-config.json (deleted on stop, B-3) and in renderer
+   * memory — never in state.json, never persisted. */
+  if (o.clashSecret && typeof o.clashSecret === 'string' && o.clashSecret) {
+    cfg.experimental = { clash_api: { external_controller: '127.0.0.1:49202', secret: o.clashSecret } };
+  }
   const dnsServers = resolveDnsServers(o);
   if (dnsServers.length) {
     const servers = dnsServers.map((s, i) => {

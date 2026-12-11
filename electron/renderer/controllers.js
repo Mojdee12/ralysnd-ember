@@ -859,6 +859,9 @@ class SingboxEngine extends ProcEngine {
    * failure never masks a stop failure. */
   async stop() {
     try { await apiDelete('/api/engine-configs/singbox-config.json'); } catch {}
+    /* BUILD 2062 (M-3): the per-session clash API secret dies
+     * with the session — a later poll never reuses a stale one. */
+    this.clashSecret = null;
     return super.stop();
   }
   async startWithConfig(configText, opts) {
@@ -2542,10 +2545,48 @@ const trafficPoller = {
     }
     return found ? { up, down } : null;
   },
+  /* BUILD 2062 (M-3): the sing-box clash API snapshot — GET
+   * /connections returns one-shot JSON with cumulative
+   * downloadTotal/uploadTotal (the mihomo/Clash field names;
+   * the Download/Upload spellings are accepted too, in case a
+   * build serialises the Go struct names). Same {up, down}
+   * shape as parseTotals, so the baseline/delta logic below is
+   * shared. */
+  parseClashTotals(text) {
+    let j = null;
+    try { j = JSON.parse(text); } catch { return null; }
+    if (!j || typeof j !== 'object') return null;
+    const up = Number(j.uploadTotal != null ? j.uploadTotal : j.Upload);
+    const down = Number(j.downloadTotal != null ? j.downloadTotal : j.Download);
+    if (!Number.isFinite(up) || !Number.isFinite(down)) return null;
+    return { up, down };
+  },
   async tick() {
-    const r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
-    if (!r || !r.ok) return;
-    const totals = this.parseTotals(r.text);
+    /* BUILD 2062 (M-3): the live core decides the endpoint. The
+     * sing-box face stamps the same 'v2ray' word as Xray (its
+     * constructor is super('v2ray', ...)), so sync() above cannot
+     * tell them apart — the running controller can. sing-box
+     * serves no /debug/vars, so a sing-box tick reads its clash
+     * API snapshot on 127.0.0.1:49202 with the per-session secret
+     * (controllers.singbox.clashSecret, set at connect, cleared
+     * on stop). No secret → no clash API was configured for this
+     * session → no counters (as before, never invented). A
+     * missing clash API in the shipped binary degrades the same
+     * way (fetch fails → return), so this never breaks an Xray
+     * session. */
+    const sbLive = typeof controllers !== 'undefined' && controllers.singbox && controllers.singbox.running;
+    let r = null, totals = null;
+    if (sbLive) {
+      const secret = controllers.singbox.clashSecret;
+      if (!secret) return;
+      r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49202/connections', headers: { authorization: 'Bearer ' + secret } }).catch(() => null);
+      if (!r || !r.ok) return;
+      totals = this.parseClashTotals(r.text);
+    } else {
+      r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
+      if (!r || !r.ok) return;
+      totals = this.parseTotals(r.text);
+    }
     if (!totals) return;
     if (!this.last) { this.last = totals; return; } // first sample = baseline
     // Totals decrease = the core restarted and its counters
