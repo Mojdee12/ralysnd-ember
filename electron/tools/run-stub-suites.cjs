@@ -154,8 +154,8 @@ function freeMb(dir) {
  * STALE_MINUTES. The original sweep removed every prefix-matching
  * dir, so a concurrent sweep's LIVE harness2050-* dir (a ~122M
  * node binary in use for the whole suite run) could be rm -rf'd
- * mid-suite. N = 30 minutes: the longest single suite runs well
- * under a minute and a full 55-suite sweep takes ~7 minutes, so
+ * mid-suite. N = 30 minutes: the longest single suite runs ~1 minute
+ * (62 s measured) and a full 55-suite sweep takes ~7 minutes, so
  * no live dir is ever 30 minutes old; dirs left behind by a dead
  * sweep are hours old and still get swept. Within one healthy
  * sweep nothing accumulates that matters (one ~122M harness dir
