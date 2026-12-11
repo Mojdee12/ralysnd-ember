@@ -38,7 +38,9 @@
  * Test-only code: it spawns `node` on the suite files and
  * `df` on the temp dir, and deletes only directories under
  * the temp dir whose names start with one of TEMP_PREFIXES
- * (the suites' own mkdtemp prefixes). Nothing else is read,
+ * (the suites' own mkdtemp prefixes) AND whose mtime is older
+ * than STALE_MINUTES (FIX5 L-NEW-5: a concurrent sweep's live
+ * dir is never old enough to sweep). Nothing else is read,
  * written, or deleted. */
 const fs = require('fs');
 const os = require('os');
@@ -148,8 +150,25 @@ function freeMb(dir) {
   const fields = lines[lines.length - 1].trim().split(/\s+/);
   return Math.floor(Number(fields[3]) / 1024);
 }
-/* Remove stale suite temp dirs under dir (our prefixes only).
- * Returns the number of dirs removed. */
+/* BUILD 2062 FIX (FIX5 L-NEW-5): only sweep dirs OLDER than
+ * STALE_MINUTES. The original sweep removed every prefix-matching
+ * dir, so a concurrent sweep's LIVE harness2050-* dir (a ~122M
+ * node binary in use for the whole suite run) could be rm -rf'd
+ * mid-suite. N = 30 minutes: the longest single suite runs well
+ * under a minute and a full 55-suite sweep takes ~7 minutes, so
+ * no live dir is ever 30 minutes old; dirs left behind by a dead
+ * sweep are hours old and still get swept. Within one healthy
+ * sweep nothing accumulates that matters (one ~122M harness dir
+ * per sweep; the 256M min-free disk guard + abort covers the
+ * residual), and each suite's own finally removes its dirs
+ * anyway — this sweep is a backstop for dead sweeps, not a
+ * live-dir reaper. mtime is the guard: a dir's mtime is set at
+ * creation and moves whenever entries are added inside it, so a
+ * dir in active use stays fresh. */
+const STALE_MINUTES = 30;
+/* Remove stale suite temp dirs under dir (our prefixes only, and
+ * only dirs older than STALE_MINUTES — see above). Returns the
+ * number of dirs removed. */
 function cleanTempDirs(dir) {
   let removed = 0;
   let names = [];
@@ -160,6 +179,7 @@ function cleanTempDirs(dir) {
     try {
       const st = fs.lstatSync(full);
       if (!st.isDirectory()) continue;
+      if (Date.now() - st.mtimeMs < STALE_MINUTES * 60 * 1000) continue;
       fs.rmSync(full, { recursive: true, force: true });
       removed++;
     } catch {}
@@ -234,4 +254,10 @@ async function main() {
   process.exit(failed.length || skipped.length ? 1 : 0);
 }
 
-main().catch((e) => { console.error('run-stub-suites CRASH: ' + ((e && e.stack) || e)); process.exit(1); });
+/* Only run the sweep when executed directly — the build2062
+ * suite requires this module to lock cleanTempDirs (FIX5
+ * L-NEW-5), and requiring it must not start a sweep. */
+if (require.main === module) {
+  main().catch((e) => { console.error('run-stub-suites CRASH: ' + ((e && e.stack) || e)); process.exit(1); });
+}
+module.exports = { cleanTempDirs, TEMP_PREFIXES, STALE_MINUTES };

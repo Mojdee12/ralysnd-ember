@@ -1564,7 +1564,28 @@ function loadSubs(stub) {
       !tpl5.settings.includes('Only a reboot clears it'));
     check('FIX5 R4-W1 the Settings kill-switch row stays the win-fresh sample verbatim',
       tpl5.settings.includes('Blocks all traffic if the tunnel drops. Reboot clears it.'));
+    /* L-NEW-5: the runner sweeps only dirs older than
+     * STALE_MINUTES (30) — a fresh dir survives, a stale one is
+     * removed, a stale dir with a foreign prefix survives. */
+    const runner = require(path.join(__dirname, 'run-stub-suites.cjs'));
+    check('FIX5 L-NEW-5 the runner exports its sweep guard (30-minute age threshold)',
+      runner && typeof runner.cleanTempDirs === 'function' && runner.STALE_MINUTES === 30);
+    const sweepTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-sweep-'));
+    try {
+      const fresh = path.join(sweepTmp, 'harness2050-fresh-abc');
+      const stale = path.join(sweepTmp, 'harness2050-stale-abc');
+      const foreign = path.join(sweepTmp, 'someone-else-stale-abc');
+      fs.mkdirSync(fresh); fs.mkdirSync(stale); fs.mkdirSync(foreign);
+      const old = new Date(Date.now() - 31 * 60 * 1000);
+      fs.utimesSync(stale, old, old);
+      fs.utimesSync(foreign, old, old);
+      const removed = runner.cleanTempDirs(sweepTmp);
+      check('FIX5 L-NEW-5 a fresh prefix dir SURVIVES a sweep (a concurrent sweep live dir is never removed)', fs.existsSync(fresh));
+      check('FIX5 L-NEW-5 a stale prefix dir IS removed by the sweep', !fs.existsSync(stale) && removed === 1, 'removed=' + removed);
+      check('FIX5 L-NEW-5 a stale dir with a foreign prefix survives (prefix filter intact)', fs.existsSync(foreign));
+    } finally { fs.rmSync(sweepTmp, { recursive: true, force: true }); }
   }
+
   /* ---------- FIX-ROUND-3 (matrix MATRIX3-1): V2Ray cards fall back to the persisted record ---------- */
   {
     const paintSrc = fixFn('paintV2raySubs');
