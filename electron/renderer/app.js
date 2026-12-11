@@ -416,6 +416,14 @@ async function addProfiles(list) {
 
 /* ---------- import (B-3) ---------- */
 async function importLinksText(text) {
+  /* BUILD 2062 (O-5): a pasted Clash YAML block (proxies:) imports
+   * through the bundled YAML parser, not the link parser. */
+  if (/^proxies\s*:/m.test(String(text || ''))) {
+    const parsed = EP.parseClashYaml(text);
+    if (!parsed.profiles.length) throw new Error(parsed.errors[0] || 'Nothing importable in that Clash file.');
+    await addProfiles(parsed.profiles);
+    return parsed.profiles.length + ' config(s) imported' + (parsed.errors.length ? ' — ' + parsed.errors.length + ' entr' + (parsed.errors.length === 1 ? 'y' : 'ies') + ' skipped: ' + parsed.errors[0] : '');
+  }
   const lines = String(text || '').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
   const added = [], errs = [];
   for (const line of lines) {
@@ -3240,7 +3248,20 @@ function wireLogsPage() {
   const refresh = document.querySelector('[data-action="logs-refresh"]');
   if (refresh) refresh.onclick = () => fillLogs();
   const clear = document.querySelector('[data-action="logs-clear"]');
-  if (clear) clear.onclick = () => { LOGS.clear(logsSource === 'all' ? undefined : logsSource); render(); };
+  /* BUILD 2062 (O-6): Clear follows the 2171 clear-all rule — the
+   * in-memory buffers AND the on-disk service.log (+ .old) are
+   * cleared, no archive kept. A host-side failure is reported, not
+   * hidden: the buffers are still cleared, the file failure is
+   * shown in the service note. */
+  if (clear) clear.onclick = async () => {
+    LOGS.clear(logsSource === 'all' ? undefined : logsSource);
+    try {
+      const r = await apiPost('/api/logs/clear', {});
+      if (r && r.cleared) showSvcNote('Connection log cleared.');
+      else if (r && r.error) showSvcNote('In-memory log cleared; the log file could not be cleared: ' + r.error);
+    } catch (e) { showSvcNote('In-memory log cleared; the log file could not be cleared: ' + (e.message || e)); }
+    render();
+  };
   fillLogs();
 }
 

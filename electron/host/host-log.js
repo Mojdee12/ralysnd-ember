@@ -267,7 +267,37 @@ class HostLog {
   close() { if (this.writer) this.writer.close(); }
 }
 
-module.exports = { HostLog, RotatingLogWriter, sanitizeShellLine, defaultLogPath,
+/* BUILD 2062 (O-6): log clearing follows the CURRENT Android rule
+ * (2171 clear-all) — Clear deletes the on-disk log, no archive kept.
+ * LOG_CLEAR_RULE is the one-line flip: set it to 'archive' (the 2100
+ * rule) and clearServiceLog rotates service.log to service.log.old
+ * instead of truncating it. The M-1 owner decision is still open;
+ * 2171 clear-all is the behaviour until he says otherwise. */
+const LOG_CLEAR_RULE = 'clear-all'; // 'clear-all' (2171) | 'archive' (2100)
+function clearServiceLog(opts) {
+  const o = opts || {};
+  const rule = o.archive === true ? 'archive' : (o.rule || LOG_CLEAR_RULE);
+  const file = defaultLogPath(process.env);
+  const old = file + '.old';
+  const out = { cleared: false, rule, file };
+  try {
+    if (rule === 'archive') {
+      try { fs.unlinkSync(old); } catch {}
+      try { fs.renameSync(file, old); out.archived = true; } catch (e) { out.error = 'could not archive the log: ' + String(e.message || e); return out; }
+    } else {
+      try { fs.truncateSync(file, 0); } catch (e) {
+        // The live writer may hold the file on Windows; a delete of
+        // the (unlocked) .old generation still goes through.
+        out.error = 'could not truncate the live log (it may be held open): ' + String(e.message || e);
+      }
+      try { fs.unlinkSync(old); out.deletedOld = true; } catch {}
+    }
+    out.cleared = !out.error;
+    return out;
+  } catch (e) { out.error = String(e.message || e); return out; }
+}
+
+module.exports = { HostLog, RotatingLogWriter, sanitizeShellLine, defaultLogPath, clearServiceLog, LOG_CLEAR_RULE,
   STARTUP_ROLL_BYTES, MIDLIFE_ROLL_BYTES, SHELL_LINE_CAP, SDDL_LOG_DIR, SDDL_LOG_FILE,
   /* BUILD 2056 (WS-C): the shell.logTail reader + its split. */
   readServiceLogTail, splitLogLines, isProblemLogLine, isAccessLogLine,

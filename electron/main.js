@@ -28,7 +28,12 @@ const SHOOT = process.argv.includes('--shoot') || process.env.EMBER_SHOOT === '1
  * spawn owner; every manager entry point and child-event
  * callback runs inside a per-manager exception boundary and
  * the last-resort policy is log → sync settle → exit (R-01). */
-const { HostLog, readServiceLogTail } = require('./host/host-log');
+const { HostLog, readServiceLogTail, clearServiceLog: clearServiceLogImpl } = require('./host/host-log');
+/* BUILD 2062 (O-6): thin local binding for the dep-wiring lock (T18/H3
+ * only recognises a `function <name>` / `const <name>` binding in this
+ * file — a destructured import does not count). Behaviour is the
+ * host-log implementation, unchanged. */
+function clearServiceLog(opts) { return clearServiceLogImpl(opts); }
 const { createCorePaths } = require('./host/core-paths');
 const { createJobBackend } = require('./host/job-object');
 const { createReaper, createProcessSeam } = require('./host/reap');
@@ -410,7 +415,7 @@ const httpApi = createHttpApi({
   applyShortcutRoute, storeGet, storeSet,
   secretGet, secretSet, secretHas, secretDelete,
   checkUpdates, shellOpen, meta: appMeta, setProtection,
-  backupExport, backupImport, writeEngineConfig, deleteEngineConfig,
+  backupExport, backupImport, writeEngineConfig, deleteEngineConfig, clearServiceLog,
   prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
   mozillaCurrentBase: mozillaApiBase, mozillaClearSignInStorage, prepareLanternData, lanternLogs,
   /* BUILD 2060: the arman driver, exposed through the HTTP API —

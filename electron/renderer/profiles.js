@@ -429,6 +429,154 @@ function parseSubscriptionBody(body) {
   return { profiles, errors };
 }
 
+/* ---------- Clash YAML import (BUILD 2062, O-5) ---------- */
+/* A bundled YAML-subset parser — no runtime dependency, no network.
+ * It understands exactly the Clash `proxies:` list shape (src2
+ * clash_import.dart's input): top-level `proxies:`, `- ` items,
+ * scalar `key: value` lines (quoted or plain, bool/number/string)
+ * and one level of nested maps (ws-headers, reality-opts,
+ * grpc-opts). Every other section is ignored. Each entry is
+ * converted to a share link and fed through parseLink, so Clash
+ * entries get exactly the same validation as pasted links.
+ * Returns { profiles, errors } — bad entries are reported, never
+ * fatal. Types: vmess, vless, trojan, ss, hysteria2, tuic.
+ * Anything else is an error naming the type. */
+function clashYamlScalar(raw) {
+  let v = String(raw || '').trim();
+  if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+    v = v.slice(1, -1);
+    return v.replace(/\\"/g, '"');
+  }
+  if (v === 'true') return true;
+  if (v === 'false') return false;
+  if (/^-?\d+$/.test(v)) return Number(v);
+  return v;
+}
+function parseClashYaml(text) {
+  const lines = String(text || '').split(/\r?\n/);
+  let inProxies = false, proxiesIndent = -1;
+  const entries = [];
+  let cur = null, curIndent = -1, subKey = null, subIndent = -1;
+  const flush = () => { if (cur) entries.push(cur); cur = null; subKey = null; };
+  for (const rawLine of lines) {
+    const line = rawLine.replace(/#.*$/, '');
+    if (!line.trim()) continue;
+    const indent = line.match(/^ */)[0].length;
+    const t = line.trim();
+    if (indent === 0) {
+      if (/^proxies\s*:/.test(t)) { inProxies = true; proxiesIndent = 0; flush(); continue; }
+      if (inProxies) { inProxies = false; flush(); }
+      continue;
+    }
+    if (!inProxies) continue;
+    if (/^-\s/.test(t)) {
+      flush();
+      cur = {}; curIndent = indent; subKey = null;
+      const rest = t.slice(1).trim();
+      if (rest) {
+        const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(rest);
+        if (m) cur[m[1]] = clashYamlScalar(m[2]);
+      }
+      continue;
+    }
+    if (!cur) continue;
+    const m = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(t);
+    if (!m) continue;
+    if (indent > curIndent && subKey && indent > subIndent) {
+      cur[subKey][m[1]] = clashYamlScalar(m[2]);
+      continue;
+    }
+    if (m[2] === '') { subKey = m[1]; subIndent = indent; cur[subKey] = {}; continue; }
+    subKey = null;
+    cur[m[1]] = clashYamlScalar(m[2]);
+  }
+  flush();
+  const profiles = [], errors = [];
+  for (const e of entries) {
+    try { profiles.push(clashEntryToProfile(e)); }
+    catch (err) { errors.push((e.name || 'unnamed entry') + ': ' + (err && err.message ? err.message : String(err))); }
+  }
+  return { profiles, errors };
+}
+function clashEntryToProfile(e) {
+  const name = String(e.name || '').trim();
+  const type = String(e.type || '').trim().toLowerCase();
+  const server = String(e.server || '').trim();
+  const port = Number(e.port) || 443;
+  if (!server) throw new Error('no server');
+  const enc = encodeURIComponent;
+  const tls = e.tls === true || String(e.tls || '').toLowerCase() === 'true';
+  const net = String(e.network || 'tcp').toLowerCase();
+  const sni = String(e.servername || e.sni || '');
+  const wsPath = String(e['ws-path'] || e['ws-opts'] && e['ws-opts'].path || '');
+  const wsHost = (e['ws-headers'] && e['ws-headers'].Host) || (e['ws-headers'] && e['ws-headers'].host) || '';
+  if (type === 'vmess') {
+    const j = { v: '2', ps: name, add: server, port: String(port), id: String(e.uuid || ''),
+      aid: String(e.alterId != null ? e.alterId : 0), scy: String(e.cipher || 'auto'),
+      net, type: String(e.headerType || 'none'), host: wsHost, path: wsPath,
+      tls: tls ? 'tls' : '', sni, fp: String(e['client-fingerprint'] || ''), alpn: String(e.alpn || '') };
+    if (!j.id) throw new Error('no uuid');
+    return parseLink('vmess://' + b64EncodeText(JSON.stringify(j)) + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'vless') {
+    if (!e.uuid) throw new Error('no uuid');
+    const q = new URLSearchParams();
+    if (tls) q.set('security', 'tls');
+    if (net !== 'tcp') q.set('type', net);
+    if (e.flow) q.set('flow', String(e.flow));
+    if (sni) q.set('sni', sni);
+    if (e['client-fingerprint']) q.set('fp', String(e['client-fingerprint']));
+    const ro = e['reality-opts'] || {};
+    if (ro['public-key']) q.set('pbk', String(ro['public-key']));
+    if (ro['short-id']) q.set('sid', String(ro['short-id']));
+    if (wsPath) q.set('path', wsPath);
+    if (wsHost) q.set('host', wsHost);
+    if (e.headerType) q.set('headerType', String(e.headerType));
+    const qs = q.toString();
+    return parseLink('vless://' + enc(String(e.uuid)) + '@' + server + ':' + port + (qs ? '?' + qs : '') + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'trojan') {
+    if (!e.password) throw new Error('no password');
+    const q = new URLSearchParams();
+    if (tls) q.set('security', 'tls');
+    if (net !== 'tcp') q.set('type', net);
+    if (sni) q.set('sni', sni);
+    if (e['client-fingerprint']) q.set('fp', String(e['client-fingerprint']));
+    if (wsPath) q.set('path', wsPath);
+    if (wsHost) q.set('host', wsHost);
+    const qs = q.toString();
+    return parseLink('trojan://' + enc(String(e.password)) + '@' + server + ':' + port + (qs ? '?' + qs : '') + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'ss' || type === 'shadowsocks') {
+    if (!e.password || !e.cipher) throw new Error('no cipher/password');
+    const ui = b64EncodeText(String(e.cipher) + ':' + String(e.password));
+    return parseLink('ss://' + ui + '@' + server + ':' + port + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'hysteria2' || type === 'hysteria') {
+    if (!e.password) throw new Error('no password');
+    const q = new URLSearchParams();
+    if (sni) q.set('sni', sni);
+    if (e.alpn) q.set('alpn', String(e.alpn));
+    if (e.obfs) q.set('obfs', String(e.obfs));
+    if (e['obfs-password']) q.set('obfs-password', String(e['obfs-password']));
+    if (e.up) q.set('up', String(e.up));
+    if (e.down) q.set('down', String(e.down));
+    if (e['skip-cert-verify']) q.set('insecure', '1');
+    const qs = q.toString();
+    return parseLink('hy2://' + enc(String(e.password)) + '@' + server + ':' + port + (qs ? '?' + qs : '') + (name ? '#' + enc(name) : ''));
+  }
+  if (type === 'tuic') {
+    if (!e.uuid || !e.password) throw new Error('no uuid/password');
+    const q = new URLSearchParams();
+    if (sni) q.set('sni', sni);
+    if (e.alpn) q.set('alpn', String(e.alpn));
+    if (e['congestion-controller'] || e['congestion_control']) q.set('congestion_control', String(e['congestion-controller'] || e['congestion_control']));
+    const qs = q.toString();
+    return parseLink('tuic://' + enc(String(e.uuid)) + ':' + enc(String(e.password)) + '@' + server + ':' + port + (qs ? '?' + qs : '') + (name ? '#' + enc(name) : ''));
+  }
+  throw new Error('unsupported Clash type: ' + (type || '(none)'));
+}
+
 /* ---------- file imports ---------- */
 
 /* ---------- profile → Xray config ---------- */
@@ -1192,4 +1340,4 @@ function parseMetricsVars(text) {
   return found ? { upBytes: up, downBytes: down } : null;
 }
 
-window.EmberProfiles = { parseLink, parseSubscriptionBody, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };
+window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, buildXrayConfig, buildSingboxConfig, b64DecodeText, normalizeProfile, resolveDnsServers, resolveDnsHosts, DNS_PRESETS, BUILTIN_SUBSCRIPTIONS, getBuiltinSubscriptions, isBuiltinSubscription, buildShareLink, parseConfigJson, parseShadowTlsPlugin, parseMetricsVars, splitProfileSecrets, mergeProfileSecrets, profileSecretsOf, CREDENTIAL_PARAM_KEYS };

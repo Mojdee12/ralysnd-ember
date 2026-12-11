@@ -502,6 +502,7 @@ function createHttpApi(deps) {
     // I. shell log
     { method: 'POST', pattern: ['api', 'shell', 'log'], run: (c) => needFn('hostCall')('shell.log', c.body) },
     { method: 'GET', pattern: ['api', 'shell', 'log-tail'], run: () => needFn('hostCall')('shell.logTail', {}) },
+    { method: 'POST', pattern: ['api', 'logs', 'clear'], run: async (c) => await needFn('clearServiceLog')(c.body || {}) },
     // J. network probes (J7 aetherProbe CUT with Aether)
     { method: 'POST', pattern: ['api', 'net', 'tcp-ping'], run: (c) => needFn('tcpPing')(c.body) },
     { method: 'POST', pattern: ['api', 'net', 'fetch-text'], run: (c) => needFn('fetchText')(c.body) },

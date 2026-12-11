@@ -537,6 +537,7 @@
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var t = String(text || '').trim();
     if (!t) throw new Error('Nothing to import');
+    if (/^proxies\s*:/m.test(t)) return P.parseClashYaml(t); // BUILD 2062 (O-5): Clash YAML
     if (t[0] === '{') {
       try { return { profiles: [P.parseConfigJson(t)], errors: [] }; }
       catch (e) { return { profiles: [], errors: [String((e && e.message) || e)] }; }
