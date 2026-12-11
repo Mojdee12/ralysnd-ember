@@ -1148,8 +1148,9 @@ function lanternPaintWord(word) {
  * failed V2Ray (B-2) — Connected now requires traffic proof:
  * a real HTTPS fetch over the SYSTEM route (which Lantern's
  * TUN captures; radiance exposes no SOCKS) to Cloudflare's
- * trace endpoint, AND — when the pre-connect exit IP was
- * learned — a DIFFERENT exit IP after connect. The exit
+ * trace endpoint, AND a DIFFERENT exit IP after connect than
+ * the pre-connect direct baseline (BUILD 2064 L-10: no
+ * baseline, no Connected). The exit
  * change is what distinguishes "tunnel carries traffic" from
  * "daemon says connected but routes never captured and the
  * fetch went direct". Same provider family as the V2Ray/
@@ -1159,19 +1160,47 @@ function lanternPaintWord(word) {
 function lanternProofVerdict(v) {
   const o = v || {};
   if (!o.fetchOk) return { ok: false, reason: 'a real HTTPS fetch over the system route failed' };
-  if (o.baselineIp && o.exitIp && o.baselineIp === o.exitIp) {
+  /* BUILD 2064 (L-10): NO pass without an exit comparison. The
+   * old fetch-only pass (baseline fetch failed pre-connect,
+   * post-connect fetch succeeded) stamped Connected on traffic
+   * that may have gone direct — the exact lie RR-5 removed
+   * from the TUN proof. The baseline is now retried once and
+   * read from a second vendor pre-connect (systemExitIp); if
+   * no baseline can be learned at all, the proof FAILS by
+   * name and the user retries, never a silent Connected on
+   * unverified direct traffic. */
+  if (!o.baselineIp) {
+    return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
+  }
+  if (!o.exitIp) return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
+  if (o.baselineIp === o.exitIp) {
     return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
   }
-  return { ok: true, reason: o.baselineIp ? 'exit IP changed and fetch succeeded' : 'fetch succeeded (no baseline exit IP to compare)' };
+  return { ok: true, reason: 'exit IP changed and fetch succeeded' };
 }
+/* BUILD 2064 (L-10): system-route exit IP from vendor 1
+ * (Cloudflare trace), then vendor 2 (ipify bare IP) — the same
+ * two-vendor shape as the TUN proof (RR-5), so one blocked
+ * vendor no longer leaves the Lantern proof baseline-less.
+ * boundMs bounds EACH vendor attempt. */
 async function systemExitIp(boundMs) {
-  const fetchTrace = apiPost('/api/net/fetch-text', { url: EXIT_IP_TRACE_URL })
-    .then(t => {
-      const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
-      return m ? m[1].trim() : null;
-    }).catch(() => null);
-  if (!boundMs) return fetchTrace;
-  return Promise.race([fetchTrace, sleep(boundMs).then(() => null)]);
+  const parseIp = (t) => {
+    if (!t || !t.ok || typeof t.text !== 'string') return null;
+    const m = /^ip=(.+)$/m.exec(t.text);
+    if (m) return m[1].trim();
+    const bare = t.text.trim();
+    return (/^\d+\.\d+\.\d+\.\d+$/.test(bare) ||
+      (bare.includes(':') && /^[0-9a-fA-F:]+$/.test(bare))) ? bare : null;
+  };
+  for (const url of [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL]) {
+    const fetchIp = apiPost('/api/net/fetch-text', { url })
+      .then(parseIp).catch(() => null);
+    const ip = boundMs
+      ? await Promise.race([fetchIp, sleep(boundMs).then(() => null)])
+      : await fetchIp;
+    if (ip) return ip;
+  }
+  return null;
 }
 const LANTERN_CONNECT_BUDGET_MS = 240000;
 const LANTERN_DISCONNECT_BUDGET_MS = 30000;
@@ -1331,10 +1360,16 @@ class LanternEngine {
        * never gating the poll. Its rejection is caught on the
        * floating promise, so nothing escapes unhandled. */
       /* BUILD 2063 (H-6): learn the direct exit IP BEFORE the
-       * tunnel captures routes (bounded, best effort — a slow
-       * or blocked trace never blocks the connect; the proof
-       * then rests on the fetch alone and says so). */
-      const baselineIp = await systemExitIp(6000);
+       * tunnel captures routes. BUILD 2064 (L-10): bounded per
+       * vendor, two vendors, and ONE retry of the whole read —
+       * the proof now refuses Connected without a baseline, so
+       * a single transient trace failure must not fail an
+       * otherwise good connect. Still bounded (worst case
+       * 2 rounds x 2 vendors x 6 s) and never blocks forever;
+       * if no baseline can be learned the connect proceeds and
+       * the proof fails by name instead of guessing. */
+      let baselineIp = await systemExitIp(6000);
+      if (!baselineIp && !this._gen.stale(gen)) baselineIp = await systemExitIp(6000);
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       const connectCall = this.call('POST', '/vpn/connect', {});
       /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
