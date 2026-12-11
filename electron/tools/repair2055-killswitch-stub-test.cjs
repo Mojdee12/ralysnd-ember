@@ -400,7 +400,13 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
     await F.killSwitchOnToggleFlip(false);
     check(ksCalls('killswitch.disarm').length === 1,
       '(vii) flipped OFF → disarms (user intent)');
-    check(/await persistSetting\(b\.key, on\);\s*\n\s*\/\/ BUILD 2055 \(WS3\)[\s\S]{0,200}?if \(b\.key === 'killSwitch'\) await killSwitchOnToggleFlip\(on\);/.test(appSrc),
+    /* BUILD 2062 FIX4 (FIX4-KS2): the 2062 MATRIX-5 twin-toggle
+     * repaint (syncTogglesForKey) sits between the persist and the
+     * WS3 flip — the product order persist → repaint → flip is
+     * correct, so the pin allows exactly that one line there
+     * instead of demanding the comment immediately after the
+     * persist. The flip still follows the standard persist. */
+    check(/await persistSetting\(b\.key, on\);\s*\n\s*(?:syncTogglesForKey\(b\.key, on\);\s*\n\s*)?\/\/ BUILD 2055 \(WS3\)[\s\S]{0,200}?if \(b\.key === 'killSwitch'\) await killSwitchOnToggleFlip\(on\);/.test(appSrc),
       '(vii) wireToggles calls killSwitchOnToggleFlip right after the standard persistSetting');
     engineState.set('mozilla', 'Idle');
   }
