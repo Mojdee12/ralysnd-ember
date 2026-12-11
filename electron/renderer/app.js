@@ -1475,7 +1475,38 @@ async function paintV2raySubs() {
   const pickerMount = document.getElementById('v2ray-picker') || mount;
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S) { mount.innerHTML = '<div class="line">Subscription groups are not available in this build.</div>'; return; }
-  const groups = S.subscriptionGroups() || [];
+  /* BUILD 2062 FIX (matrix MATRIX3-1): the live groups carry only
+   * what was fetched in THIS session (members are empty until a
+   * refresh runs), so at boot the cards claimed "0 servers ·
+   * Updated never / No servers yet" while the store already held
+   * the subscriptions' configs with a real updatedAt. Fall back
+   * to the persisted subscription record + store profiles until a
+   * live refresh supersedes them — the same family as the Home
+   * Subscription fallback (MATRIX2-2). The empty state shows
+   * only when the store genuinely has nothing for that
+   * subscription. Live groups (a refresh ran this session) win
+   * untouched; persisted rows carry the stored ping as ms (or
+   * null when never measured — never a placeholder). */
+  const persistedSubs = store.subscriptions || [];
+  const persistedProfiles = store.profiles || [];
+  const groups = (S.subscriptionGroups() || []).map((g) => {
+    if ((g.profiles || []).length) return g;
+    const rec = persistedSubs.find((s) => s && s.id === g.id) || persistedSubs.find((s) => s && s.name === g.name) || null;
+    const mine = persistedProfiles.filter((p) => p && (p.subId === g.id || (!p.subId && p.group === g.name)));
+    if (!mine.length) return g;
+    const rows = mine.map((p) => ({
+      id: p.id, name: p.name, protocol: p.protocol, security: p.security,
+      address: p.address, port: p.port,
+      ms: (typeof p.ping === 'number') ? p.ping : null,
+      error: null, viaTunnel: false, selected: false,
+    }));
+    const measured = rows.filter((r) => typeof r.ms === 'number').sort((a, b) => a.ms - b.ms);
+    return Object.assign({}, g, {
+      profiles: rows,
+      updatedAt: (rec && (rec.updatedAt || rec.lastFetchedAt)) || g.updatedAt || null,
+      best: measured.length ? { name: measured[0].name, ms: measured[0].ms } : null,
+    });
+  });
   const picker = S.getPicker();
   const sel = selectedProfile();
   const fmtTime = (ts) => {

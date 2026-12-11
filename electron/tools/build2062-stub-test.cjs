@@ -1419,6 +1419,94 @@ function loadSubs(stub) {
   check('FIX2 MATRIX2-2 Home Subscription falls back to the profile own group when live groups are empty',
     /const subGrp = \(live && live\.group\) \|\| p\.group;/.test(appSrc) && /set\('home-sel-sub', subGrp/.test(appSrc));
 
+  /* ---------- FIX-ROUND-3 (matrix MATRIX3-1): V2Ray cards fall back to the persisted record ---------- */
+  {
+    const paintSrc = fixFn('paintV2raySubs');
+    check('FIX3 MATRIX3-1 paintV2raySubs extractable', !!paintSrc);
+    if (paintSrc) {
+      const mkMount = () => ({ innerHTML: '', querySelectorAll: () => [], querySelector: () => null });
+      const mkCtx = (storeProfiles, storeSubs, liveGroups) => {
+        const mount = mkMount();
+        const ctx = {
+          console,
+          window: {
+            EmberV2raySubs: {
+              subscriptionGroups: () => liveGroups,
+              getPicker: () => 'all',
+              setPicker: () => {},
+              updateAllSubscriptions: async () => {},
+              pingSubscription: async () => {},
+              pingInFlight: () => false,
+            },
+          },
+          document: { getElementById: (id) => (id === 'v2ray-subs' ? mount : null) },
+          store: { profiles: storeProfiles, subscriptions: storeSubs },
+          selectedProfile: () => null,
+          esc: (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;'),
+          PROTO_LABEL: { vless: 'VLESS', vmess: 'VMess', trojan: 'Trojan' },
+          secLabel: (s) => String(s || ''),
+          profileFlag: () => 'DE',
+        };
+        vm.createContext(ctx);
+        vm.runInContext(paintSrc, ctx);
+        return { ctx, mount };
+      };
+      const mkProfiles = (subId, group, n, ping) => Array.from({ length: n }, (_, i) => ({
+        id: subId + '-p' + (i + 1), name: group + ' ' + (i + 1), protocol: 'vless', address: 'de1.example.net',
+        port: 443, security: 'tls', engine: 'v2ray', subId, group, ping,
+      }));
+      const updatedAt = new Date('2026-12-11T06:38:00').getTime();
+      const liveEmpty = [
+        { id: 'builtin-darkpx', name: 'DarkPX', builtin: true, profiles: [], updatedAt: null, error: null, best: null },
+        { id: 'builtin-ermao', name: 'Ermao', builtin: true, profiles: [], updatedAt: null, error: null, best: null },
+      ];
+      // Boot state: live groups empty, store holds 24 configs + real updatedAt.
+      {
+        const { ctx, mount } = mkCtx(
+          [...mkProfiles('builtin-darkpx', 'DarkPX', 12, 84), ...mkProfiles('builtin-ermao', 'Ermao', 12, 96)],
+          [{ id: 'builtin-darkpx', name: 'DarkPX', updatedAt }, { id: 'builtin-ermao', name: 'Ermao', updatedAt }],
+          liveEmpty);
+        await vm.runInContext('paintV2raySubs()', ctx);
+        const html = mount.innerHTML;
+        const d = new Date(updatedAt);
+        const wantTime = 'Updated ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        check('FIX3 MATRIX3-1 boot cards show the persisted counts (12 servers each), not "0 servers"',
+          (html.match(/12 servers/g) || []).length === 2, html.slice(0, 400));
+        check('FIX3 MATRIX3-1 boot cards show the persisted updatedAt, not "Updated never"',
+          (html.match(new RegExp(wantTime.replace(':', '\\:'), 'g')) || []).length === 2 && !html.includes('Updated never'));
+        check('FIX3 MATRIX3-1 boot cards show persisted rows, not "No servers yet"',
+          !html.includes('No servers yet') && html.includes('DarkPX 1') && html.includes('Ermao 6'));
+        check('FIX3 MATRIX3-1 persisted Best footer uses the stored ping (DarkPX 84 ms)',
+          html.includes('Best: <b>DarkPX 1 \u2014 84 ms</b>'));
+      }
+      // Genuine empty state: the store has nothing for the sub — the
+      // "No servers yet" line is honest here and must survive.
+      {
+        const { ctx, mount } = mkCtx([], [], liveEmpty);
+        await vm.runInContext('paintV2raySubs()', ctx);
+        const html = mount.innerHTML;
+        check('FIX3 MATRIX3-1 a genuinely empty store still reads "No servers yet" (empty state kept)',
+          html.includes('No servers yet') && html.includes('0 servers'));
+      }
+      // Live wins: a refresh ran this session — persisted rows must
+      // not shadow the live ones.
+      {
+        const live = [
+          { id: 'builtin-darkpx', name: 'DarkPX', builtin: true, profiles: [{ id: 'live-1', name: 'LIVE-ONE', protocol: 'vless', security: 'tls', address: 'live.example.net', port: 443, ms: 42, error: null }], updatedAt, error: null, best: { name: 'LIVE-ONE', ms: 42 } },
+          { id: 'builtin-ermao', name: 'Ermao', builtin: true, profiles: [], updatedAt: null, error: null, best: null },
+        ];
+        const { ctx, mount } = mkCtx(
+          mkProfiles('builtin-darkpx', 'DarkPX', 12, 84),
+          [{ id: 'builtin-darkpx', name: 'DarkPX', updatedAt }],
+          live);
+        await vm.runInContext('paintV2raySubs()', ctx);
+        const html = mount.innerHTML;
+        check('FIX3 MATRIX3-1 a live refresh supersedes the persisted fallback (live row shown, persisted hidden)',
+          html.includes('LIVE-ONE') && !html.includes('DarkPX 1'));
+      }
+    }
+  }
+
   /* ---------- FIX-ROUND-1 (MATRIX-1..MATRIX-6) ---------- */
   // MATRIX-1: compact server rows + content-sized panels (no clip).
   const appCss = src('renderer/app.css');
