@@ -2874,7 +2874,11 @@ const trafficPoller = {
       }
       totals = this.parseClashTotals(r.text);
     } else {
-      r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:49201/debug/vars' }).catch(() => null);
+      /* BUILD 2063 (PattNG low): the session's metrics port is
+       * allocated per connect (app.js allocateMetricsPort);
+       * 49201 is only the pre-allocation fallback. */
+      const metricsPort = (typeof window !== 'undefined' && Number(window.__emberMetricsPort)) || 49201;
+      r = await apiPost('/api/net/fetch-text', { url: 'http://127.0.0.1:' + metricsPort + '/debug/vars' }).catch(() => null);
       if (!r || !r.ok) { this.noteFailure('endpoint'); return; }
       totals = this.parseTotals(r.text);
     }

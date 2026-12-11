@@ -170,7 +170,7 @@ const DEMO_PROFILES = [
  * renderer-consumed keys (the Xray config builder reads them) with
  * v2rayNG-matching defaults. */
 const SETTING_DEFAULTS = {
-  smartRouting: false, killSwitch: false, autoConnect: false,
+  killSwitch: false, autoConnect: false, // BUILD 2063 (H-4): smartRouting dead key removed (no consumer, no row)
   byedpiHop: false, dailyProblemReport: false, appLock: false,
   // BUILD 2048 (scan F-17/F-15e): dead keys sessionBudget /
   // batteryReport / leakTestOnConnect (zero readers — the live
@@ -199,6 +199,17 @@ const SETTING_DEFAULTS = {
   notifications: false, fragmentRandomGeometry: false,
   // BUILD 2063 (W-E, O-2): per-app routing, DEFAULT OFF (mirror main.js).
   perAppEnabled: false, perAppMode: 'exclude', perAppApps: [],
+  // BUILD 2063 (W-F, H-4/F-5/lows): engine-section switches now wired
+  // (mirror main.js). udpRelay/sniffHttp/sniffTls default ON = the
+  // pre-2063 emitted shape + v2rayNG; everything Ember-added OFF.
+  udpRelay: true, sniffHttp: true, sniffTls: true, sniffQuic: false,
+  sniffRouteOnly: false, blockQuic: false,
+  httpInbound: false, httpPort: 10811,
+  muxXudpConcurrency: 0, muxXudpProxyUdp443: 'reject',
+  poolEnabled: false, poolStrategy: 'leastPing', poolCount: 8,
+  poolSubId: '', poolCatchAll: true,
+  chainEnabled: false, chainProfileId: '',
+  serversSort: 'group', webdavUrl: '', webdavUser: '',
   // FIX-ROUND2: the owner's standing exception (Android 2151) —
   // the connected-but-blocked alert ships DEFAULT ON, unlike
   // every other Ember-added feature. Consumer: blockedWatcher
@@ -1283,7 +1294,7 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', fitS
  * source falls back to the plain "No tunnel." form, never an
  * invented one. */
 let mozillaAccountState = 'unknown'; // 'signed-in' | 'not-signed-in' | 'unknown' — set by the async account painters
-const OPTIONAL_FEATURE_KEYS = ['killSwitch', 'autoConnect', 'startOnBoot', 'closeToTray', 'smartRouting', 'byedpiHop', 'dailyProblemReport', 'appLock', 'subscriptionAutoUpdate', 'lanSharing', 'mux', 'fragment', 'fakeDns', 'dpiLabEnabled'];
+const OPTIONAL_FEATURE_KEYS = ['killSwitch', 'autoConnect', 'startOnBoot', 'closeToTray', 'byedpiHop', 'dailyProblemReport', 'appLock', 'subscriptionAutoUpdate', 'lanSharing', 'mux', 'fragment', 'fakeDns', 'dpiLabEnabled'];
 function disconnectedFooter() {
   const n = (store.profiles || []).length;
   const screen = (typeof currentScreen === 'string' && currentScreen) || 'home';
@@ -1897,7 +1908,57 @@ function perAppOpts() {
  * ride here; probe configs (ping / speed / DNS ping)
  * deliberately exclude them — a measurement must not be
  * steered by the rules it is measuring around. */
-function xrayConnectOpts(extra) {
+/* BUILD 2063 (F-5): balancer pool members for a connect —
+ * the fastest measured Xray profiles of the chosen
+ * subscription (settings.poolSubId, '' = the selected
+ * profile's subscription), capped by settings.poolCount.
+ * Fewer than 2 eligible members is a named connect error,
+ * never a silent single-outbound "pool". Default OFF. */
+function poolProfilesForConnect(profile) {
+  if (settingGet('poolEnabled') !== true) return null;
+  const subId = String(settingGet('poolSubId') || '') || (profile && profile.subId) || '';
+  const count = Math.max(2, Math.min(32, Number(settingGet('poolCount')) || 8));
+  const members = (store.profiles || [])
+    .filter(x => x && x.engine !== 'singbox' && !x.quarantined &&
+      (!profile || x.id !== profile.id) &&
+      (subId ? x.subId === subId : true))
+    .sort((a, b) => {
+      const ma = typeof a.ping === 'number' ? a.ping : Infinity;
+      const mb = typeof b.ping === 'number' ? b.ping : Infinity;
+      return ma - mb;
+    })
+    .slice(0, count);
+  if (members.length < 2) {
+    throw new Error('Balancer pool is on but only ' + members.length +
+      ' eligible Xray profile(s) are available' + (subId ? ' in the chosen subscription' : '') +
+      ' — update/ping a subscription first, pick another pool source in Settings, or turn the pool off.');
+  }
+  return { profiles: members, strategy: settingGet('poolStrategy') || 'leastPing' };
+}
+/* BUILD 2063 (F-5): the chain hop profile, or null. A hop
+ * that vanished / is sing-box / is the selected profile
+ * itself is a named connect error, never silently dropped. */
+function chainProfileForConnect(profile) {
+  if (settingGet('chainEnabled') !== true) return null;
+  const id = String(settingGet('chainProfileId') || '');
+  const hop = (store.profiles || []).find(x => x && x.id === id) || null;
+  if (!hop) throw new Error('Proxy chain is on but no hop profile is chosen — pick one in Settings (Routing) or turn the chain off.');
+  if (profile && hop.id === profile.id) throw new Error('Proxy chain hop cannot be the selected profile itself — pick a different hop in Settings.');
+  if (hop.engine === 'singbox') throw new Error('Chain hop "' + hop.name + '" runs on the sing-box core and cannot be an Xray chain hop — pick an Xray profile.');
+  if (hop.quarantined) throw new Error('Chain hop "' + hop.name + '" is quarantined — restore it on the Servers page or pick another hop.');
+  return hop;
+}
+/* BUILD 2063 (PattNG low): per-session metrics port — a
+ * random loopback port instead of the fixed 49201, so a
+ * second Ember/xray instance cannot collide with this
+ * session's accounting endpoint. The traffic poller reads
+ * window.__emberMetricsPort (controllers.js). */
+function allocateMetricsPort() {
+  const port = 20000 + Math.floor(Math.random() * 40000);
+  try { window.__emberMetricsPort = port; } catch {}
+  return port;
+}
+function xrayConnectOpts(extra, profile) {
   return Object.assign({
     remoteDns: settingGet('remoteDns'),
     domainStrategy: settingGet('domainStrategy'),
@@ -1917,6 +1978,21 @@ function xrayConnectOpts(extra) {
     customRules: customRulesList(), // BUILD 2063 (F-1)
     fragment: settingGet('fragment') ? { enabled: true, randomGeometry: !!settingGet('fragmentRandomGeometry') } : undefined,
     mux: settingGet('mux') === true,
+    // BUILD 2063 (W-F): H-4 switches + lows + F-5 pool/chain.
+    udpRelay: settingGet('udpRelay') !== false,
+    sniffHttp: settingGet('sniffHttp') !== false,
+    sniffTls: settingGet('sniffTls') !== false,
+    sniffQuic: settingGet('sniffQuic') === true,
+    sniffRouteOnly: settingGet('sniffRouteOnly') === true,
+    blockQuic: settingGet('blockQuic') === true,
+    httpInbound: settingGet('httpInbound') === true,
+    httpPort: Number(settingGet('httpPort')) || 10811,
+    muxXudpConcurrency: Number(settingGet('muxXudpConcurrency')) || 0,
+    muxXudpProxyUdp443: settingGet('muxXudpProxyUdp443') || 'reject',
+    metricsPort: allocateMetricsPort(),
+    pool: poolProfilesForConnect(profile || null),
+    poolCatchAll: settingGet('poolCatchAll') !== false,
+    chainProfile: chainProfileForConnect(profile || null),
   }, extra || {});
 }
 function singboxConnectOpts(extra) {
@@ -2000,7 +2076,7 @@ async function startV2rayDonorFace() {
       socksPort: (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort'),
       lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
       hop,
-    })); // BUILD 2063 (F-1)
+    }, p)); // BUILD 2063 (F-1/F-5)
     await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort')) });
   } catch (e) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
@@ -2299,17 +2375,27 @@ function wireTopbar() {
  * controller gate, a main-process side effect, or boot behaviour in
  * this file. Everything else is disabled-with-reason — never a
  * write-only switch (owner rule, UI-S-B1 task 3).
+ * BUILD 2063 (H-4): every disabled-with-reason branch was
+ * inventoried — the five real Settings rows (UDP relay,
+ * Sniff HTTP/TLS/QUIC, Block QUIC) are WIRED above; every
+ * other branch named a label absent from every template
+ * (unreachable backstop) and was REMOVED. The final
+ * fallthrough stays as a guard: an unknown future toggle
+ * disables with a reason instead of pretending to work.
  * ctx = { engineSection: bool, engine: <selected engine id> } for
  * rows inside the Settings .engine-section card. */
 function engineToggleBinding(l, engine) {
   if (engine === 'v2ray') {
     if (/^sniffing$/.test(l)) return { key: 'sniffing' };
-    if (/udp relay/.test(l)) return { disabled: 'The Xray SOCKS inbound always relays UDP in this build (buildXrayConfig sets udp:true) — no setting consumes a UDP-relay switch.' };
-    if (/sniff (http|tls|quic)/.test(l)) return { disabled: 'Per-protocol sniffing is not configurable: buildXrayConfig sniffs http+tls whenever sniffing is on, and QUIC sniffing is always off.' };
-    if (/block quic/.test(l)) return { disabled: 'No QUIC-blocking rule is emitted by the Xray config builder in this build.' };
-  }
-  if (engine === 'lantern' && /smart routing/.test(l)) {
-    return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
+    /* BUILD 2063 (H-4): the five dead engine-section toggles
+     * are wired to buildXrayConfig now (xrayConnectOpts). */
+    if (/udp relay/.test(l)) return { key: 'udpRelay' };
+    if (/sniff http/.test(l)) return { key: 'sniffHttp' };
+    if (/sniff tls/.test(l)) return { key: 'sniffTls' };
+    if (/sniff quic/.test(l)) return { key: 'sniffQuic' };
+    if (/route-only|route only/.test(l)) return { key: 'sniffRouteOnly' };
+    if (/block quic/.test(l)) return { key: 'blockQuic' };
+    if (/http inbound/.test(l)) return { key: 'httpInbound' };
   }
   // BUILD 2055 (WS3): the kill switch is wired — the driver at
   // the top of this file consumes settings.killSwitch (arm on a
@@ -2321,25 +2407,8 @@ function engineToggleBinding(l, engine) {
 function toggleBinding(label, ctx) {
   const l = label.toLowerCase();
   if (ctx && ctx.engineSection) return engineToggleBinding(l, ctx.engine);
-  if (currentScreen === 'lantern' && /smart routing/.test(l)) {
-    return { disabled: 'Smart routing is not in the host Lantern API allow-list yet.' };
-  }
-  // BUILD 2060 win-fresh / BUILD 2062 (appearance-C, M-1): the
-  // Mozilla page's WARP-as-backup switch and the Guardian "Use
-  // relay" switch have no consumer on Windows — WARP is
-  // Android-only, and the relay is part of the core tunnel. Both
-  // rows were REMOVED from the template in 2062 (a dead switch is
-  // worse than no switch); these branches stay as backstops so any
-  // future row with such a label is disabled with the true reason,
-  // never live.
-  if (/warp/.test(l)) return { disabled: 'WARP is Android-only — no WARP engine ships on Windows.' };
-  if (/use relay/.test(l)) return { disabled: 'The Guardian relay is part of the Mozilla core tunnel — there is no separate relay switch in this build.' };
   if (/start on boot|start with windows/.test(l)) return { key: 'startOnBoot' }; // BUILD 2062 (appearance/H-4): the sample's wording is "Start with Windows" 
   if (/close to tray/.test(l)) return { key: 'closeToTray' };
-  // Smart routing has NO consumer anywhere in the Windows shell
-  // or service (audit W11): an honest disabled-with-reason row,
-  // not a live write-only toggle. (The Lantern page's smart
-  // routing row is handled above with its own allow-list reason.)
   // BUILD 2055 (WS3): the kill switch DOES have a consumer now —
   // the driver at the top of this file reads settings.killSwitch
   // and arms/disarms the service's persistent rules by user
@@ -2354,14 +2423,6 @@ function toggleBinding(label, ctx) {
   if (/check for updates/.test(l)) return { key: 'updateCheckOnLaunch' };
   if (/^minimize to tray/.test(l)) return { key: 'closeToTray' };
   if (/^notifications$/.test(l)) return { key: 'notifications' };
-  /* BUILD 2062 (appearance/H-4): Usage analytics / Crash reports
-   * are STATEMENT rows, not controls — no telemetry or crash upload
-   * exists in this build (privacy law), so there is nothing to turn
-   * on. The toggle paints OFF with the reason, never a live switch
-   * that would promise a capability. */
-  if (/usage analytics/.test(l)) return { disabled: 'No usage data is collected or sent — there is no analytics switch to turn on.' };
-  if (/crash reports/.test(l)) return { disabled: 'No crash reports are collected or sent in this build.' };
-  if (/smart routing/.test(l)) return { disabled: 'Smart routing is not wired on Windows yet — nothing in the app consumes it.' };
   if (/daily problem report/.test(l)) return { key: 'dailyProblemReport' };
   if (/fakedns/.test(l)) return { key: 'fakeDns' };
   if (/sniffing/.test(l)) return { key: 'sniffing' };
@@ -2369,15 +2430,6 @@ function toggleBinding(label, ctx) {
   if (/share on lan/.test(l)) return { key: 'lanSharing' };
   if (/require username and password/.test(l)) return { custom: 'lanAuth' };
   if (/connect on startup|auto-connect/.test(l)) return { key: 'autoConnect' };
-  if (/auto-update/.test(l)) return { disabled: 'Updates are checked manually in this build — the updater has no background auto-update.' };
-  if (/speed in notification/.test(l)) return { disabled: 'The tray tooltip shows the protection state only; live speed is not measured on Windows yet.' };
-  if (/notification actions/.test(l)) return { disabled: 'Windows notifications are not part of this shell yet.' };
-  // BUILD 2048 (G2 reason-truth): account sign-in DOES exist in this
-  // shell since 2048E (the Mozilla in-app flow, with its own paste-the-
-  // success-address fallback on the Mozilla page) — the old reason
-  // ("no account sign-in in the shell yet") was STALE. The true claim
-  // is narrower: no consumer reads a browser-fallback setting.
-  if (/browser sign-in fallback/.test(l)) return { disabled: 'No browser-fallback setting is consumed in this build — Mozilla sign-in runs in the app\u2019s own sign-in view, with a paste-the-success-address fallback on the Mozilla page.' };
   /* BUILD 2062 (appearance/H-4): Auto-reconnect IS implemented now
    * (app.js auto-reconnect watcher: re-dials the same engine after
    * an unexpected drop, bounded by reconnectAttempts / delay) — the
@@ -2385,14 +2437,7 @@ function toggleBinding(label, ctx) {
    * "Reconnect automatically" binds the same key. */
   if (/^auto-reconnect/.test(l)) return { key: 'autoReconnect' };
   if (/^reconnect automatically/.test(l)) return { key: 'autoReconnect' };
-  // BUILD 2048 (G2 reason-truth): sing-box fragmentation is not a
-  // generic unknown — buildSingboxConfig emits no fragmentation
-  // option at all and no Settings key is consumed for it.
   if (/fragmentation \(sing-box\)/.test(l)) return { disabled: 'Fragmentation is not emitted by the sing-box config builder in this build (buildSingboxConfig has no fragmentation option) — no setting consumes this switch.' };
-  // BUILD 2048 (G2 reason-truth): the uTLS fingerprint IS real, but
-  // it is fixed per profile (the profile's fp, default chrome, in
-  // profiles.js) — nothing rotates it per session from a switch.
-  if (/rotate tls fingerprint/.test(l)) return { disabled: 'No fingerprint rotation is consumed in this build — the uTLS fingerprint is fixed per profile in profiles.js (the profile\u2019s fp, default chrome) and does not rotate per session.' };
   if (/session data budget/.test(l)) return { custom: 'sessionBudget' };
   if (/byedpi desync hop/.test(l)) return { key: 'byedpiHop' };
   /* BUILD 2062 (appearance/H-4, M-1): TLS fragmentation and Mux were
@@ -2401,13 +2446,7 @@ function toggleBinding(label, ctx) {
   if (/^tls fragmentation$/.test(l)) return { key: 'fragment' };
   if (/^mux$/.test(l)) return { key: 'mux' };
   if (/randomized fragment geometry/.test(l)) return { key: 'fragmentRandomGeometry' };
-  if (/block ads/.test(l)) return { disabled: 'No ad/tracker blocklist is consumed by the Xray config builder in this build.' };
-  if (/disable dns cache/.test(l)) return { disabled: 'Xray DNS cache control is not exposed by the config builder in this build.' };
-  if (/dns fallback/.test(l)) return { disabled: 'No separate fallback switch is consumed: the builder already appends Local DNS as the additional resolver.' };
-  if (/dedicated browser port/.test(l)) return { disabled: 'The Xray builder emits a single SOCKS inbound in this build — no separate browser port exists.' };
-  if (/require a login on this device/.test(l)) return { disabled: 'Loopback SOCKS auth is not emitted by the config builder in this build.' };
   if (/update on launch|refresh subscriptions when ember opens/.test(l)) return { key: 'subscriptionAutoUpdate' };
-  if (/smart groups/.test(l)) return { disabled: 'Smart groups are not implemented on Windows yet.' };
   return { disabled: 'No behaviour is bound to this switch in this build.' };
 }
 /* The LAN-auth toggle is DERIVED state, not a settings key: auth is
@@ -2603,6 +2642,118 @@ function injectRoutingRulesRow() {
   };
   panel.onclick = e => { if (e) e.stopPropagation(); };
 }
+
+/* BUILD 2063 (F-5): balancer pool + proxy chain panel in the
+ * Routing card (per-app / custom-rules injection shape,
+ * win-fresh solid panel). Both DEFAULT OFF. The pool is the
+ * fastest measured Xray profiles of the chosen subscription;
+ * the observatory probes each member through its own outbound
+ * (leastPing 3m / leastLoad burst 5m) — stated in the panel.
+ * The chain dials the selected profile (and pool members)
+ * through one hop profile. Applies on the next V2Ray connect;
+ * sing-box profiles cannot join either (named at connect). */
+function poolChainSummary() {
+  const bits = [];
+  bits.push(settingGet('poolEnabled') === true
+    ? 'Pool on · ' + (settingGet('poolStrategy') || 'leastPing') + ' · up to ' + (Number(settingGet('poolCount')) || 8)
+    : 'Pool off');
+  if (settingGet('chainEnabled') === true) {
+    const hop = (store.profiles || []).find(x => x && x.id === settingGet('chainProfileId'));
+    bits.push('Chain via ' + (hop ? hop.name : 'no hop chosen'));
+  }
+  return bits.join(' · ');
+}
+function injectPoolChainRow() {
+  const card = findCard('Routing');
+  if (!card || card.querySelector('#pool-chain-row')) return;
+  const row = document.createElement('div');
+  row.className = 'srow'; row.id = 'pool-chain-row';
+  row.innerHTML = '<div><div class="t">Balancer pool &amp; proxy chain</div>' +
+    '<div class="d">Balance across the fastest configs of a subscription, and/or dial through a hop config first</div></div>' +
+    '<span class="val" id="pool-chain-val" style="cursor:pointer"></span>';
+  card.appendChild(row);
+  const panel = document.createElement('div');
+  panel.id = 'pool-chain-panel';
+  panel.style.cssText = 'display:none;margin:8px 0 4px;border:1px solid var(--line2);border-radius:9px;padding:10px 12px';
+  card.appendChild(panel);
+  const paint = () => {
+    const val = row.querySelector('#pool-chain-val');
+    if (val) val.textContent = poolChainSummary() + ' ›';
+  };
+  paint();
+  const renderPanel = () => {
+    const poolOn = settingGet('poolEnabled') === true;
+    const strategy = settingGet('poolStrategy') || 'leastPing';
+    const count = Number(settingGet('poolCount')) || 8;
+    const chainOn = settingGet('chainEnabled') === true;
+    const hop = (store.profiles || []).find(x => x && x.id === settingGet('chainProfileId'));
+    const subId = String(settingGet('poolSubId') || '');
+    const subRec = (store.subscriptions || []).find(x => x && x.id === subId);
+    const stratChip = v => '<span class="pchip' + (strategy === v ? ' sel' : '') +
+      '" data-pool-strategy="' + v + '" style="cursor:pointer">' + v + '</span>';
+    panel.innerHTML =
+      '<div class="srow" style="justify-content:space-between;border-top:none"><div><div class="t">Balancer pool</div>' +
+      '<div class="d note">Fastest measured Xray configs of the source subscription. Health probes run through each member (leastPing every 3 min, leastLoad burst every 5 min).</div></div>' +
+      '<span class="tgl' + (poolOn ? ' on' : '') + '" id="pool-toggle" style="cursor:pointer"></span></div>' +
+      '<div class="pchips">' + stratChip('leastPing') + stratChip('leastLoad') + stratChip('random') + stratChip('roundRobin') + '</div>' +
+      '<div class="kv"><span class="k">Pool size</span><span class="v" id="pool-count" style="cursor:pointer">up to ' + count + ' ›</span></div>' +
+      '<div class="kv"><span class="k">Pool source</span><span class="v" id="pool-source" style="cursor:pointer">' +
+        esc(subId ? (subRec ? subRec.name : subId) : 'Selected config\'s subscription') + ' ›</span></div>' +
+      '<div class="srow" style="justify-content:space-between"><div><div class="t">Pool carries all traffic</div>' +
+      '<div class="d note">Off = the pool serves only routing rules with a balancer tag; the selected config carries the rest.</div></div>' +
+      '<span class="tgl' + (settingGet('poolCatchAll') !== false ? ' on' : '') + '" id="pool-catchall" style="cursor:pointer"></span></div>' +
+      '<div class="srow" style="justify-content:space-between"><div><div class="t">Proxy chain</div>' +
+      '<div class="d note">Dial the selected config (and pool members) through one hop config first.</div></div>' +
+      '<span class="tgl' + (chainOn ? ' on' : '') + '" id="chain-toggle" style="cursor:pointer"></span></div>' +
+      '<div class="kv"><span class="k">Hop config</span><span class="v" id="chain-hop" style="cursor:pointer">' +
+        esc(hop ? hop.name : 'Not chosen') + ' ›</span></div>' +
+      '<div class="note" style="margin-top:8px">Applies on the next V2Ray connect. Rules with a balancer tag resolve to this pool. ' +
+      'Sing-box configs cannot join the pool or be the hop. Nothing is left behind after quit.</div>';
+    const rerender = () => { paint(); renderPanel(); };
+    panel.querySelector('#pool-toggle').onclick = async () => {
+      await persistSetting('poolEnabled', !poolOn); rerender();
+      showSvcNote('Balancer pool ' + (!poolOn ? 'on' : 'off') + ' — applies on the next V2Ray connect.');
+    };
+    panel.querySelectorAll('[data-pool-strategy]').forEach(chip => {
+      chip.onclick = async () => { await persistSetting('poolStrategy', chip.getAttribute('data-pool-strategy')); rerender(); };
+    });
+    panel.querySelector('#pool-count').onclick = async () => {
+      const opts = [2, 4, 8, 16, 32];
+      const next = opts[(opts.indexOf(count) + 1) % opts.length] || 8;
+      await persistSetting('poolCount', next); rerender();
+    };
+    panel.querySelector('#pool-source').onclick = e => {
+      const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+      const subs = S && S.allSubscriptions ? S.allSubscriptions() : (store.subscriptions || []);
+      const items = [{ label: "Selected config's subscription", fn: async () => { await persistSetting('poolSubId', ''); rerender(); } }]
+        .concat(subs.map(sub => ({ label: sub.name, fn: async () => { await persistSetting('poolSubId', sub.id); rerender(); } })));
+      showMenu(e.currentTarget, items);
+    };
+    panel.querySelector('#pool-catchall').onclick = async () => {
+      await persistSetting('poolCatchAll', settingGet('poolCatchAll') === false); rerender();
+    };
+    panel.querySelector('#chain-toggle').onclick = async () => {
+      await persistSetting('chainEnabled', !chainOn); rerender();
+      showSvcNote('Proxy chain ' + (!chainOn ? 'on' : 'off') + ' — applies on the next V2Ray connect.');
+    };
+    panel.querySelector('#chain-hop').onclick = e => {
+      const candidates = (store.profiles || []).filter(x => x && x.engine !== 'singbox' && !x.quarantined).slice(0, 40);
+      if (!candidates.length) { showSvcError(new Error('No Xray configs available to be the hop — import one on the Servers page first.')); return; }
+      showMenu(e.currentTarget, candidates.map(x => ({
+        label: x.name + ' (' + (x.protocol || '?') + ')',
+        fn: async () => { await persistSetting('chainProfileId', x.id); rerender(); },
+      })));
+    };
+  };
+  row.style.cursor = 'pointer';
+  row.onclick = e => {
+    if (e && e.target && e.target.closest && e.target.closest('#pool-chain-panel')) return;
+    const open = panel.style.display !== 'none';
+    panel.style.display = open ? 'none' : 'block';
+    if (!open) renderPanel();
+  };
+  panel.onclick = e => { if (e) e.stopPropagation(); };
+}
 function openRoutingRulesEditor() {
   gotoSettingsCard('Routing');
   setTimeout(() => {
@@ -2659,7 +2810,7 @@ function renderRoutingPanel(panel, paintSummary) {
       '</select></label>' +
       '<label class="note" id="cr-balancer-wrap" style="' + (dest === 'balancer' ? '' : 'display:none') +
       '">Balancer tag<input class="fieldbox" id="cr-balancer" value="' + escAttr(r.balancerTag || '') + '" placeholder="pool-1" autocomplete="off">' +
-      '<span class="note">Single-outbound pool for now — routes via proxy until balancer pools land.</span></label>' +
+      '<span class="note">Resolves to the balancer pool below when the pool is on; with the pool off it routes via the selected profile.</span></label>' +
       '<label class="note">Domains, one per line (bare = suffix; full: / keyword: / regexp: / geosite:)' +
       '<textarea class="fieldbox" id="cr-domain" rows="3" style="width:100%" placeholder="ads.example.com&#10;geosite:category-ads-all">' +
       esc(lines(r.domain)) + '</textarea></label>' +
@@ -2668,7 +2819,7 @@ function renderRoutingPanel(panel, paintSummary) {
       esc(lines(r.ip)) + '</textarea></label>' +
       '<label class="note">Ports (443, 80,443, 1000-2000)<input class="fieldbox" id="cr-port" value="' +
       escAttr(r.port || '') + '" placeholder="8443" autocomplete="off"></label>' +
-      '<label class="note">Inbound tag (only socks-in exists)<input class="fieldbox" id="cr-inbound" value="' +
+      '<label class="note">Inbound tag (socks-in, or http-in with the HTTP inbound on)<input class="fieldbox" id="cr-inbound" value="' +
       escAttr((r.inboundTag || []).join(', ')) + '" placeholder="socks-in" autocomplete="off"></label>' +
       '<div class="note">Network<div class="pchips">' + chip('network', 'tcp', 'TCP') + chip('network', 'udp', 'UDP') + '</div></div>' +
       '<div class="note">Sniffed protocol<div class="pchips">' +
@@ -3253,12 +3404,19 @@ function makeToggle(valEl, key) {
  * Every row is either bound to a real consumer (the same bindings
  * the engine pages use) or disabled-with-reason. No fiction. */
 const ENGINE_SECTION_ROWS = {
-  /* BUILD 2062 (appearance/H-4, M-1): the v2ray engine section kept
-   * five dead toggles (UDP relay, Sniff HTTP/TLS/QUIC, Block QUIC)
-   * and a dead Tunnel-bridge val — all disabled-with-reason, none
-   * with a consumer. Removed; Sniffing is the only live row. */
+  /* BUILD 2063 (H-4): the five formerly-dead toggles are wired
+   * to buildXrayConfig (xrayConnectOpts) and return as live
+   * rows; route-only + HTTP inbound join them (PattNG lows).
+   * The dead Tunnel-bridge val stays removed (no consumer). */
   v2ray: [
-    { t: 'Sniffing', d: 'http / tls · QUIC sniffing off', type: 'tgl' },
+    { t: 'Sniffing', d: 'Sniff the destination of each connection', type: 'tgl' },
+    { t: 'UDP relay', d: 'Relay UDP through the selected server', type: 'tgl' },
+    { t: 'Sniff HTTP', d: 'Sniff HTTP host headers', type: 'tgl' },
+    { t: 'Sniff TLS', d: 'Sniff TLS SNI', type: 'tgl' },
+    { t: 'Sniff QUIC', d: 'Sniff QUIC — off by default', type: 'tgl' },
+    { t: 'Sniff route-only', d: 'Sniff for routing only, never rewrite the destination', type: 'tgl' },
+    { t: 'Block QUIC', d: 'Block all UDP/443 so apps fall back to TCP', type: 'tgl' },
+    { t: 'HTTP inbound', d: 'Also listen for HTTP proxy clients on the HTTP port (Advanced)', type: 'tgl' },
   ],
   mozilla: [
     { t: 'Core', d: 'Bundled Mozilla core (firefox-vpn-core)', type: 'val', val: 'Bundled', act: 'info' },
@@ -3943,7 +4101,7 @@ async function wireAppLockRows() {
     wrap.innerHTML =
       '<div class="srow"><div><div class="t">Lock PIN</div><div class="d">Set or change the app-lock PIN — only its SHA-256 hash is kept, in the vault</div></div><span class="val" id="pin-set-val">Set ›</span></div>' +
       '<div class="srow"><div><div class="t">Remove PIN</div><div class="d">Remove the PIN and turn the app lock off</div></div><span class="val" id="pin-remove-val">›</span></div>' +
-      '<div class="srow"><div><div class="t">Fingerprint / face unlock</div><div class="d">Biometric unlock</div></div><span class="val" id="pin-bio-val">›</span></div>';
+      ''; // BUILD 2063 (H-4): Fingerprint/face row removed — no biometric backend exists; a disabled row is not a feature
     row.after(wrap);
     const setVal = wrap.querySelector('#pin-set-val');
     setVal.style.cursor = 'pointer';
@@ -3969,8 +4127,6 @@ async function wireAppLockRows() {
       } catch (e) { showSvcError(e); }
     };
     bindSrowValRow(remVal.closest('.srow'), remVal, () => { if (remVal.onclick) remVal.onclick(); });
-    disableWithReason(wrap.querySelector('#pin-bio-val'),
-      'Windows Hello biometrics are not wired in this shell — the PIN is the unlock method here.');
   }
   await paint();
 }
@@ -4616,8 +4772,61 @@ function markLocalDnsSelection() {
     c.classList.toggle('sel', on); c.classList.remove('fill');
   });
 }
+
+/* BUILD 2063 (W-F lows): Advanced-card rows for the HTTP
+ * inbound port + mux xudp fields (injected, win-fresh srow
+ * shape) so no settings key is write-only. */
+function injectAdvancedRows() {
+  const card = findCard('Advanced');
+  if (!card || card.querySelector('#http-port-row')) return;
+  const mkRow = (id, title, desc) => {
+    const row = document.createElement('div');
+    row.className = 'srow'; row.id = id;
+    row.innerHTML = '<div><div class="t">' + title + '</div><div class="d">' + desc + '</div></div>' +
+      '<span class="val" style="cursor:pointer"></span>';
+    card.appendChild(row);
+    return row;
+  };
+  const httpRow = mkRow('http-port-row', 'HTTP inbound port', 'Port for HTTP proxy clients when the HTTP inbound is on (Engine section)');
+  const paintHttp = () => { httpRow.querySelector('.val').textContent = (Number(settingGet('httpPort')) || 10811) + ' ›'; };
+  paintHttp();
+  httpRow.style.cursor = 'pointer';
+  httpRow.onclick = async () => {
+    const v = await emberPrompt('HTTP inbound port (1024-65535, not the SOCKS port):', String(Number(settingGet('httpPort')) || 10811));
+    if (v == null) return;
+    const port = Number(v);
+    if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === (Number(settingGet('socksPort')) || 10808)) {
+      showSvcError(new Error('HTTP inbound port must be 1024-65535 and different from the SOCKS port.'));
+      return;
+    }
+    await persistSetting('httpPort', port); paintHttp();
+    showSvcNote('HTTP inbound port ' + port + ' — applies on the next V2Ray connect.');
+  };
+  const xudpRow = mkRow('mux-xudp-row', 'Mux xudp concurrency', 'UDP multiplexing concurrency when Mux is on (0 = core default)');
+  const paintXudp = () => { xudpRow.querySelector('.val').textContent = (Number(settingGet('muxXudpConcurrency')) || 0) + ' ›'; };
+  paintXudp();
+  xudpRow.style.cursor = 'pointer';
+  xudpRow.onclick = async () => {
+    const opts = [0, 4, 8, 16, 32];
+    const cur = Number(settingGet('muxXudpConcurrency')) || 0;
+    await persistSetting('muxXudpConcurrency', opts[(opts.indexOf(cur) + 1) % opts.length] || 0);
+    paintXudp();
+  };
+  const udp443Row = mkRow('mux-udp443-row', 'Mux UDP/443 handling', 'What mux does with UDP/443 (QUIC) when Mux is on');
+  const paint443 = () => { udp443Row.querySelector('.val').textContent = (settingGet('muxXudpProxyUdp443') || 'reject') + ' ›'; };
+  paint443();
+  udp443Row.style.cursor = 'pointer';
+  udp443Row.onclick = async () => {
+    const opts = ['reject', 'allow', 'skip'];
+    const cur = settingGet('muxXudpProxyUdp443') || 'reject';
+    await persistSetting('muxXudpProxyUdp443', opts[(opts.indexOf(cur) + 1) % opts.length]);
+    paint443();
+  };
+}
 function wireSettingsPage() {
   injectRoutingRulesRow(); // BUILD 2063 (F-1): custom-rules row + editor in the Routing card
+  injectPoolChainRow(); // BUILD 2063 (F-5): balancer pool + proxy chain panel
+  injectAdvancedRows(); // BUILD 2063 (W-F): HTTP port + mux xudp rows
   // BUILD 2047 (item 4): wireEngineSection is NOT called here any
   // more — see wireControls. Calling it here rebuilt the engine
   // section after wireToggles and killed its toggle bindings.
@@ -4719,7 +4928,7 @@ function wireSettingsPage() {
   });
   /* --- chevron .val rows, per card --- */
   document.querySelectorAll('#app .srow').forEach(row => {
-    if (row.id === 'custom-rules-row') return; // BUILD 2063 (F-1): self-wired by injectRoutingRulesRow
+    if (['custom-rules-row', 'pool-chain-row', 'http-port-row', 'mux-xudp-row', 'mux-udp443-row'].includes(row.id)) return; // BUILD 2063 (F-1/F-5/W-F): self-wired injected rows
     if (row.closest('.engine-section')) return; // wired by wireEngineSection
     const card = cardTitleOf(row);
     if (card === 'DPI Lab' || card === 'Logs') return; // dedicated wiring below
@@ -4731,7 +4940,7 @@ function wireSettingsPage() {
      * the row was a dead control. Only this row falls back to
      * .pval: the other .pval rows (Language, Theme, Version, …)
      * are inert display values by design and stay unwired. */
-    const val = row.querySelector('.val') || ((l === 'show connection log' || l === 'split tunneling') ? row.querySelector('.pval') : null); // BUILD 2063 (O-2): split row carries .pval
+    const val = row.querySelector('.val') || ((l === 'show connection log' || l === 'split tunneling' || l === 'window behaviour') ? row.querySelector('.pval') : null); // BUILD 2063 (O-2/W-F): these rows carry .pval
     if (!val || val.querySelector('.tgl') || val.querySelector('.pchip') || val.querySelector('.fieldbox') || val.querySelector('input')) return;
     const dis = r => disableWithReason(val, r);
     // FIX-ROUND3: go() binds BOTH the .val control and the whole
@@ -4749,9 +4958,18 @@ function wireSettingsPage() {
         run();
       };
     };
-    if (/language/.test(l)) dis('English only in this build — the whole app is English by the owner\u2019s ruling.');
+    /* BUILD 2063 (H-4): every dis() branch below was inventoried —
+     * each named a label absent from every template (unreachable
+     * backstop, several with now-false reasons: fragment/mux/HTTP
+     * inbound all exist) and was REMOVED. Real rows are wired;
+     * statement rows (Language/Theme/Version) carry no .val and
+     * stay display-only. The final chevron guard remains. */
+    if (/window behaviour/.test(l)) {
+      const paintWb = () => { val.textContent = (settingGet('closeToTray') === true ? 'Minimize to tray' : 'Close app') + ' ›'; };
+      paintWb();
+      go(async () => { await persistSetting('closeToTray', settingGet('closeToTray') !== true); paintWb(); render(); });
+    }
     else if (/check for updates/.test(l)) go(checkUpdate);
-    else if (/update channel/.test(l)) dis('Only the stable channel exists: the updater reads the GitHub releases list for the newest Windows build.');
     else if (/split tunneling|per-app routing/.test(l)) {
       // BUILD 2063 (W-E, O-2): live per-app panel (win-fresh
       // styled, injected under the row). Default OFF.
@@ -4786,19 +5004,10 @@ function wireSettingsPage() {
         val.textContent = mtuLabel(next) + ' ›';
       });
     }
-    else if (/fallback chain/.test(l)) dis('No fallback-chain engine exists on Windows yet.');
-    else if (/custom chains/.test(l)) dis('Arbitrary custom chains are not implemented on Windows yet — the only chain that exists is the fixed ByeDPI desync hop (Advanced card).');
-    else if (/leak test/.test(l)) dis('The leak test is not implemented on Windows yet — no probe is wired.');
-    else if (/filtering probe/.test(l)) dis('The filtering probe is not implemented on Windows yet.');
     else if (/logs/.test(l) && card === 'Automation & diagnostics') go(() => { location.hash = '#/logs'; });
     else if (/show connection log/.test(l)) go(() => { location.hash = '#/logs'; });
     else if (/app lock/.test(l)) { /* wired by wireAppLockRows below */ }
-    else if (/sync via github/.test(l)) dis('GitHub sync is not implemented on Windows yet.');
     else if (/settings vault/.test(l)) { /* static status text, not a control */ }
-    else if (/battery usage report/.test(l)) dis('Battery reporting is an Android concept; no Windows consumer exists.');
-    else if (/dns group/.test(l)) dis('Per-group DNS rules are not consumed by the config builder in this build.');
-    else if (/local socks port/.test(l)) dis('The SOCKS port is pinned to 10808 in this build — the TUN bridge and core verification use the same port.');
-    else if (/local http port/.test(l)) dis('The config builder emits no HTTP inbound in this build.');
     else if (/domain strategy/.test(l)) {
       val.textContent = settingGet('domainStrategy') + ' ›';
       val.style.cursor = 'pointer';
@@ -4815,16 +5024,7 @@ function wireSettingsPage() {
     }
     else if (/custom rules/.test(l)) go(() => openRoutingRulesEditor()); // BUILD 2063 (F-1)
     else if (/direct domains|direct ips|blocked domains|proxied domains/.test(l)) go(() => openRoutingRulesEditor()); // BUILD 2063 (F-1): facets of the same editor
-    else if (/fragment packets|fragment length|fragment interval/.test(l)) dis('Fragmentation is not emitted by the Xray config builder in this build.');
     else if (/byedpi strategy/.test(l)) go(() => gotoSettingsCard('DPI Lab'));
-    else if (/mux concurrency/.test(l)) dis('Mux is not emitted by the config builder in this build.');
-    else if (/sudoku/.test(l)) dis('sudokubox runs Sudoku protocol profiles from Servers; it has no standalone settings surface.');
-    else if (/gecko packet sizes/.test(l)) dis('Hysteria2 packet-size shaping is not consumed on Windows yet.');
-    else if (/sni spoof rules/.test(l)) dis('SNI spoofing rules are not consumed by the config builder in this build.');
-    else if (/excluded exit countries/.test(l)) dis('Exit-country exclusion is not consumed by any dialer on Windows yet.');
-    else if (/fallback groups/.test(l)) dis('Fallback groups are not implemented on Windows yet.');
-    else if (/delay test timeout/.test(l)) dis('The ping timeout is fixed at 3 s in this build.');
-    else if (/health test interval/.test(l)) dis('Scheduled health tests are not implemented on Windows yet.');
     else if (/reconnect delay/.test(l)) {
       // BUILD 2062 (appearance/H-4): live — cycles 5/10/30/60 s.
       const opts = [5, 10, 30, 60];
@@ -4878,7 +5078,6 @@ function wireSettingsPage() {
         showSvcNote('LAN password ' + (p ? 'saved to the vault' : 'cleared') + ' — applies on the next V2Ray connect.');
       });
     }
-    else if (/browser port/.test(l)) dis('No browser-port inbound exists in this build.');
     else if (/^subscriptions$/.test(l)) go(() => { location.hash = '#/servers'; });
     else if (/subscription refresh interval/.test(l)) {
       // UI-S-B2 task 5: cycle 6/12/24/48 h (settings.subRefreshHours).
@@ -4933,11 +5132,6 @@ function wireSettingsPage() {
       // same menu (still anchored to .val).
       bindSrowValRow(row, val, openBackupMenu);
     }
-    else if (/traffic history|traffic chart/.test(l)) dis('Per-config traffic counters are live on the Servers page (polled from the connected core); a history chart is not drawn on Windows yet.');
-    else if (/smart group rules/.test(l)) dis('Smart groups are not implemented on Windows yet.');
-    else if (/provider dns for servers/.test(l)) dis('Server addresses are resolved by the core; no separate provider-DNS setting is consumed.');
-    else if (/stall failover window/.test(l)) dis('Stall failover is an Android feature; it does not exist on Windows yet.');
-    else if (/scheduled test interval/.test(l)) dis('Scheduled tests are not implemented on Windows yet.');
     else if (/quarantine/.test(l)) {
       // BUILD 2047 (item 4): this row was mis-bound as the
       // sweepAutoCut TOGGLE (UI-S-B2 task 4) — a row labelled
@@ -4955,11 +5149,7 @@ function wireSettingsPage() {
       // strategy scan (Senpai) — this row opens that card.
       go(() => gotoSettingsCard('DPI Lab'));
     }
-    else if (/guided diagnosis/.test(l)) dis('The diagnosis ladder is not implemented on Windows yet.');
     else if (/ralysnd ember for windows/.test(l)) { if (meta.version) val.textContent = meta.version; }
-    else if (/built by/.test(l)) dis('Nothing to open here.');
-    else if (/licences/.test(l)) dis('The licence list is not bundled in this build.');
-    else if (/diagnostics/.test(l)) dis('No guided diagnostics ladder exists on Windows yet — the diagnostics that do exist are the Logs page and the problem report (Automation & diagnostics card).');
     else if (val.querySelector('.chev') || /›/.test(val.textContent)) dis('Nothing to open here in this build.');
   });
   /* --- dedicated cards --- */
@@ -5009,9 +5199,22 @@ const REPORT_SECRET_KEY_RE = /pass|secret|token|key|hwid/i;
  * lines" block (the general tail, access class capped). Entries
  * are renderer {ts, line} objects or plain host strings (the
  * service.log tail's lines bear their own ISO prefix). */
+/* BUILD 2063 (M-5): log sections are NOT verbatim any more —
+ * destination hosts/IPs and credential-shaped tokens are
+ * scrubbed before a line enters the report, so the Settings
+ * copy can honestly say names/types only. Engine error words,
+ * timestamps and ports survive; who the user connected to
+ * does not. */
+function scrubReportLogLine(text) {
+  return String(text || '')
+    .replace(/\b(?:[a-z][a-z0-9+.-]*):\/\/[^\s'"]+/gi, '[url]')
+    .replace(/\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b/g, '[ip]')
+    .replace(/\b(?:[a-z0-9-]+\.)+(?:com|net|org|io|ir|de|nl|us|uk|fr|fi|sg|jp|cn|ru|info|xyz|top|site|online|dev|app|me|co|eu|se|ch|at|pl|tr|ae|qa|in|br|ca|au|es|it|no|dk|cz|ro|hu|bg|hr|sk|si|lt|lv|ee|gr|pt|be|ie|nz|za|mx|ar|cl|pe|kr|tw|hk|my|id|th|vn|ph|pk|bd|lk|np|af|iq|sa|kw|om|bh|jo|lb|eg|ng|ke|gh|ma|dz|tn|ly|sd|et|tz|ug|ao|mz|zm|zw|bw|na|mu|sc|mv|bt|mm|kh|la|bn|mn|kz|uz|tm|kg|tj|az|ge|am|by|ua|md|rs|ba|me|mk|al|is|lu|mt|cy|li|mc|ad|sm|va|gg|je|im|fo|gl|sj|ax|fk|gi|sh|io|ac|sh)\b(?::\d+)?/gi, '[host]')
+    .replace(/\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi, '[uuid]');
+}
 function reportLogLineText(e) {
-  if (typeof e === 'string') return e;
-  return new Date(e.ts).toISOString() + '  ' + e.line;
+  if (typeof e === 'string') return scrubReportLogLine(e);
+  return new Date(e.ts).toISOString() + '  ' + scrubReportLogLine(e.line);
 }
 function pushReportLogSection(lines, title, problems, recent) {
   lines.push('--- ' + title + ' ---');
@@ -5512,8 +5715,16 @@ function renderServersPage() {
     wrap.appendChild(panel);
     return;
   }
+  /* BUILD 2063 (PattNG low): sort-by-result — 'fastest' orders
+   * each group by measured ms (unmeasured last, stable); the
+   * choice persists in settings.serversSort (FILTER menu). */
+  const sortFastest = settingGet('serversSort') === 'fastest';
   const groups = serverGroups().map(g => ({ ...g, profiles: g.profiles.filter(passFilters) }))
-    .filter(g => g.profiles.length);
+    .filter(g => g.profiles.length)
+    .map(g => sortFastest ? { ...g, profiles: g.profiles.slice().sort((a, b) => {
+      const ma = serverRowMs(a), mb = serverRowMs(b);
+      return (ma == null ? Infinity : ma) - (mb == null ? Infinity : mb);
+    }) } : g);
   if (!groups.length) {
     const empty = document.createElement('div');
     empty.className = 'panel';
@@ -5621,7 +5832,12 @@ function wireServersPage() {
   document.querySelectorAll('[data-act="filter"]').forEach(b => {
     b.style.cursor = 'pointer';
     b.onclick = () => {
-      const items = [{ label: 'All protocols', fn: () => { serversFilter = 'all'; renderServersPage(); } }];
+      const items = [
+        { label: 'Sort: subscription order' + (settingGet('serversSort') !== 'fastest' ? ' ✓' : ''),
+          fn: async () => { await persistSetting('serversSort', 'group'); renderServersPage(); } },
+        { label: 'Sort: fastest first' + (settingGet('serversSort') === 'fastest' ? ' ✓' : ''),
+          fn: async () => { await persistSetting('serversSort', 'fastest'); renderServersPage(); } },
+        { label: 'All protocols', fn: () => { serversFilter = 'all'; renderServersPage(); } }];
       for (const [label, key] of [['VLESS', 'vless'], ['VMess', 'vmess'], ['Trojan', 'trojan'], ['Shadowsocks', 'ss'], ['Hysteria2', 'hysteria2']]) {
         items.push({ label, fn: () => { serversFilter = key; renderServersPage(); } });
       }
@@ -5823,7 +6039,7 @@ function paintGuardianPanel(st, test) {
   if (st) {
     set('guardian-last-test', measured ? (new Date(measured.at).toLocaleTimeString() + ' · ' + measured.total_ms + ' ms') : (st.pass_expires_at ? 'Pass expires ' + new Date(st.pass_expires_at * 1000).toLocaleString() : 'Not tested yet'));
     set('guardian-status', measured ? (measured.ok ? 'Reachable' : 'Failed: ' + (measured.error || measured.error_code || 'unknown error')) : 'Not tested');
-    set('guardian-route', measured && measured.ok ? ('451 relay' + (measured.exit_country ? ' · ' + measured.exit_country : '') + (measured.exit_city ? ' / ' + measured.exit_city : '')) : '—');
+    set('guardian-route', measured && measured.ok ? ('Guardian relay' + (measured.exit_country ? ' · ' + measured.exit_country : '') + (measured.exit_city ? ' / ' + measured.exit_city : '')) : '—');
     set('guardian-hops', measured && measured.ok ? 'Multi-hop' : '—');
   } else {
     set('guardian-last-test', 'Not tested yet');
@@ -5891,7 +6107,7 @@ function wireAccountPage() {
     await persistProfiles();
     showSvcNote('Session stats cleared.');
   });
-  dis('account-change-password', 'There is no Ember account password on this machine — sign-in lives in the Mozilla core.');
+  /* BUILD 2063 (H-4): account-change-password disabled branch removed — no such control exists in any template. */
   /* BUILD 2062 (appearance-C, M-1): "Sign out everywhere" REMOVED —
    * no FxA token-revocation surface exists anywhere in the shell or
    * the core API (sign-in tokens live in the core; the only sign-out
@@ -5933,7 +6149,7 @@ async function paintAccountMozilla() {
       const fresh = window.EmberControllers.mozillaPassFreshEnough(exp, Date.now());
       set(note, 'Signed in via the Mozilla core — Guardian pass ' + (exp ? (fresh ? 'fresh.' : 'not fresh yet.') : 'state not reported by the core.'));
       set(sub, 'Mozilla VPN');
-      set(relay, '451 relay');
+      set(relay, 'Guardian relay'); // BUILD 2063 (M-2): no baked relay count — the core does not report one here
     } else {
       pill.className = 'pill';
       set(pillTxt, 'Not signed in');
@@ -6803,7 +7019,7 @@ async function toggleConnect(engine) {
             socksPort: (c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
             lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
             hop,
-          })); // BUILD 2063 (F-1)
+          }, p)); // BUILD 2063 (F-1/F-5)
           await c.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts((c.cfg && c.cfg.socksPort) || settingGet('socksPort')) });
         } catch (e) {
           if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }

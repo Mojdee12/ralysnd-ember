@@ -511,7 +511,7 @@ const DEFAULT_STATE = {
   selectedProfileId: null,
   settings: {
     // Every Ember-added feature ships DEFAULT OFF (owner law).
-    smartRouting: false, killSwitch: false, autoConnect: false,
+    killSwitch: false, autoConnect: false, // BUILD 2063 (H-4): smartRouting dead key removed
     byedpiHop: false, dailyProblemReport: false, appLock: false,
     connectedButBlocked: true, // consumer: app.js blockedWatcher (owner's 2151 exception — DEFAULT ON)
     // BUILD 2048 (scan F-17/F-15e): the dead keys sessionBudget /
@@ -568,6 +568,17 @@ const DEFAULT_STATE = {
     subRefreshHours: 24,        // consumer: app.js boot subscription refresh interval
     hwid: '',                   // consumer: app.js importSubscription (default x-hwid for new subscriptions; per-subscription hwid wins)
     globalShortcut: false,      // consumer: main applyShortcut (Ctrl+Alt+E toggles connect) + app.js onShortcutToggle
+    // BUILD 2063 (W-F, H-4/F-5/lows): mirror of app.js SETTING_DEFAULTS.
+    udpRelay: true,             // consumer: profiles.js buildXrayConfig socksSettings.udp (ON = v2rayNG + pre-2063 shape)
+    sniffHttp: true, sniffTls: true, sniffQuic: false, // consumer: buildXrayConfig sniffing destOverride (QUIC OFF per owner ruling)
+    sniffRouteOnly: false,      // consumer: buildXrayConfig sniffing.routeOnly; DEFAULT OFF
+    blockQuic: false,           // consumer: buildXrayConfig UDP/443 -> block rule; DEFAULT OFF
+    httpInbound: false, httpPort: 10811, // consumer: buildXrayConfig HTTP inbound; DEFAULT OFF
+    muxXudpConcurrency: 0, muxXudpProxyUdp443: 'reject', // consumer: buildXrayConfig mux/multiplex xudp fields (mux itself DEFAULT OFF)
+    poolEnabled: false, poolStrategy: 'leastPing', poolCount: 8, poolSubId: '', poolCatchAll: true, // consumer: app.js poolProfilesForConnect -> buildXrayConfig opts.pool; DEFAULT OFF
+    chainEnabled: false, chainProfileId: '', // consumer: app.js chainProfileForConnect -> opts.chainProfile; DEFAULT OFF
+    serversSort: 'group',       // consumer: app.js renderServersPage ('group' | 'fastest'), persisted sort choice
+    webdavUrl: '', webdavUser: '', // consumer: app.js WebDAV backup (password is vault-only 'webdavPass', never a settings key)
   },
   engineSettings: {},      // per-engine bags, all feature flags default OFF
   lantern: { privateServers: [], selectedServer: null },
@@ -590,6 +601,7 @@ function loadState() {
    * state here, so no stale dead key survives a load+save. */
   delete stateCache.settings.sweepAutoCut;
   delete stateCache.settings.sweepThreshold;
+  delete stateCache.settings.smartRouting; // BUILD 2063 (H-4): dead key, no consumer
   /* BUILD 2063 (C-2): migrate the pre-2063 DNS default literal to
    * the v2rayNG-verbatim one — ONLY when it is held as the default
    * pairing (dnsPreset 'google'/absent). An explicit custom choice
