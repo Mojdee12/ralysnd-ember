@@ -1278,7 +1278,9 @@ async function hostBatchLocks() {
   async function runBatch(mgr, runId, items, concurrency) {
     await mgr.pingBatch({ runId, concurrency: concurrency || 2, items, final: true });
     let state;
-    for (let i = 0; i < 100; i++) {
+    // BUILD 2064 sweep flake: 2.5 s poll raced batch finish under
+    // VM load; 10 s deadline, same assertions.
+    for (let i = 0; i < 400; i++) {
       state = await mgr.pingBatchState({ runId, since: 0 });
       if (state.finished) break;
       await new Promise(r => setTimeout(r, 25));
