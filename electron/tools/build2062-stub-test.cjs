@@ -938,6 +938,197 @@ function loadSubs(stub) {
   check('H-9 bypass-iran emits geoip:ir + geosite:ir rules (the files the chain ships)', /geoip:ir/.test(src('renderer/profiles.js')) && /geosite:ir/.test(src('renderer/profiles.js')));
   }
 
+  /* ---------- FIX-ROUND-1 (C-1/C-2/C-3 + W-9): vault write discipline ---------- */
+  // Host side (main.js): bulk writes + corrupt-vault fail-safe, functional
+  // against a fake safeStorage + a real temp userData dir.
+  const vaultTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-vault-'));
+  try {
+    const vaultStart = mainSrc.indexOf('/* ---------- secrets (safeStorage) ---------- */');
+    const vaultEnd = mainSrc.indexOf('/* ---------- updater (pinned guard from build 2040) ---------- */');
+    check('FIX vault block extractable from main.js', vaultStart >= 0 && vaultEnd > vaultStart);
+    const vaultCtx = {
+      console, fs, path, Buffer,
+      app: { getPath: () => vaultTmp },
+      safeStorage: {
+        encryptString: (s) => Buffer.from('enc:' + String(s), 'utf8'),
+        decryptString: (b) => String(b).toString('utf8').replace(/^enc:/, ''),
+      },
+    };
+    vm.createContext(vaultCtx);
+    vm.runInContext(mainSrc.slice(vaultStart, vaultEnd), vaultCtx);
+    vm.runInContext('this.__v = { secretSetMany, secretDeleteMany, secretKeys, secretSet, secretGet, vaultCorrupt, readSecrets };', vaultCtx);
+    const vaultFile = path.join(vaultTmp, 'ember-secrets.json');
+    const vaultKeys = () => JSON.parse(fs.readFileSync(vaultFile, 'utf8'));
+    const r1 = vm.runInContext('__v.secretSetMany({ "cred:a": "{\\"uuid\\":\\"u1\\"}", "cred:b": "{\\"uuid\\":\\"u2\\"}", "suburl:s1": "https://example.com/sub" })', vaultCtx);
+    check('FIX secretSetMany writes a batch in one call and verifies back', r1 && r1.written && r1.written.length === 3, JSON.stringify(r1));
+    check('FIX secretSetMany stored all three entries on disk', Object.keys(vaultKeys()).length === 3);
+    check('FIX secretSetMany skips unchanged values (no rewrite)', (() => { const before = fs.readFileSync(vaultFile, 'utf8'); const r = vm.runInContext('__v.secretSetMany({ "cred:a": "{\\"uuid\\":\\"u1\\"}" })', vaultCtx); return r.written.length === 0 && fs.readFileSync(vaultFile, 'utf8') === before; })());
+    check('FIX secretGet reads a bulk-written value back', vm.runInContext('__v.secretGet("cred:a")', vaultCtx) === '{"uuid":"u1"}');
+    const rDel = vm.runInContext('__v.secretDeleteMany(["cred:a", "cred:nope"])', vaultCtx);
+    check('FIX secretDeleteMany deletes many keys in one write', rDel && rDel.deleted.length === 1 && !('cred:a' in vaultKeys()) && ('cred:b' in vaultKeys()));
+    check('FIX secretKeys lists the vault inventory', (() => { const k = vm.runInContext('__v.secretKeys()', vaultCtx); return k && Array.isArray(k.keys) && k.keys.includes('cred:b') && k.corrupt === false; })());
+    check('FIX a vault write leaves a .bak of the last good vault', fs.existsSync(vaultFile + '.bak'));
+    // W-9: corrupt the vault file, then prove no write can wipe it.
+    fs.writeFileSync(vaultFile, '{not json');
+    check('FIX corrupt vault reports corrupt:true (not an empty key list)', (() => { const k = vm.runInContext('__v.secretKeys()', vaultCtx); return k && k.corrupt === true; })());
+    const vaultBefore = fs.readFileSync(vaultFile, 'utf8');
+    let setThrew = false;
+    try { vm.runInContext('__v.secretSet("cred:z", "x")', vaultCtx); } catch (e) { setThrew = /refusing to overwrite|corrupt/.test(String(e && e.message || e)); }
+    check('FIX secretSet REFUSES to overwrite a corrupt vault', setThrew);
+    let bulkThrew = false;
+    try { vm.runInContext('__v.secretSetMany({ "cred:z": "x" })', vaultCtx); } catch (e) { bulkThrew = /refusing to overwrite|corrupt/.test(String(e && e.message || e)); }
+    check('FIX secretSetMany REFUSES to overwrite a corrupt vault', bulkThrew);
+    check('FIX the corrupt vault file is byte-identical after the refused writes', fs.readFileSync(vaultFile, 'utf8') === vaultBefore);
+    check('FIX secretGet on a corrupt vault returns null (never a bogus value)', vm.runInContext('__v.secretGet("cred:b")', vaultCtx) === null);
+  } finally { fs.rmSync(vaultTmp, { recursive: true, force: true }); }
+  // Renderer side (app.js): persistProfiles / persistSubscriptions /
+  // sweep / deleteMany, functional against an in-memory vault + store.
+  const fixFn = (name) => {
+    const start = appSrc.search(new RegExp('(?:async )?function ' + name + '\\('));
+    if (start < 0) return null;
+    const open = appSrc.indexOf('{', start);
+    if (open < 0) return null;
+    let depth = 0;
+    for (let i = open; i < appSrc.length; i++) {
+      const ch = appSrc[i];
+      if (ch === '{') depth++;
+      else if (ch === '}') { depth--; if (depth === 0) return appSrc.slice(start, i + 1); }
+    }
+    return null;
+  };
+  const fixFns = ['secretsGet', 'secretsHas', 'secretsSet', 'secretsDelete', 'secretsSetMany', 'secretsDeleteMany', 'secretsListKeys', 'isMissingRouteError', 'vaultPutMany', 'vaultDeleteMany', 'persistProfiles', 'sweepOrphanVaultCredentials', 'deleteProfileCredentials', 'deleteManyProfileCredentials', 'persistSubscriptions', 'rehydrateProfileCredentials'];
+  const fixSrcs = fixFns.map(fixFn);
+  check('FIX renderer vault functions extractable', fixSrcs.every(Boolean), fixFns.filter((f, i) => !fixSrcs[i]).join(','));
+  // The helpers block also needs the `const vaultedValues = new Map();` line.
+  const vaultedDecl = appSrc.match(/const vaultedValues = new Map\(\);/);
+  check('FIX vaultedValues change-cache declared', !!vaultedDecl);
+  if (fixSrcs.every(Boolean) && vaultedDecl) {
+    const mkFixCtx = (vault, failBulk) => {
+      const ctx = {
+        console, Map, Set, Object, JSON, Promise,
+        store: { profiles: [], subscriptions: [] },
+        EP: P,
+        window: {},
+        document: { getElementById: () => null },
+        __storeWrites: [], __errors: [], __bulkCalls: 0, __bulkDeleteCalls: 0,
+        __vault: vault,
+      };
+      ctx.storeSet = async (key, value) => { ctx.__storeWrites.push({ key, value: JSON.parse(JSON.stringify(value)) }); if (key === 'profiles') ctx.store.profiles = value; if (key === 'subscriptions') ctx.store.subscriptions = value; };
+      ctx.showSvcError = (e) => { ctx.__errors.push(String((e && e.message) || e)); };
+      ctx.showSvcNote = () => {};
+      // Host surface fakes: apiGet/apiPut/apiPost/apiDelete over the in-memory vault.
+      const vaultGet = async (path) => {
+        const key = decodeURIComponent(path.replace('/api/secrets/', '').replace(/\/exists$/, ''));
+        if (path.endsWith('/exists')) return !!ctx.__vault[key];
+        return ctx.__vault[key] === undefined ? null : ctx.__vault[key];
+      };
+      ctx.apiGet = async (path) => {
+        if (path === '/api/secrets') return { keys: Object.keys(ctx.__vault), corrupt: false };
+        return vaultGet(path);
+      };
+      ctx.apiPut = async (path, body) => {
+        const key = decodeURIComponent(path.replace('/api/secrets/', ''));
+        ctx.__vault[key] = body.value;
+        return true;
+      };
+      ctx.apiPost = async (path, body) => {
+        if (path === '/api/secrets/bulk') {
+          ctx.__bulkCalls++;
+          if (failBulk === 'throw') throw new Error('vault unavailable');
+          if (failBulk === 'partial') return { written: [] };
+          for (const [k, v] of Object.entries(body.entries || {})) ctx.__vault[k] = v;
+          return { written: Object.keys(body.entries || {}) };
+        }
+        if (path === '/api/secrets/bulk-delete') {
+          ctx.__bulkDeleteCalls++;
+          for (const k of (body.keys || [])) delete ctx.__vault[k];
+          return { deleted: body.keys || [] };
+        }
+        throw new Error('unexpected POST ' + path);
+      };
+      ctx.apiDelete = async (path) => { const key = decodeURIComponent(path.replace('/api/secrets/', '')); delete ctx.__vault[key]; return true; };
+      vm.createContext(ctx);
+      vm.runInContext(vaultedDecl[0], ctx);
+      for (const fn of fixSrcs) vm.runInContext(fn, ctx);
+      return ctx;
+    };
+    const mkProfile = (id, uuid) => ({ id, name: 'P-' + id, protocol: 'vless', address: 'de1.example.net', port: 443, security: 'tls', engine: 'v2ray', params: { uuid, encryption: 'none' } });
+    // C-1 happy path: one bulk write, state stripped, vault holds the secrets.
+    {
+      const ctx = mkFixCtx({});
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555'), mkProfile('p2', '22222222-2222-3333-4444-555555555555')];
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'profiles');
+      check('FIX C-1 happy path: persist returns true, one bulk vault write for both profiles', ok === true && ctx.__bulkCalls === 1, 'ok=' + ok + ' bulk=' + ctx.__bulkCalls);
+      check('FIX C-1 happy path: state file has no uuid (stripped)', written && !JSON.stringify(written.value).includes('11111111') && !JSON.stringify(written.value).includes('22222222'));
+      check('FIX C-1 happy path: vault holds both cred entries', !!ctx.__vault['cred:p1'] && !!ctx.__vault['cred:p2']);
+      check('FIX C-1 happy path: no loud error surfaced', ctx.__errors.length === 0);
+      // C-3: a second persist with no secret change writes nothing to the vault.
+      ctx.__bulkCalls = 0;
+      const ok2 = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      check('FIX C-3 unchanged secrets are NOT re-written (second persist: 0 vault calls)', ok2 === true && ctx.__bulkCalls === 0, 'bulk=' + ctx.__bulkCalls);
+      // C-3 per-ping: only p.ping changed — still 0 vault calls, state still written.
+      ctx.store.profiles[0].ping = 84;
+      ctx.__bulkCalls = 0;
+      const ok3 = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      const writes3 = ctx.__storeWrites.filter(w => w.key === 'profiles').length;
+      check('FIX C-3 a ping-only change costs no vault write (the per-ping full rewrite is gone)', ok3 === true && ctx.__bulkCalls === 0 && writes3 >= 2, 'bulk=' + ctx.__bulkCalls);
+    }
+    // C-1 failure path: the vault throws — credentials stay INLINE, loudly.
+    {
+      const ctx = mkFixCtx({}, 'throw');
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555')];
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'profiles');
+      check('FIX C-1 vault failure: persist returns false', ok === false, 'ok=' + ok);
+      check('FIX C-1 vault failure: the credential STAYS inline in the state file (not destroyed)', written && JSON.stringify(written.value).includes('11111111-2222-3333-4444-555555555555'), JSON.stringify(written && written.value));
+      check('FIX C-1 vault failure: the failure is surfaced loudly', ctx.__errors.length === 1 && /vault could not be written/.test(ctx.__errors[0]), ctx.__errors.join('|'));
+    }
+    // C-1 verify-back failure: the bulk verb returns no confirmed keys.
+    {
+      const ctx = mkFixCtx({}, 'partial');
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555')];
+      const ok = await vm.runInContext('(async () => persistProfiles())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'profiles');
+      check('FIX C-1 unverified vault write: credential stays inline, persist returns false', ok === false && written && JSON.stringify(written.value).includes('11111111-2222-3333-4444-555555555555'));
+    }
+    // C-2: bulk delete of dropped profiles + the orphan sweep.
+    {
+      const ctx = mkFixCtx({ 'cred:old1': '{"uuid":"o1"}', 'cred:old2': '{"uuid":"o2"}', 'cred:live': '{"uuid":"l1"}' });
+      await vm.runInContext('(async () => deleteManyProfileCredentials(["old1", "old2"]))()', ctx);
+      check('FIX C-2 dropped profiles vault entries deleted in ONE bulk call', ctx.__bulkDeleteCalls === 1 && !ctx.__vault['cred:old1'] && !ctx.__vault['cred:old2'] && !!ctx.__vault['cred:live'], 'bulkDelete=' + ctx.__bulkDeleteCalls);
+      ctx.store.profiles = [mkProfile('live', '33333333-2222-3333-4444-555555555555')];
+      ctx.__vault['cred:stray'] = '{"uuid":"s1"}';
+      await vm.runInContext('(async () => sweepOrphanVaultCredentials())()', ctx);
+      check('FIX C-2 sweep deletes orphan cred:* keys, keeps live ones', !ctx.__vault['cred:stray'] && !!ctx.__vault['cred:live'], Object.keys(ctx.__vault).join(','));
+      check('FIX C-2 sync path deletes dropped profiles (source pin)', /const dropped = oldProfiles\.filter\(\(p\) => p\.subId\);[\s\S]{0,1500}deleteManyProfileCredentials\(dropped\.map/.test(appSrc));
+    }
+    // C-1 subscriptions: URL kept inline when the vault fails.
+    {
+      const ctx = mkFixCtx({}, 'throw');
+      ctx.store.subscriptions = [{ id: 's1', name: 'DarkPX', url: 'https://example.com/sub?token=abc', updatedAt: 0 }];
+      const ok = await vm.runInContext('(async () => persistSubscriptions())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'subscriptions');
+      check('FIX C-1 subscription URL stays inline when the vault fails', ok === false && written && JSON.stringify(written.value).includes('https://example.com/sub?token=abc'), JSON.stringify(written && written.value));
+      const ctx2 = mkFixCtx({});
+      ctx2.store.subscriptions = [{ id: 's1', name: 'DarkPX', url: 'https://example.com/sub?token=abc', updatedAt: 0 }];
+      const ok2 = await vm.runInContext('(async () => persistSubscriptions())()', ctx2);
+      const written2 = ctx2.__storeWrites.find(w => w.key === 'subscriptions');
+      check('FIX C-1 subscription URL stripped only after a verified vault write', ok2 === true && written2 && !JSON.stringify(written2.value).includes('example.com/sub') && ctx2.__vault['suburl:s1'] === 'https://example.com/sub?token=abc');
+    }
+    // C-1 migration: inline legacy credentials survive a vault failure.
+    {
+      const ctx = mkFixCtx({}, 'throw');
+      ctx.store.profiles = [mkProfile('p1', '11111111-2222-3333-4444-555555555555')];
+      ctx.store.subscriptions = [{ id: 's1', name: 'DarkPX', url: 'https://example.com/sub', updatedAt: 0 }];
+      await vm.runInContext('(async () => rehydrateProfileCredentials())()', ctx);
+      const written = ctx.__storeWrites.find(w => w.key === 'profiles');
+      check('FIX C-1 migration: a failed vault write leaves legacy inline credentials in state', written && JSON.stringify(written.value).includes('11111111-2222-3333-4444-555555555555'), JSON.stringify(written && written.value));
+    }
+    check('FIX W-9 main.js refuses corrupt-vault writes (source pin)', /secretsCorrupt = true/.test(mainSrc) && /refusing to overwrite/.test(mainSrc) && /\.bak/.test(mainSrc));
+    check('FIX C-3 http-api exposes the bulk verbs', src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk']") && src('host/http-api.js').includes("pattern: ['api', 'secrets', 'bulk-delete']") && src('host/http-api.js').includes("pattern: ['api', 'secrets']"));
+  }
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

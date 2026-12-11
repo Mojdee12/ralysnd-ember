@@ -554,10 +554,22 @@ function createHttpApi(deps) {
       if (!c.body || typeof c.body !== 'object' || !('value' in c.body)) throw new Error('PUT /api/store/:key needs {value}');
       return needFn('storeSet')(c.params.key, c.body.value);
     } },
+    { method: 'GET', pattern: ['api', 'secrets'], run: () => needFn('secretKeys')() },
     { method: 'GET', pattern: ['api', 'secrets', ':key'], run: (c) => needFn('secretGet')(c.params.key) },
     { method: 'PUT', pattern: ['api', 'secrets', ':key'], run: (c) => {
       if (!c.body || typeof c.body !== 'object' || !('value' in c.body)) throw new Error('PUT /api/secrets/:key needs {value}');
       return needFn('secretSet')(c.params.key, c.body.value);
+    } },
+    /* BUILD 2062 FIX (C-3/C-2): bulk vault writes — one
+     * read/modify/write per persist, not one full-vault rewrite
+     * per key; bulk delete for dropped profiles' entries. */
+    { method: 'POST', pattern: ['api', 'secrets', 'bulk'], run: (c) => {
+      if (!c.body || typeof c.body !== 'object' || !c.body.entries || typeof c.body.entries !== 'object') throw new Error('POST /api/secrets/bulk needs {entries}');
+      return needFn('secretSetMany')(c.body.entries);
+    } },
+    { method: 'POST', pattern: ['api', 'secrets', 'bulk-delete'], run: (c) => {
+      if (!c.body || typeof c.body !== 'object' || !Array.isArray(c.body.keys)) throw new Error('POST /api/secrets/bulk-delete needs {keys}');
+      return needFn('secretDeleteMany')(c.body.keys);
     } },
     { method: 'GET', pattern: ['api', 'secrets', ':key', 'exists'], run: (c) => ({ exists: needFn('secretHas')(c.params.key) }) },
     { method: 'DELETE', pattern: ['api', 'secrets', ':key'], run: (c) => needFn('secretDelete')(c.params.key) },

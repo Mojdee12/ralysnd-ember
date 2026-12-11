@@ -446,7 +446,7 @@ const httpApi = createHttpApi({
   speedTest: speedTestNet, fetchTextViaSocks: fetchTextViaSocksNet, dnsProbe: dnsProbeNet,
   saveTextFile, saveDailyReport,
   applyShortcutRoute, storeGet, storeSet,
-  secretGet, secretSet, secretHas, secretDelete,
+  secretGet, secretSet, secretHas, secretDelete, secretSetMany, secretDeleteMany, secretKeys,
   checkUpdates, shellOpen, meta: appMeta, setProtection,
   backupExport, backupImport, writeEngineConfig, deleteEngineConfig, clearServiceLog,
   prepareMozillaData, mozillaRecordedListen, mozillaAdoptRecordedListen,
@@ -595,26 +595,115 @@ function secretsFile() { return path.join(app.getPath('userData'), 'ember-secret
  * returns and persist it whole, so the cache can never serve a
  * value a completed write did not intend. */
 let secretsCache = null; // { mtimeMs, size, all }
+/* BUILD 2062 FIX (W-9): a corrupt vault file used to read as an
+ * EMPTY vault, so the next secretSet overwrote the whole vault
+ * with a single key — every V2Ray credential and subscription
+ * URL lost at once. readSecrets now distinguishes "no file"
+ * (empty vault, safe) from "file exists but is unreadable or
+ * unparseable" (secretsCorrupt = true): writers refuse to touch
+ * a corrupt vault, and secretKeys reports the flag so callers
+ * (e.g. the orphan sweep) never act on a bogus empty key list. */
+let secretsCorrupt = false;
 function readSecrets() {
   const f = secretsFile();
+  let st;
+  try { st = fs.statSync(f); }
+  catch { secretsCache = null; return {}; } // no vault file yet: genuinely empty
   try {
-    const st = fs.statSync(f);
     if (secretsCache && secretsCache.mtimeMs === st.mtimeMs && secretsCache.size === st.size) return secretsCache.all;
     const all = JSON.parse(fs.readFileSync(f, 'utf8'));
+    if (!all || typeof all !== 'object' || Array.isArray(all)) throw new Error('vault is not an object');
     secretsCache = { mtimeMs: st.mtimeMs, size: st.size, all };
+    secretsCorrupt = false;
     return all;
-  } catch { secretsCache = null; return {}; }
+  } catch { secretsCache = null; secretsCorrupt = true; return {}; }
+}
+function assertVaultWritable() {
+  if (secretsCorrupt) throw new Error('The encrypted vault file (ember-secrets.json) is unreadable or corrupt — refusing to overwrite it, so no stored credential is lost. Delete or restore the vault file, then try again.');
+}
+/* Best-effort backup of the last good vault before any write, so a
+ * later corruption never destroys the only copy (W-9). */
+function backupVaultFile() {
+  try {
+    const f = secretsFile();
+    if (fs.existsSync(f)) fs.copyFileSync(f, f + '.bak');
+  } catch {}
+}
+function writeSecrets(all) {
+  const f = secretsFile(), tmp = f + '.tmp';
+  backupVaultFile();
+  fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
+  secretsCache = null;
+}
+/* Verify-back: re-read the vault from disk after a write and confirm
+ * every key the caller asked to store is present. Returns the list
+ * of keys that did NOT verify (empty = all good). */
+function verifySecretsOnDisk(keys) {
+  secretsCache = null;
+  const back = readSecrets();
+  return (keys || []).filter(k => !(k in back));
 }
 function secretGet(key) {
   const all = readSecrets(); if (!all[key]) return null;
   try { return safeStorage.decryptString(Buffer.from(all[key], 'base64')); } catch { return null; }
 }
 function secretSet(key, value) {
+  assertVaultWritable();
   const all = readSecrets();
   if (value == null || value === '') delete all[key];
   else all[key] = safeStorage.encryptString(String(value)).toString('base64');
-  const f = secretsFile(), tmp = f + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
+  writeSecrets(all);
+  const missing = verifySecretsOnDisk(value == null || value === '' ? [] : [key]);
+  if (missing.length) throw new Error('The vault write did not verify on disk for key ' + key + ' — the value may not be stored.');
+}
+/* BUILD 2062 FIX (C-3): ONE read/modify/write for a whole batch of
+ * vault entries, instead of one full-vault rewrite per key. The
+ * renderer sends all changed profile secrets / subscription URLs
+ * in a single call; unchanged keys are never rewritten. Returns
+ * { written: [keys confirmed on disk] }; a verify-back failure
+ * throws, so the caller keeps the inline credentials (C-1). */
+function secretSetMany(entries) {
+  assertVaultWritable();
+  if (!entries || typeof entries !== 'object') throw new Error('secretSetMany needs {entries}');
+  const all = readSecrets();
+  const wanted = [];
+  let changed = false;
+  for (const [key, value] of Object.entries(entries)) {
+    if (value == null || value === '') { if (key in all) { delete all[key]; changed = true; } }
+    else {
+      const enc = safeStorage.encryptString(String(value)).toString('base64');
+      if (all[key] !== enc) { all[key] = enc; wanted.push(key); changed = true; }
+    }
+  }
+  if (!changed) return { written: [] };
+  writeSecrets(all);
+  const missing = verifySecretsOnDisk(wanted);
+  if (missing.length) throw new Error('The vault write did not verify on disk for ' + missing.length + ' key(s) — the values may not be stored.');
+  return { written: wanted };
+}
+/* BUILD 2062 FIX (C-2): bulk delete for dropped profiles' vault
+ * entries — one read/modify/write, not one rewrite per profile.
+ * Returns { deleted: [keys removed] }. */
+function secretDeleteMany(keys) {
+  assertVaultWritable();
+  if (!Array.isArray(keys)) throw new Error('secretDeleteMany needs {keys}');
+  const all = readSecrets();
+  const deleted = [];
+  for (const key of keys) {
+    if (typeof key !== 'string') continue;
+    if (key in all) { delete all[key]; deleted.push(key); }
+  }
+  if (!deleted.length) return { deleted: [] };
+  writeSecrets(all);
+  return { deleted };
+}
+/* Vault key inventory for the orphan sweep (C-2). The corrupt flag
+ * rides along: a corrupt vault reports corrupt:true and the caller
+ * must NOT sweep (an empty key list from a corrupt file is not
+ * evidence that anything is orphaned). */
+function secretKeys() {
+  const all = readSecrets();
+  return { keys: Object.keys(all), corrupt: secretsCorrupt };
 }
 /* BUILD 2048K: outright vault deletion (secret:delete). Same
  * tmp+rename discipline as secretSet; deleting an absent key is
@@ -622,11 +711,11 @@ function secretSet(key, value) {
  * account must be able to prove its key is GONE, not merely
  * overwritten with an empty value. */
 function secretDelete(key) {
+  assertVaultWritable();
   const all = readSecrets();
   if (!(key in all)) return;
   delete all[key];
-  const f = secretsFile(), tmp = f + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(all)); fs.renameSync(tmp, f);
+  writeSecrets(all);
 }
 
 /* ---------- updater (pinned guard from build 2040) ---------- */

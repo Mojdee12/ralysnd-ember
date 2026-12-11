@@ -31,6 +31,66 @@ async function secretsHas(key) {
 }
 async function secretsSet(key, value) { return apiPut('/api/secrets/' + encodeURIComponent(key), { value }); }
 async function secretsDelete(key) { return apiDelete('/api/secrets/' + encodeURIComponent(key)); }
+/* BUILD 2062 FIX (C-3/C-2): bulk vault verbs — one read/modify/write
+ * per persist, not one full-vault rewrite per key; bulk delete for
+ * dropped profiles. */
+async function secretsSetMany(entries) { return apiPost('/api/secrets/bulk', { entries }); }
+async function secretsDeleteMany(keys) { return apiPost('/api/secrets/bulk-delete', { keys }); }
+async function secretsListKeys() { return apiGet('/api/secrets'); }
+function isMissingRouteError(e) {
+  return /Unknown service method|HTTP 404|HTTP 405|Cannot POST|not found/i.test(String((e && e.message) || e));
+}
+/* BUILD 2062 FIX (C-1/C-3): the vault write cache + bulk writer.
+ * vaultedValues remembers the plaintext last CONFIRMED on disk per
+ * vault key, so a persist only writes entries whose value actually
+ * changed — a single ping (which changes no secret) writes nothing
+ * to the vault at all. vaultPutMany tries the bulk verb first and
+ * falls back to per-key writes with verify-back on an older host;
+ * it returns { written, failed } per key, never throws for a
+ * per-key failure — the caller keeps the inline credential for
+ * every failed key (C-1) instead of stripping it. A whole-call
+ * failure (corrupt vault, host down) still throws, and the caller
+ * then keeps ALL inline credentials. */
+const vaultedValues = new Map();
+async function vaultPutMany(entries) {
+  const changed = {};
+  for (const [k, v] of Object.entries(entries || {})) {
+    if (vaultedValues.get(k) !== v) changed[k] = v;
+  }
+  const keys = Object.keys(changed);
+  if (!keys.length) return { written: [], failed: [] };
+  let r;
+  try {
+    r = await secretsSetMany(changed);
+  } catch (e) {
+    if (!isMissingRouteError(e)) throw e;
+    const written = [];
+    for (const k of keys) {
+      await secretsSet(k, changed[k]);
+      const back = await secretsGet(k).catch(() => null);
+      if (back === changed[k]) written.push(k);
+      else throw new Error('The vault write did not verify on disk for key ' + k + ' — the value may not be stored.');
+    }
+    r = { written };
+  }
+  const written = new Set((r && r.written) || []);
+  const failed = keys.filter(k => !written.has(k));
+  for (const k of written) vaultedValues.set(k, changed[k]);
+  return { written: keys.filter(k => written.has(k)), failed };
+}
+async function vaultDeleteMany(keys) {
+  const list = (keys || []).filter(k => typeof k === 'string' && k);
+  if (!list.length) return { deleted: [] };
+  try {
+    const r = await secretsDeleteMany(list);
+    for (const k of list) vaultedValues.delete(k);
+    return r || { deleted: list };
+  } catch (e) {
+    if (!isMissingRouteError(e)) throw e;
+    for (const k of list) { try { await secretsDelete(k); } catch {} vaultedValues.delete(k); }
+    return { deleted: list };
+  }
+}
 
 const LOGS = window.EmberControllers.logs;
 const BYEDPI = window.EmberControllers.byedpi;
@@ -95,41 +155,90 @@ async function persistSetting(key, value) {
   window.__emberSettings = store.settings;
   await storeSet('settings', store.settings);
 }
-/* BUILD 2062 (B-3): profiles are persisted WITHOUT credentials.
- * Each profile is split (EmberProfiles.splitProfileSecrets): the
- * public form goes to ember-state.json, the secrets (uuid /
- * password / quicKey / shadow-tls password / the share link itself)
- * go to the DPAPI vault under the profile's credRef key. The
- * in-memory store.profiles keeps the FULL profile (rehydrated at
- * boot), so the connect/share paths read credentials from memory
- * only — disk never sees them. A profile with no secrets persists
- * with no credRef and no vault entry. */
+/* BUILD 2062 (B-3) FIX-ROUND-1 (C-1/C-3): profiles are persisted
+ * WITHOUT credentials — but ONLY after the vault write is verified.
+ * The old shape swallowed vault failures and then overwrote
+ * ember-state.json with the credential-stripped form, destroying
+ * the only copy of the credential. Now: all changed secrets go to
+ * the vault in ONE bulk write (secretSetMany — one
+ * read/modify/write, and unchanged secrets are not re-written at
+ * all, so a single ping costs no vault I/O); the public form is
+ * persisted only after the write verifies, and every profile whose
+ * vault write did NOT verify keeps its credentials INLINE in the
+ * state file with a loud error — a plaintext credential the user
+ * still has beats a vaulted credential that never existed. Returns
+ * true when every secret verified, false when any was kept inline.
+ * On a clean persist, orphaned cred:* vault entries (profiles that
+ * no longer exist) are swept (C-2 backstop). */
 async function persistProfiles() {
   const list = store.profiles || [];
-  const pubs = [];
+  const pairs = [];
+  const toWrite = {};
   for (const p of list) {
     const { pub, secrets } = EP.splitProfileSecrets(p);
-    pubs.push(pub);
-    try {
-      if (Object.keys(secrets).length) await secretsSet(pub.credRef, JSON.stringify(secrets));
-    } catch (e) { /* vault write failed: the public form still persists; the failure surfaces at connect time as a missing credential, never as a silent plaintext write */ }
+    pairs.push({ p, pub, secrets });
+    if (Object.keys(secrets).length) toWrite[pub.credRef] = JSON.stringify(secrets);
   }
-  await storeSet('profiles', pubs);
+  let failedKeys = new Set();
+  let vaultError = null;
+  try {
+    const r = await vaultPutMany(toWrite);
+    failedKeys = new Set(r.failed || []);
+  } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
+  if (failedKeys.size || vaultError) {
+    for (const { pub, secrets } of pairs) {
+      if (secrets && Object.keys(secrets).length && failedKeys.has(pub.credRef)) {
+        const merged = EP.mergeProfileSecrets(pub, secrets);
+        Object.keys(merged).forEach(k => { pub[k] = merged[k]; });
+      }
+    }
+    showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — credentials stay in the local state file until the vault works again.'));
+  }
+  await storeSet('profiles', pairs.map(x => x.pub));
+  if (!failedKeys.size && !vaultError) await sweepOrphanVaultCredentials();
+  return !(failedKeys.size || vaultError);
+}
+/* BUILD 2062 FIX (C-2): sweep vault entries for profiles that no
+ * longer exist. Best-effort, never throws; skipped entirely when
+ * the key list cannot be read or the vault reports corrupt (an
+ * empty list from a corrupt file is not evidence of orphans). */
+async function sweepOrphanVaultCredentials() {
+  try {
+    const r = await secretsListKeys();
+    if (!r || r.corrupt || !Array.isArray(r.keys)) return;
+    const live = new Set((store.profiles || []).map(p => 'cred:' + String(p.id || '')));
+    const orphans = r.keys.filter(k => typeof k === 'string' && k.indexOf('cred:') === 0 && !live.has(k));
+    if (orphans.length) await vaultDeleteMany(orphans);
+  } catch {}
 }
 /* Delete one profile's vault entry (called when the profile itself
  * is deleted; a stale vault entry would otherwise keep the
  * credential on disk after the profile is gone). */
 async function deleteProfileCredentials(id) {
+  vaultedValues.delete('cred:' + String(id || ''));
   try { await secretsDelete('cred:' + String(id || '')); } catch {}
 }
-/* BUILD 2062 (B-3): boot rehydration + migration. For each stored
- * profile: if it carries a credRef, read the secrets from the vault
- * and merge them into the in-memory profile; if it still carries
+/* BUILD 2062 FIX (C-2): delete many profiles' vault entries in one
+ * bulk call (the subscription-sync path drops thousands at once). */
+async function deleteManyProfileCredentials(ids) {
+  const keys = (ids || []).map(id => 'cred:' + String(id || ''));
+  if (!keys.length) return;
+  try { await vaultDeleteMany(keys); }
+  catch { for (const k of keys) { try { await secretsDelete(k); } catch {} vaultedValues.delete(k); } }
+}
+/* BUILD 2062 (B-3) FIX-ROUND-1 (C-1): boot rehydration + migration,
+ * two-phase. For each stored profile: if it carries a credRef, read
+ * the secrets from the vault and merge them into the in-memory
+ * profile (and remember the confirmed value, so the first persist
+ * does not re-write unchanged secrets); if it still carries
  * credentials inline (pre-2062 store), those ARE the secrets — the
- * merge keeps them in memory and the persist below rewrites the
- * store clean. Returns nothing; failures leave the profile
- * credential-less in memory (connect then fails with a plain
- * sentence) rather than breaking boot. */
+ * merge keeps them in memory. The migration write goes through
+ * persistProfiles()/persistSubscriptions(), which vault + VERIFY
+ * before stripping: a failed vault write leaves the inline
+ * credentials in the state file (nothing is destroyed) and the
+ * migration simply retries on the next boot. Returns nothing;
+ * failures leave the profile credential-less in memory (connect
+ * then fails with a plain sentence) rather than breaking boot. */
 async function rehydrateProfileCredentials() {
   const list = store.profiles || [];
   let migrated = false;
@@ -138,7 +247,7 @@ async function rehydrateProfileCredentials() {
     if (p.credRef) {
       try {
         const raw = await secretsGet(String(p.credRef));
-        if (typeof raw === 'string' && raw) secrets = JSON.parse(raw);
+        if (typeof raw === 'string' && raw) { secrets = JSON.parse(raw); vaultedValues.set(String(p.credRef), raw); }
       } catch { secrets = null; }
     }
     const inline = EP.profileSecretsOf(p);
@@ -148,14 +257,14 @@ async function rehydrateProfileCredentials() {
       Object.keys(merged).forEach(k => { p[k] = merged[k]; });
     }
   }
-  // Migrate subscription URLs inline → vault, then strip.
+  // Migrate subscription URLs inline → vault, then strip — via
+  // persistSubscriptions(), which keeps the URL inline when the
+  // vault write does not verify (see its header). The flag only
+  // records that an inline URL was SEEN; the strip happens in the
+  // persist below, only on a verified vault write.
   for (const sub of (store.subscriptions || [])) {
-    if (typeof sub.url === 'string' && sub.url) {
-      try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); migrated = true; } catch {}
-    }
-    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) {
-      try { await secretsSet('suburlfb:' + String(sub.id || ''), sub.fallbackUrl); migrated = true; } catch {}
-    }
+    if (typeof sub.url === 'string' && sub.url) migrated = true;
+    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) migrated = true;
   }
   if (migrated) {
     await persistProfiles().catch(() => {});
@@ -401,6 +510,12 @@ async function syncSubsProfilesToStore() {
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
   const oldProfiles = store.profiles || [];
   const keep = oldProfiles.filter((p) => !p.subId);
+  /* BUILD 2062 FIX (C-2): every re-parse assigns fresh ids, so all
+   * old subscription profiles are dropped here — their vault
+   * entries must go with them, or every Update orphans ~5,215
+   * cred:* entries. Deleted in one bulk call before the persist
+   * (persistProfiles' orphan sweep is the backstop, not the plan). */
+  const dropped = oldProfiles.filter((p) => p.subId);
   let added = 0;
   for (const sub of S.allSubscriptions()) {
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
@@ -418,6 +533,7 @@ async function syncSubsProfilesToStore() {
     reselected = true;
   }
   if (reselected) await storeSet('selectedProfileId', store.selectedProfileId);
+  if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
   await persistProfiles();
   if (currentScreen === 'servers') renderServersPage();
   return added;
@@ -515,27 +631,45 @@ async function subscriptionUrl(sub) {
   } catch {}
   return '';
 }
+/* BUILD 2062 (B-3) FIX-ROUND-1 (C-1): subscription URLs are
+ * vaulted under 'suburl:<id>' (fallback under 'suburlfb:<id>') in
+ * ONE bulk write, verified before stripping — the same rule as
+ * persistProfiles: a URL whose vault write did not verify STAYS
+ * inline in the state record with a loud error, never silently
+ * dropped. Returns true when every URL verified. */
 async function persistSubscriptions() {
   const subs = store.subscriptions || [];
-  const pubs = [];
+  const pairs = [];
+  const toWrite = {};
   for (const sub of subs) {
     const pub = Object.assign({}, sub);
-    if (typeof sub.url === 'string' && sub.url) {
-      try { await secretsSet('suburl:' + String(sub.id || ''), sub.url); } catch {}
-    }
-    /* BUILD 2062 (O-3): the fallback URL may carry a token too — it
-     * is vaulted under 'suburlfb:<id>' like the primary URL. The
-     * certificate pin is a public fingerprint, not a secret, so it
-     * stays in the state record. */
-    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) {
-      try { await secretsSet('suburlfb:' + String(sub.id || ''), sub.fallbackUrl); } catch {}
-    }
-    delete pub.url;
-    delete pub.fallbackUrl;
-    pubs.push(pub);
+    if (typeof sub.url === 'string' && sub.url) toWrite['suburl:' + String(sub.id || '')] = sub.url;
+    if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) toWrite['suburlfb:' + String(sub.id || '')] = sub.fallbackUrl;
+    pairs.push({ sub, pub });
   }
+  let failedKeys = new Set();
+  let vaultError = null;
+  try {
+    const r = await vaultPutMany(toWrite);
+    failedKeys = new Set(r.failed || []);
+  } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
+  for (const { sub, pub } of pairs) {
+    const urlKey = 'suburl:' + String(sub.id || '');
+    const fbKey = 'suburlfb:' + String(sub.id || '');
+    // Strip only what the vault confirmed; a failed URL stays
+    // inline (and the in-memory record keeps working).
+    if (failedKeys.has(urlKey)) { if (typeof sub.url === 'string') pub.url = sub.url; }
+    else delete pub.url;
+    if (failedKeys.has(fbKey)) { if (typeof sub.fallbackUrl === 'string') pub.fallbackUrl = sub.fallbackUrl; }
+    else delete pub.fallbackUrl;
+  }
+  if (failedKeys.size || vaultError) {
+    showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — subscription URLs stay in the local state file until the vault works again.'));
+  }
+  const pubs = pairs.map(x => x.pub);
   store.subscriptions = pubs;
   await storeSet('subscriptions', pubs);
+  return !(failedKeys.size || vaultError);
 }
 /* Resolve a subscription's vaulted fallback URL ('' when none). */
 async function subscriptionFallbackUrl(sub) {
@@ -572,7 +706,9 @@ async function importSubscription(url, existing) {
   await addProfiles(profiles);
   sub.updatedAt = Date.now(); sub.lastFetchedAt = Date.now();
   if (!existing) {
-    try { await secretsSet('suburl:' + String(sub.id || ''), url); } catch {}
+    /* BUILD 2062 FIX (C-1): no direct vault write here — the
+     * persist below vaults the URL in bulk and keeps it inline
+     * when the vault write does not verify. */
     store.subscriptions = [...(store.subscriptions || []), sub];
   }
   await persistSubscriptions();
