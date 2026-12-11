@@ -220,5 +220,5 @@ jobs:
         if: always()
         with:
           name: ember-windows-smoke-logs
-          path: ${{ env.TEMP }}\ember2050-smoke-logs\*.log
+          path: ${{ runner.temp }}\ember2050-smoke-logs\*.log
           if-no-files-found: warn
