@@ -10,10 +10,13 @@
  *     never be deleted or renamed, and the regression-lock test fails
  *     the build if they go missing again;
  *   - per-subscription Ping: each subscription's configs are measured
- *     one by one through a throwaway core instance running the
- *     profile's own config on a scratch SOCKS port, with a real HTTP
- *     fetch through it (the src2 xray_platform.dart measureDelayEx
- *     shape). There is deliberately NO sweep control here: the approved
+ *     through throwaway core instances running the profile's own
+ *     config on scratch SOCKS ports, with a real HTTP fetch through
+ *     it. BUILD 2063 (P-1): a bounded-concurrency pool of reusable
+ *     slots (default 16, PattNG's shape) with a 1 s TCP pre-filter
+ *     and instant Stop replaces the sequential 50-capped loop; the
+ *     whole subscription is measured in one pass. There is
+ *     deliberately NO sweep control here: the approved
  *     subs2 sample carries none, and a global sweep is what hid the
  *     per-subscription failures on Android (only the global test ran
  *     on device).
@@ -59,10 +62,12 @@
  * / lastPingError / viaTunnel), the same fields profiles.js
  * normalizeProfile backfills.
  *
- * Leaves-behind: none. A ping run spawns one throwaway core per
- * profile and the host kills each child before the verb resolves (or
- * proc.stop runs in the finally); stopping mid-run kills the
- * in-flight child the same way. No firewall rule, no service, no
+ * Leaves-behind: none. A ping run spawns at most `concurrency`
+ * throwaway cores at once and the host kills each child before the
+ * verb resolves (or proc.stop runs in the finally, per slot);
+ * stopping mid-run kills the run's in-flight children at once via
+ * the host cancel verb, with SIGKILL escalation in the manager so
+ * no stray xray.exe survives. No firewall rule, no service, no
  * tunnel, no auto-connect. */
 
 (function () {
@@ -81,16 +86,29 @@
   var picker = 'all';         // 'all' or a sub id
   var stopRequested = false;
   var pingInFlight = null;    // subId currently being measured, or null
-  /* BUILD 2062 (B-4): a per-subscription ping run is CAPPED — at most
-   * PING_CAP profiles and PING_BUDGET_MS of wall time. DarkPX carries
-   * ~5,215 configs; an uncapped sequential run is hours of throwaway
-   * xray spawns and an unusable Ping button. Order is fastest-known
-   * first (measured ms ascending), then untested in list order, so a
-   * capped run still finds the subscription's best configs. The
-   * result reports capped/total/stopped so the UI can say exactly
-   * how much of the subscription was measured. */
-  var PING_CAP = 50;
-  var PING_BUDGET_MS = 5 * 60 * 1000;
+  /* BUILD 2063 (P-1): the 2062 cap (50 profiles / 5 min, sequential)
+   * measured ~4% of a DarkPX-size subscription per pass. The run is
+   * now PattNG's shape adapted to Windows subprocess cores
+   * (RealPingWorkerService: fixed pool, batch cancel; libv2ray_delay:
+   * shared instance — here a bounded pool of reusable slots, each
+   * slot owning one scratch SOCKS port and at most one throwaway
+   * core at a time, because the shipped xray.exe cannot be verified
+   * to accept per-profile outbound swaps over its API from this
+   * tree and no gRPC dependency ships). Concurrency defaults to 16
+   * (PattNG's default), clamped 1..32 — 32 concurrent xray.exe
+   * spawns is the sane Windows ceiling. No count cap and no wall
+   * budget: a full subscription is measured in one pass, fastest-
+   * known first, and the user's Stop cancels instantly (host kills
+   * the run's children; see requestStop). A 1 s TCP pre-filter
+   * (PattNG socketConnectTime 1000 ms) fails unreachable servers
+   * before a core is spawned. Measurement stays a single cold
+   * attempt — PattNG's min-of-2 warm number is NOT copied. */
+  var PING_CONCURRENCY_DEFAULT = 16;
+  var PING_CONCURRENCY_MIN = 1;
+  var PING_CONCURRENCY_MAX = 32;
+  var TCP_PREFILTER_TIMEOUT_MS = 1000;
+  var POOL_PORT_BASE = 10950; // slot ports 10950..10981, clear of scratchPort()'s 10900..10939
+  var pingRun = null;         // {runId, subId, done, total, measured, failed} while running
 
   function now() { return Date.now(); }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -327,6 +345,47 @@
     return m ? m.profiles.slice() : [];
   }
 
+  /* BUILD 2063 (STRICTC-1): hydrate members from the persisted store
+   * at boot. Members used to be populated ONLY on fetch, while the
+   * V2Ray cards painted persisted store profiles as a fallback — so
+   * at boot the cards showed "12 servers" with a PING button that
+   * measured an empty member list and silently did nothing. The
+   * app hands its store profiles + subscription records here on
+   * every paint (cheap, idempotent): a subscription with live
+   * fetched members keeps them untouched; one without adopts the
+   * persisted profiles the card is already displaying (same object
+   * references, so ping results land on the store copies), with the
+   * persisted updatedAt. A subscription with nothing persisted
+   * stays empty and the card paints its honest no-servers note. */
+  function hydrateFromStore(profiles, subscriptions) {
+    var list = Array.isArray(profiles) ? profiles : [];
+    var recs = Array.isArray(subscriptions) ? subscriptions : [];
+    var hydrated = 0;
+    allSubscriptions().forEach(function (sub) {
+      var m = members[sub.id];
+      if (m && m.profiles && m.profiles.length) return; // live fetch wins
+      var mine = list.filter(function (p) {
+        return p && (p.subId === sub.id || (!p.subId && p.group === sub.name));
+      });
+      if (!mine.length) return;
+      var rec = null;
+      for (var i = 0; i < recs.length; i++) {
+        if (recs[i] && (recs[i].id === sub.id || recs[i].name === sub.name)) { rec = recs[i]; break; }
+      }
+      mine.forEach(function (p) {
+        if (typeof p.lastPingMs !== 'number' && typeof p.ping === 'number') p.lastPingMs = p.ping;
+      });
+      members[sub.id] = {
+        profiles: mine.slice(),
+        updatedAt: (rec && (rec.updatedAt || rec.lastFetchedAt)) || null,
+        error: null,
+        hydrated: true,
+      };
+      hydrated += mine.length;
+    });
+    return hydrated;
+  }
+
   function scratchPort() {
     var port = SCRATCH_PORT_BASE + (scratchCounter % 40);
     scratchCounter++;
@@ -370,11 +429,11 @@
   /* Wait until the scratch SOCKS port accepts TCP, or throw with the
    * real reason (the probe core died — its exit code when known — or
    * the port never opened). */
-  async function waitForSocks(port, timeoutMs) {
+  async function waitForSocks(port, timeoutMs, procName) {
     var deadline = Date.now() + timeoutMs;
     for (;;) {
       var state = null;
-      try { state = await svc('proc.state', { name: PING_PROC_NAME }); } catch (e) { /* state unreadable: keep polling the port */ }
+      try { state = await svc('proc.state', { name: procName || PING_PROC_NAME }); } catch (e) { /* state unreadable: keep polling the port */ }
       /* proc.state: exitCode -1 is the "no exit recorded" sentinel
        * (unknown proc, or still running) — only a real exit (exited
        * true, or a non-negative exit code) proves the core died. */
@@ -393,18 +452,19 @@
    * through its SOCKS (the host measures the through-tunnel fetch
    * time), stop the core in a finally. Returns {ms, viaTunnel:true}
    * or throws with the real error. */
-  async function pingViaThrowawayCore(profile, configText, socksPort) {
+  async function pingViaThrowawayCore(profile, configText, socksPort, procName) {
+    var name = procName || PING_PROC_NAME;
     var exeKey = profile.engine === 'singbox' ? 'singbox' : 'xray';
-    await svc('proc.stop', { name: PING_PROC_NAME }).catch(function () { /* nothing running: fine */ });
-    await svc('proc.start', { name: PING_PROC_NAME, exe: exeKey, args: ['run', '-config', 'stdin:'], stdin: true });
+    await svc('proc.stop', { name: name }).catch(function () { /* nothing running: fine */ });
+    await svc('proc.start', { name: name, exe: exeKey, args: ['run', '-config', 'stdin:'], stdin: true });
     try {
-      await feedConfig(PING_PROC_NAME, configText);
-      await waitForSocks(socksPort, 10000);
+      await feedConfig(name, configText);
+      await waitForSocks(socksPort, 10000, name);
       var r = await apiPost('/api/net/speed-test', { socksPort: socksPort, url: DELAY_TEST_URL });
       if (!r || r.ok === false) throw new Error((r && r.error) || 'no response through the tunnel');
       return { ms: Number(r.ms), viaTunnel: true };
     } finally {
-      await svc('proc.stop', { name: PING_PROC_NAME }).catch(function () { /* already gone */ });
+      await svc('proc.stop', { name: name }).catch(function () { /* already gone */ });
     }
   }
 
@@ -429,23 +489,29 @@
     var directMissing = false;
     var fail = function (msg, viaTunnel) {
       profile.lastPingMs = null;
+      profile.ping = null;
       profile.failStreak = (profile.failStreak || 0) + 1;
       profile.lastPingError = String(msg);
       profile.viaTunnel = viaTunnel === true;
       return { ms: null, error: String(msg), viaTunnel: viaTunnel === true };
     };
     try {
-      var r = await svc('v2ray.pingProfile', { configText: configText, socksPort: port });
+      var r = await svc('v2ray.pingProfile', { configText: configText, socksPort: port, runId: o.runId || '' });
       result = { ms: Number(r.ms), status: r.status || 0, viaTunnel: true };
     } catch (e) {
+      var msg0 = String((e && e.message) || e);
+      /* BUILD 2063 (P-1): a user Stop is not a measurement failure —
+       * the profile keeps its previous state, no fail streak. */
+      if (/ping cancelled/i.test(msg0)) return { ms: null, error: 'ping cancelled', cancelled: true, viaTunnel: true };
       if (isMissingRouteError(e)) directMissing = true;
-      else return fail(String((e && e.message) || e), true);
+      else return fail(msg0, true);
     }
     if (!result) {
       try {
-        result = await pingViaThrowawayCore(profile, configText, port);
+        result = await pingViaThrowawayCore(profile, configText, port, o.procName);
       } catch (e2) {
         var msg2 = String((e2 && e2.message) || e2);
+        if (stopRequested && o.runId) return { ms: null, error: 'ping cancelled', cancelled: true, viaTunnel: true };
         /* Spawn-level failure only (the binary is missing or the spawn
          * was refused): fall back to a plain TCP connect, labelled
          * honestly as NOT through the tunnel. A core that started and
@@ -463,67 +529,273 @@
       }
     }
     profile.lastPingMs = Number(result.ms);
+    profile.ping = Number(result.ms);
     profile.failStreak = 0;
     profile.lastPingError = null;
     profile.viaTunnel = result.viaTunnel === true;
     return result;
   }
 
-  /* Measure every config of ONE subscription, sequentially, in list
-   * order. Stops early when requestStop() is called; the in-flight
-   * profile's throwaway core is still killed by the finally.
-   * onProgress({done, total, profile, result}) fires per profile.
-   * Returns {measured, failed, best} where best is the fastest
-   * measured profile or null. */
-  async function pingSubscription(id, onProgress) {
+  function pingConcurrency(opts) {
+    var o = opts || {};
+    var settings = window.__emberSettings || {};
+    var n = Number(o.concurrency != null ? o.concurrency : settings.pingConcurrency);
+    if (!Number.isFinite(n) || n <= 0) n = PING_CONCURRENCY_DEFAULT;
+    return Math.max(PING_CONCURRENCY_MIN, Math.min(PING_CONCURRENCY_MAX, Math.floor(n)));
+  }
+
+  /* BUILD 2063 (P-1) TCP pre-filter, PattNG's shape: a 1 s TCP
+   * connect to the server first; unreachable fails the profile
+   * without spawning a core. Skipped where a TCP connect proves
+   * nothing — sing-box protocols (Hysteria2/TUIC/Naive/Snell are
+   * UDP or HTTP/3 shaped), UDP transports (kcp/quic), ALPN h3 —
+   * exactly PattNG's exclusions. Returns null to proceed, or the
+   * failure result (profile already marked). */
+  function needsTcpPrefilter(profile) {
+    var params = profile.params || {};
+    var network = String(params.network || '').toLowerCase();
+    var alpn = String(params.alpn || '');
+    return !(profile.engine === 'singbox' || network === 'kcp' || network === 'quic' ||
+        /(^|,)\s*h3\s*(,|$)/.test(alpn) || !profile.address || !profile.port);
+  }
+  async function tcpPrefilter(profile) {
+    if (!needsTcpPrefilter(profile)) return null;
+    var tcp = null;
+    try {
+      tcp = await apiPost('/api/net/tcp-ping', { host: profile.address, port: profile.port, timeoutMs: TCP_PREFILTER_TIMEOUT_MS });
+    } catch (e) {
+      /* The pre-filter endpoint itself failing is not evidence the
+       * server is dead — proceed to the real measurement. */
+      return null;
+    }
+    if (tcp && tcp.ok === true) return null;
+    var msg = 'TCP connect to ' + profile.address + ':' + profile.port + ' failed' +
+      ((tcp && (tcp.error || tcp.message)) ? ' — ' + (tcp.error || tcp.message) : '');
+    profile.lastPingMs = null;
+    profile.ping = null;
+    profile.failStreak = (profile.failStreak || 0) + 1;
+    profile.lastPingError = msg;
+    profile.viaTunnel = false;
+    return { ms: null, error: msg, viaTunnel: false, prefiltered: true };
+  }
+
+  /* BUILD 2063 (P-1): host batch path. The renderer dispatches the
+   * subscription's ready-built configs in chunks and polls state;
+   * the host pool does the measuring (see host/v2ray-manager.js —
+   * a renderer pool is capped by Chromium's 6-connections-per-host
+   * and its cancel fetch queues behind in-flight pings). Returns
+   * null ONLY when the host has no batch verb (missing route), so
+   * the caller falls back to the renderer slot pool; a real batch
+   * failure throws honestly after cancelling the run. */
+  var PING_BATCH_CHUNK = 256;
+  async function pingViaHostBatch(ordered, runId, concurrency, onProgress, tally) {
+    var items = [];
+    ordered.forEach(function (profile, i) {
+      try {
+        items.push({ key: i, profile: profile, configText: buildProbeConfig(profile, POOL_PORT_BASE),
+          address: profile.address, port: profile.port, prefilter: needsTcpPrefilter(profile) });
+      } catch (e) {
+        tally.apply(profile, { ms: null, error: String((e && e.message) || e), viaTunnel: true });
+      }
+    });
+    if (!items.length) return { concurrency: concurrency };
+    var byKey = {};
+    items.forEach(function (it) { byKey[it.key] = it.profile; });
+    var dispatched = 0;
+    for (var off = 0; off < items.length; off += PING_BATCH_CHUNK) {
+      if (stopRequested) break;
+      var chunk = items.slice(off, off + PING_BATCH_CHUNK).map(function (it) {
+        return { key: it.key, configText: it.configText, address: it.address, port: it.port, prefilter: it.prefilter };
+      });
+      var last = off + PING_BATCH_CHUNK >= items.length;
+      try {
+        await apiPost('/api/v2ray/ping-batch', { runId: runId, concurrency: concurrency, items: chunk, final: last });
+      } catch (e) {
+        if (dispatched === 0 && isMissingRouteError(e)) return null;
+        if (/ping cancelled/i.test(String((e && e.message) || e))) break;
+        throw e;
+      }
+      dispatched += chunk.length;
+    }
+    if (!dispatched) return { concurrency: concurrency };
+    if (stopRequested) {
+      /* Stopped mid-dispatch: close the run host-side so workers
+       * settle instead of waiting for chunks that will never come. */
+      try { await apiPost('/api/v2ray/cancel-ping-run', { runId: runId }); } catch (e) { /* flag already set */ }
+    }
+    var since = 0;
+    var pollFailures = 0;
+    for (;;) {
+      var state;
+      try {
+        state = await apiPost('/api/v2ray/ping-batch-state', { runId: runId, since: since });
+        pollFailures = 0;
+      } catch (e) {
+        if (++pollFailures >= 5) throw new Error('ping progress could not be read from the host: ' + String((e && e.message) || e));
+        await sleep(300);
+        continue;
+      }
+      (state.results || []).forEach(function (r) {
+        var profile = byKey[r.key];
+        if (profile) tally.apply(profile, r);
+      });
+      since = state.next;
+      if (state.finished) break;
+      /* Stop is instant in the UI too: once the host confirms the
+       * run is cancelled, settle locally — host workers drain on
+       * their own (children already killed by the cancel verb). */
+      if (stopRequested && state.cancelled) break;
+      await sleep(200);
+    }
+    return { concurrency: concurrency };
+  }
+
+  /* Fallback for a host without the batch verb: the renderer slot
+   * pool. Effective concurrency is capped at 5 here — Chromium
+   * allows 6 connections per host, and the sixth must stay free so
+   * Stop's cancel/proc.stop fetches are never queued behind
+   * in-flight ping fetches. */
+  async function pingViaRendererPool(ordered, runId, concurrency, onProgress, tally) {
+    var effective = Math.min(concurrency, 5, ordered.length);
+    pingRun.concurrency = effective;
+    var next = 0;
+    async function worker(slot) {
+      var socksPort = POOL_PORT_BASE + slot;
+      var procName = PING_PROC_NAME + '-' + slot;
+      for (;;) {
+        if (stopRequested) return;
+        var i = next++;
+        if (i >= ordered.length) return;
+        var profile = ordered[i];
+        var r;
+        try {
+          r = await tcpPrefilter(profile);
+          if (!r) {
+            if (stopRequested) return;
+            r = await pingProfile(profile, { socksPort: socksPort, procName: procName, runId: runId });
+          }
+        } catch (e) {
+          r = { ms: null, error: String((e && e.message) || e), viaTunnel: true };
+          profile.lastPingMs = null;
+          profile.ping = null;
+          profile.lastPingError = r.error;
+        }
+        if (r && r.cancelled) return;
+        tally.count(profile, r);
+      }
+    }
+    var workers = [];
+    for (var slot = 0; slot < effective; slot++) workers.push(worker(slot));
+    await Promise.all(workers);
+    return { concurrency: effective };
+  }
+
+  /* Measure every config of ONE subscription (BUILD 2063, P-1).
+   * Order is fastest-known first, then untested in list order. No
+   * count cap, no wall budget: the whole subscription is measured
+   * in one pass by the host batch pool (default 16 concurrent
+   * slots, clamp 1..32). requestStop() cancels instantly — the
+   * host kills the run's in-flight cores and queued profiles never
+   * start; cancelled profiles are not marked failed.
+   * onProgress({done, total, measured, failed, profile, result})
+   * fires per settled profile. A zero-profile subscription returns
+   * empty:true with an honest note instead of silence (STRICTC-1). */
+  async function pingSubscription(id, onProgress, opts) {
     var sub = findSubscription(id);
     if (!sub) throw new Error('No such subscription: ' + String(id));
     if (pingInFlight) throw new Error('A subscription ping is already running (' + pingInFlight + ')');
     var all = profilesOf(id);
-    /* Fastest-known first, then untested in list order; capped. */
+    if (!all.length) {
+      return { sub: sub, measured: 0, failed: 0, stopped: false, capped: false,
+        total: 0, budgetStopped: false, best: null, empty: true,
+        note: sub.name + ' has no servers yet \u2014 tap Update to fetch this subscription, then Ping.' };
+    }
     var ordered = all.slice().sort(function (a, b) {
       var am = (typeof a.lastPingMs === 'number') ? a.lastPingMs : Infinity;
       var bm = (typeof b.lastPingMs === 'number') ? b.lastPingMs : Infinity;
       return am - bm;
     });
-    var list = ordered.slice(0, PING_CAP);
-    var capped = all.length > list.length;
-    var deadline = Date.now() + PING_BUDGET_MS;
-    var budgetStopped = false;
+    var concurrency = pingConcurrency(opts);
+    var runId = 'ping-' + now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
     stopRequested = false;
     pingInFlight = id;
-    var measured = 0, failed = 0, best = null;
-    try {
-      for (var i = 0; i < list.length; i++) {
-        if (stopRequested) break;
-        if (Date.now() > deadline) { budgetStopped = true; break; }
-        var r;
-        try { r = await pingProfile(list[i]); }
-        catch (e) {
-          /* An unbuildable profile (no UUID, no server) fails the
-           * measurement like any other failure — it never aborts
-           * the run for the configs after it. */
-          r = { ms: null, error: String((e && e.message) || e), viaTunnel: true };
-          list[i].lastPingMs = null;
-          list[i].lastPingError = r.error;
-        }
+    pingRun = { runId: runId, subId: id, done: 0, total: ordered.length, measured: 0, failed: 0, concurrency: concurrency };
+    var best = null;
+    var tally = {
+      /* Batch path: mark the profile from the host result, then count. */
+      apply: function (profile, r) {
         if (typeof r.ms === 'number') {
-          measured++;
-          if (!best || r.ms < best.ms) best = { profile: list[i], ms: r.ms };
-        } else failed++;
-        if (typeof onProgress === 'function') {
-          try { onProgress({ done: i + 1, total: list.length, profile: list[i], result: r }); } catch (e) { /* progress handler must never break the run */ }
+          profile.lastPingMs = Number(r.ms);
+          profile.ping = Number(r.ms);
+          profile.failStreak = 0;
+          profile.lastPingError = null;
+          profile.viaTunnel = r.viaTunnel !== false;
+        } else {
+          profile.lastPingMs = null;
+          profile.ping = null;
+          profile.failStreak = (profile.failStreak || 0) + 1;
+          profile.lastPingError = String(r.error || 'ping failed');
+          profile.viaTunnel = r.viaTunnel === true;
         }
-      }
-    } finally {
-      pingInFlight = null;
-    }
+        tally.count(profile, r);
+      },
+      /* Fallback path: pingProfile/tcpPrefilter already marked it. */
+      count: function (profile, r) {
+        pingRun.done++;
+        if (typeof r.ms === 'number') {
+          pingRun.measured++;
+          if (!best || r.ms < best.ms) best = { profile: profile, ms: r.ms };
+        } else pingRun.failed++;
+        if (typeof onProgress === 'function') {
+          try {
+            onProgress({ done: pingRun.done, total: pingRun.total, measured: pingRun.measured,
+              failed: pingRun.failed, profile: profile, result: r });
+          } catch (e) { /* progress handler must never break the run */ }
+        }
+      },
+    };
+    var outcome = null;
+    var runError = null;
+    try {
+      outcome = await pingViaHostBatch(ordered, runId, concurrency, onProgress, tally);
+      if (!outcome) outcome = await pingViaRendererPool(ordered, runId, concurrency, onProgress, tally);
+    } catch (e) { runError = e; }
+    var finished = pingRun;
+    pingInFlight = null;
+    pingRun = null;
     var m = members[id];
     if (m) m.lastPingAt = now();
-    return { sub: sub, measured: measured, failed: failed, stopped: stopRequested || budgetStopped,
-      capped: capped, total: all.length, budgetStopped: budgetStopped, best: best };
+    var stopped = stopRequested;
+    stopRequested = false;
+    if (runError) throw runError;
+    return { sub: sub, measured: finished.measured, failed: finished.failed,
+      stopped: stopped, capped: false, total: all.length, budgetStopped: false,
+      best: best, empty: false, concurrency: outcome ? outcome.concurrency : concurrency };
   }
-  function requestStop() { stopRequested = true; }
+  /* BUILD 2063 (P-1/NEW-4): instant stop. The flag stops queued
+   * profiles; the host verb kills the run's in-flight cores NOW
+   * (their pingProfile calls settle as 'ping cancelled'); the
+   * slot proc.stop calls cover the throwaway-core fallback path.
+   * Fire-and-forget with every failure swallowed — the flag alone
+   * still bounds the run to the in-flight measurements. */
+  function requestStop() {
+    stopRequested = true;
+    var run = pingRun;
+    if (!run) return Promise.resolve({ cancelled: 0 });
+    var jobs = [];
+    try {
+      jobs.push(Promise.resolve(apiPost('/api/v2ray/cancel-ping-run', { runId: run.runId })).catch(function () { return null; }));
+    } catch (e) { /* host surface without apiPost: flag + proc.stop still apply */ }
+    for (var slot = 0; slot < run.concurrency; slot++) {
+      jobs.push(svc('proc.stop', { name: PING_PROC_NAME + '-' + slot }).catch(function () { return null; }));
+    }
+    return Promise.all(jobs).then(function () { return { cancelled: run.concurrency }; });
+  }
+  function pingState() {
+    if (!pingRun) return { running: false, subId: null, done: 0, total: 0, measured: 0, failed: 0 };
+    return { running: true, subId: pingRun.subId, done: pingRun.done, total: pingRun.total,
+      measured: pingRun.measured, failed: pingRun.failed, concurrency: pingRun.concurrency };
+  }
 
   function bestOf(subId) {
     var list = profilesOf(subId).filter(function (p) { return typeof p.lastPingMs === 'number'; });
@@ -721,10 +993,13 @@
     updateSubscription: updateSubscription,
     updateAllSubscriptions: updateAllSubscriptions,
     profilesOf: profilesOf,
+    hydrateFromStore: hydrateFromStore,
     pingProfile: pingProfile,
     pingSubscription: pingSubscription,
     requestStop: requestStop,
     pingInFlight: function () { return pingInFlight; },
+    pingState: pingState,
+    pingConcurrency: pingConcurrency,
     bestOf: bestOf,
     setPicker: setPicker,
     getPicker: getPicker,

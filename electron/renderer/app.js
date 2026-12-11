@@ -1544,6 +1544,14 @@ async function paintV2raySubs() {
    * null when never measured — never a placeholder). */
   const persistedSubs = store.subscriptions || [];
   const persistedProfiles = store.profiles || [];
+  /* BUILD 2063 (STRICTC-1): hydrate the module's members from the
+   * persisted store so the PING button measures the very profiles
+   * the card displays — at boot, before any Update this session.
+   * Live fetched members win inside hydrateFromStore; the fallback
+   * mapping below stays as a belt for shapes hydration cannot see. */
+  if (typeof S.hydrateFromStore === 'function') {
+    try { S.hydrateFromStore(persistedProfiles, persistedSubs); } catch (e) { /* paint must not die on hydration */ }
+  }
   const groups = (S.subscriptionGroups() || []).map((g) => {
     if ((g.profiles || []).length) return g;
     const rec = persistedSubs.find((s) => s && s.id === g.id) || persistedSubs.find((s) => s && s.name === g.name) || null;
@@ -1598,9 +1606,17 @@ async function paintV2raySubs() {
       ' \u00b7 Updated ' + fmtTime(g.updatedAt) + (g.error ? ' \u00b7 ' + esc(String(g.error).slice(0, 60)) : '');
     const foot = '<div class="sgfoot"><span>Best: ' + (g.best ? '<b>' + esc(g.best.name) + ' \u2014 ' + g.best.ms + ' ms</b>' : '<b>not measured yet</b>') +
       '</span><span>' + (extra ? '+' + extra + ' more in Servers' : 'Servers holds the full list') + '</span></div>';
+    /* BUILD 2063 (P-1/NEW-4): while this subscription's ping run is
+     * live, its button is Stop with real progress (done/total) —
+     * requestStop had no UI caller before. Win-fresh shapes only:
+     * Ping is btn-o, Stop is the existing btn-red variant. */
+    const pingSt = (typeof S.pingState === 'function') ? S.pingState() : { running: false };
+    const pingBtn = (pingSt.running && pingSt.subId === g.id)
+      ? '<span class="btn btn-red" data-substop="' + esc(g.id) + '" data-ember-wired="1">Stop \u00b7 ' + pingSt.done + '/' + pingSt.total + '</span>'
+      : '<span class="btn btn-o" data-subping="' + esc(g.id) + '" data-ember-wired="1">Ping</span>';
     return '<div class="glass sgroup"><div class="sghead"><div><div class="sgname">' +
       esc((g.builtin ? 'Built-in \u00b7 ' : '') + g.name) + '</div><div class="sgmeta">' + meta + '</div></div>' +
-      '<span class="btn btn-o" data-subping="' + esc(g.id) + '" data-ember-wired="1">Ping</span></div>' +
+      pingBtn + '</div>' +
       (rows || '<div class="line">No servers yet \u2014 tap Update to fetch this subscription.</div>') + foot + '</div>';
   }).join('');
   pickerMount.innerHTML = '<div class="subpicker"><span class="pl">Subscriptions</span><div class="pills">' + pills +
@@ -1646,10 +1662,40 @@ async function paintV2raySubs() {
     el.style.cursor = 'pointer';
     el.onclick = async () => {
       if (S.pingInFlight()) { showSvcNote('A ping run is already in progress.'); return; }
+      /* BUILD 2063 (P-1): repaint at most twice a second during a
+       * full-subscription run (a DarkPX pass settles ~1,247 profiles;
+       * repainting per profile would jank the page), and paint once
+       * immediately so the Stop button + progress appear at once. */
+      let lastPaint = 0;
+      const progressPaint = (m) => {
+        if (!m || !m.done) return;
+        const t = Date.now();
+        if (t - lastPaint < 500 && m.done < m.total) return;
+        lastPaint = t;
+        paintV2raySubs().catch(() => {});
+      };
+      const run = S.pingSubscription(el.dataset.subping, progressPaint);
+      paintV2raySubs().catch(() => {});
       try {
-        await S.pingSubscription(el.dataset.subping, (m) => { if (m && m.done) paintV2raySubs().catch(() => {}); });
+        const r = await run;
+        /* Results land on the store copies (hydrated members ARE the
+         * store profiles; fetched members were synced into the store
+         * on Update) — persist so a restart keeps the measurements. */
+        try { await persistProfiles(); } catch (e) { /* results still painted below */ }
+        if (r && r.empty) showSvcNote(r.note);
+        else if (r && r.stopped) showSvcNote('Ping stopped \u2014 measured ' + r.measured + ', failed ' + r.failed + ' of ' + r.total + ' in this subscription.');
+        else if (r) showSvcNote('Ping done \u2014 ' + r.measured + ' measured, ' + r.failed + ' failed of ' + r.total + (r.best ? '; best ' + r.best.ms + ' ms.' : '.'));
       } catch (e) { showSvcError(e); }
       paintV2raySubs().catch(() => {});
+    };
+  });
+  mount.querySelectorAll('[data-substop]').forEach((el) => {
+    el.style.cursor = 'pointer';
+    el.onclick = () => {
+      /* Instant cancel: host kills the run's in-flight cores; the
+       * ping run settles and its handler paints the final state. */
+      el.textContent = 'Stopping\u2026';
+      if (typeof S.requestStop === 'function') S.requestStop();
     };
   });
   mount.querySelectorAll('[data-profile]').forEach((el) => {

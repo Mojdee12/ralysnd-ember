@@ -94,8 +94,10 @@ check('B-3 sing-box config deleted on engine stop', src('renderer/controllers.js
 
 /* ---------- B-4: ping cap/budget + render cap + no silent auto-fetch ---------- */
 const subsSrc = src('renderer/v2ray-subs.js');
-check('B-4 PING_CAP is 50', /var PING_CAP\s*=\s*50/.test(subsSrc));
-check('B-4 PING_BUDGET_MS is 5 minutes', /var PING_BUDGET_MS\s*=\s*5\s*\*\s*60\s*\*\s*1000/.test(subsSrc));
+/* BUILD 2063 (P-1) supersedes the B-4 cap: bounded-concurrency pool,
+ * no count cap — the whole subscription measures in one pass. */
+check('B-4/P-1 no ping cap or budget remains', !/PING_CAP|PING_BUDGET_MS/.test(subsSrc));
+check('B-4/P-1 ping concurrency defaults to 16 (PattNG shape)', /PING_CONCURRENCY_DEFAULT = 16/.test(subsSrc));
 check('B-4 SERVERS_RENDER_CAP is 200', /SERVERS_RENDER_CAP\s*=\s*200/.test(appSrc));
 /* serverGroups is defined BEFORE renderServersPage in app.js, so the
  * slice runs forward to the next top-level function after it. */
@@ -301,10 +303,10 @@ function loadSubs(stub) {
   const upd = await S.updateSubscription('builtin-darkpx');
   check('B-4 bulk sub carries 60 configs', upd.count === 60, 'count ' + upd.count);
   const ping = await S.pingSubscription('builtin-darkpx');
-  check('B-4 ping measures at most PING_CAP (50 of 60)', ping.measured === 50, 'measured ' + ping.measured);
-  check('B-4 ping reports capped + total', ping.capped === true && ping.total === 60, JSON.stringify({ capped: ping.capped, total: ping.total }));
+  check('B-4/P-1 ping measures the whole subscription (60 of 60, no cap)', ping.measured === 60, 'measured ' + ping.measured);
+  check('B-4/P-1 ping reports uncapped + total', ping.capped === false && ping.total === 60, JSON.stringify({ capped: ping.capped, total: ping.total }));
   check('B-4 ping best is the real stub latency', ping.best && ping.best.ms === 84);
-  check('B-4 unmeasured configs stay untested (no invented latency)', S.profilesOf('builtin-darkpx').filter(p => p.lastPingMs === null).length === 10);
+  check('B-4/P-1 every config measured, none left untested by a cap', S.profilesOf('builtin-darkpx').filter(p => p.lastPingMs === null).length === 0);
 
   /* ---------- H-10 (functional): per-subscription fetch progress ---------- */
   check('H-10 updateSubscription result carries the fetched byte size', upd.bytes === bulkBodyB64.length, 'bytes ' + upd.bytes + ' vs body ' + bulkBodyB64.length);

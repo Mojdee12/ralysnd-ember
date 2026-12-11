@@ -91,6 +91,10 @@ function socks5Connect(netImpl, tlsImpl, socksHost, socksPort, destHost, destPor
     const timer = setTimeout(() => fail(new Error('SOCKS connect timed out after ' + Math.round(timeoutMs / 1000) + ' s')), timeoutMs);
     socket.once('error', (e) => fail(new Error('SOCKS connect failed: ' + (e && e.message ? e.message : String(e)))));
     socket.once('timeout', () => fail(new Error('SOCKS connect timed out')));
+    /* BUILD 2063 (P-1): the probe core being killed mid-connect
+     * (cancel) closes this socket without an error event on some
+     * platforms — settle at once instead of riding the timeout. */
+    socket.once('close', () => fail(new Error('SOCKS connect closed before the tunnel opened')));
     socket.setTimeout(timeoutMs);
     const hostBuf = Buffer.from(destHost, 'utf8');
     const req = Buffer.concat([
@@ -230,6 +234,76 @@ function createV2rayManager(deps) {
 
   function killChild(child) {
     try { if (child && !child.killed) child.kill(); } catch { /* already gone */ }
+    /* BUILD 2063 (P-1 orphan safety): a child that ignores the
+     * polite kill is force-killed 2 s later, so a cancel/crash can
+     * never leave a stray xray.exe behind. The timer is unref'd —
+     * it never keeps the host alive on its own. */
+    if (child && typeof child.once === 'function') {
+      const t = setTimeout(() => {
+        try { if (child.exitCode === null || child.exitCode === undefined) child.kill('SIGKILL'); } catch { /* gone */ }
+      }, 2000);
+      if (t && typeof t.unref === 'function') t.unref();
+      child.once('exit', () => clearTimeout(t));
+    }
+  }
+
+  /* BUILD 2063 (P-1): ping runs are batch-scoped, the PattNG shape
+   * (RealPingWorkerService batch + CancelOutboundDelays) adapted to
+   * subprocess cores. Every pingProfile child spawned for a run is
+   * registered under its runId; cancelPingRun kills them all at
+   * once (instant cancel, not between-profiles) and remembers the
+   * run as cancelled so a measurement that starts late — the
+   * renderer pool may already have dispatched it — refuses at once
+   * instead of spawning. Cancelled runs are forgotten once no
+   * child of theirs remains AND a grace window passes, so the set
+   * cannot grow without bound; runIds are unique per run. */
+  const pingRuns = new Map(); // runId -> Set(child)
+  const cancelledRuns = new Map(); // runId -> cancelledAt ms
+  function pingRunCancelled(runId) {
+    return !!runId && cancelledRuns.has(runId);
+  }
+  function registerPingChild(runId, child) {
+    if (!runId) return () => {};
+    let set = pingRuns.get(runId);
+    if (!set) { set = new Set(); pingRuns.set(runId, set); }
+    set.add(child);
+    return () => {
+      set.delete(child);
+      if (!set.size) pingRuns.delete(runId);
+    };
+  }
+  function pruneCancelledRuns() {
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    for (const [id, at] of cancelledRuns) {
+      if (at < cutoff && !pingRuns.has(id)) cancelledRuns.delete(id);
+    }
+  }
+  async function cancelPingRun(p) {
+    const runId = String((p && p.runId) || '');
+    pruneCancelledRuns();
+    let killed = 0;
+    if (runId) {
+      cancelledRuns.set(runId, Date.now());
+      const batch = pingBatches.get(runId);
+      if (batch) batch.cancelled = true;
+      const set = pingRuns.get(runId);
+      if (set) for (const child of [...set]) { killChild(child); killed++; }
+    } else {
+      /* No run named: cancel every ping child this manager holds.
+       * Only ping children are registered here — a connected
+       * session's core is never in this map. */
+      for (const batch of pingBatches.values()) batch.cancelled = true;
+      for (const [id, set] of pingRuns) {
+        cancelledRuns.set(id, Date.now());
+        for (const child of [...set]) { killChild(child); killed++; }
+      }
+    }
+    return { cancelled: killed };
+  }
+  function activePingChildren() {
+    let n = 0;
+    for (const set of pingRuns.values()) n += set.size;
+    return n;
   }
 
   /* BUILD 2062 (O-3): per-subscription certificate pin + fallback URL.
@@ -323,15 +397,167 @@ function createV2rayManager(deps) {
     if (!configText) throw new Error('v2ray ping: no config text supplied');
     if (!Number.isInteger(socksPort) || socksPort < 1 || socksPort > 65535) throw new Error('v2ray ping: no valid scratch SOCKS port supplied');
     const url = String((p && p.url) || DELAY_TEST_URL);
+    /* BUILD 2063 (P-1): run-scoped cancel. A late measurement of a
+     * cancelled run refuses before spawning; one cancelled
+     * mid-flight has its child killed by cancelPingRun and reports
+     * 'ping cancelled' (the renderer does not mark the profile
+     * failed for a user stop), never a tunnel failure. */
+    const runId = String((p && p.runId) || '');
+    if (pingRunCancelled(runId)) throw new Error('ping cancelled');
     const { child, ready } = spawnThrowaway(configText, socksPort);
+    const unregister = registerPingChild(runId, child);
     try {
+      if (pingRunCancelled(runId)) throw new Error('ping cancelled');
       await ready;
       const r = await httpsViaSocks(hostDeps, '127.0.0.1', socksPort, url, PING_TIMEOUT_MS);
+      if (pingRunCancelled(runId)) throw new Error('ping cancelled');
       if (!r.status) throw new Error('no HTTP response through the tunnel');
       return { ms: r.ms, status: r.status };
+    } catch (e) {
+      if (pingRunCancelled(runId)) throw new Error('ping cancelled');
+      throw e;
     } finally {
+      unregister();
       killChild(child);
     }
+  }
+
+
+  /* BUILD 2063 (P-1): host-side batch pool — PattNG's
+   * RealPingWorkerService shape (fixed pool + batch cancel) where it
+   * belongs on Windows: in the host. A renderer-side pool cannot
+   * exceed Chromium's 6-connections-per-host cap, and its cancel
+   * fetch queues behind in-flight ping fetches, so Stop would not
+   * be instant (probe-proven). Here the renderer dispatches the
+   * subscription's ready-built configs in chunks, polls state, and
+   * cancels over a free connection; the host runs `concurrency`
+   * slots (default 16, clamp 1..32), each slot reusing one scratch
+   * SOCKS port and at most one throwaway core at a time. The 1 s
+   * TCP pre-filter also runs here (PattNG socketConnectTime). */
+  const pingBatches = new Map(); // runId -> batch
+  const POOL_PORT_BASE = 10950;
+  const measureImpl = deps.measureImpl || null; // test seam, like spawnImpl
+
+  function clampConcurrency(n) {
+    const v = Number(n);
+    if (!Number.isFinite(v) || v <= 0) return 16;
+    return Math.max(1, Math.min(32, Math.floor(v)));
+  }
+  /* The renderer builds each config with a placeholder SOCKS port;
+   * the slot that measures it owns the real port, so the inbound
+   * port is rewritten here (mechanical, both core shapes). */
+  function rewriteSocksPort(configText, port) {
+    let cfg;
+    try { cfg = JSON.parse(configText); } catch (e) { throw new Error('ping config is not valid JSON (' + e.message + ')'); }
+    const inbounds = Array.isArray(cfg.inbounds) ? cfg.inbounds : [];
+    const socks = inbounds.find((i) => i && (i.protocol === 'socks' || i.type === 'socks'));
+    if (!socks) throw new Error('ping config has no SOCKS inbound to measure through');
+    if (socks.protocol === 'socks') socks.port = port; else socks.listen_port = port;
+    return JSON.stringify(cfg);
+  }
+  function tcpPrefilter(address, port) {
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (err) => { if (!done) { done = true; try { sock.destroy(); } catch { /* gone */ } resolve(err); } };
+      let sock;
+      try { sock = netImpl.connect({ host: address, port }); }
+      catch (e) { return resolve(String(e.message || e)); }
+      sock.setTimeout(1000, () => finish('TCP connect to ' + address + ':' + port + ' timed out after 1000 ms'));
+      sock.once('connect', () => finish(null));
+      sock.once('error', (e) => finish('TCP connect to ' + address + ':' + port + ' failed \u2014 ' + String(e.message || e)));
+    });
+  }
+  async function batchWorker(batch, slot) {
+    batch.workersAlive++;
+    try {
+      for (;;) {
+        if (batch.cancelled) return;
+        const item = batch.queue.shift();
+        if (!item) {
+          if (batch.dispatchClosed) return;
+          await new Promise((r) => setTimeout(r, 25));
+          continue;
+        }
+        let result;
+        if (item.prefilter && item.address && item.port) {
+          const err = await tcpPrefilter(item.address, item.port);
+          if (batch.cancelled) return;
+          if (err) result = { key: item.key, ms: null, error: err, viaTunnel: false, prefiltered: true };
+        }
+        if (!result) {
+          try {
+            const socksPort = POOL_PORT_BASE + slot;
+            const configText = rewriteSocksPort(item.configText, socksPort);
+            const r = measureImpl
+              ? await measureImpl({ configText, socksPort, runId: batch.runId, key: item.key })
+              : await pingProfile({ configText, socksPort, runId: batch.runId });
+            if (batch.cancelled) return; // landed after Stop: not counted, profile untouched
+            result = { key: item.key, ms: Number(r.ms), error: null, viaTunnel: true };
+          } catch (e) {
+            if (batch.cancelled || /ping cancelled/i.test(String(e.message || e))) return;
+            result = { key: item.key, ms: null, error: String(e.message || e), viaTunnel: true };
+          }
+        }
+        batch.done++;
+        if (typeof result.ms === 'number') batch.measured++; else batch.failed++;
+        batch.results.push(result);
+      }
+    } finally {
+      batch.workersAlive--;
+      if (batch.workersAlive === 0) batch.finished = true;
+    }
+  }
+  function pruneBatches() {
+    const cutoff = Date.now() - 5 * 60 * 1000;
+    for (const [id, b] of pingBatches) if (b.finished && b.createdAt < cutoff) pingBatches.delete(id);
+  }
+  /* Dispatch one chunk of a run. First chunk creates the batch and
+   * starts the pool; `final:true` closes dispatch. Returns the
+   * accepted/total counts so the renderer can prove nothing was
+   * dropped between chunks. */
+  async function pingBatch(p) {
+    const runId = String((p && p.runId) || '');
+    if (!runId) throw new Error('v2ray ping batch: no runId supplied');
+    const items = Array.isArray(p && p.items) ? p.items : [];
+    pruneBatches();
+    let batch = pingBatches.get(runId);
+    if (!batch) {
+      if (pingRunCancelled(runId)) throw new Error('ping cancelled');
+      batch = {
+        runId, queue: [], results: [], done: 0, total: 0, measured: 0, failed: 0,
+        cancelled: false, dispatchClosed: false, finished: false, workersAlive: 0,
+        concurrency: clampConcurrency(p && p.concurrency), createdAt: Date.now(),
+      };
+      pingBatches.set(runId, batch);
+      for (let slot = 0; slot < batch.concurrency; slot++) {
+        batchWorker(batch, slot).catch(() => { /* worker settles its own items */ });
+      }
+    }
+    if (batch.cancelled) throw new Error('ping cancelled');
+    let accepted = 0;
+    for (const it of items) {
+      if (!it || typeof it.configText !== 'string' || !it.configText) continue;
+      accepted++;
+      batch.queue.push({
+        key: it.key, configText: it.configText,
+        address: String(it.address || ''), port: Number(it.port) || 0,
+        prefilter: it.prefilter === true,
+      });
+      batch.total++;
+    }
+    if (p && p.final === true) batch.dispatchClosed = true;
+    return { accepted, total: batch.total, concurrency: batch.concurrency };
+  }
+  async function pingBatchState(p) {
+    const runId = String((p && p.runId) || '');
+    const batch = pingBatches.get(runId);
+    if (!batch) throw new Error('v2ray ping batch: unknown run ' + JSON.stringify(runId.slice(0, 40)));
+    const since = Math.max(0, Math.floor(Number(p && p.since) || 0));
+    return {
+      done: batch.done, total: batch.total, measured: batch.measured, failed: batch.failed,
+      cancelled: batch.cancelled, finished: batch.finished,
+      results: batch.results.slice(since), next: batch.results.length,
+    };
   }
 
   async function speedTest(p) {
@@ -400,7 +626,7 @@ function createV2rayManager(deps) {
     return parsed;
   }
 
-  return { fetchSubscription, pingProfile, speedTest, validateConfig, readStats };
+  return { fetchSubscription, pingProfile, pingBatch, pingBatchState, cancelPingRun, activePingChildren, speedTest, validateConfig, readStats };
 }
 
 module.exports = { createV2rayManager, parseMetricsVars, DELAY_TEST_URL, METRICS_PORT, FETCH_TIMEOUT_MS, PING_TIMEOUT_MS };

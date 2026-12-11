@@ -542,6 +542,8 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'v2ray', 'fetch-subscription'], run: (c) => needFn('hostCall')('v2ray.fetchSubscription', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'ping-profile'], run: (c) => needFn('hostCall')('v2ray.pingProfile', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'cancel-ping-run'], run: (c) => needFn('hostCall')('v2ray.cancelPingRun', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'ping-batch'], run: (c) => needFn('hostCall')('v2ray.pingBatch', c.body) },
+    { method: 'POST', pattern: ['api', 'v2ray', 'ping-batch-state'], run: (c) => needFn('hostCall')('v2ray.pingBatchState', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'speed-test'], run: (c) => needFn('hostCall')('v2ray.speedTest', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'validate-config'], run: (c) => needFn('hostCall')('v2ray.validateConfig', c.body) },
     { method: 'POST', pattern: ['api', 'v2ray', 'stats'], run: (c) => needFn('hostCall')('v2ray.readStats', c.body) },

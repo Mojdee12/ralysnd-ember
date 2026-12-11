@@ -299,7 +299,7 @@ function makeStub(speedTestImpl) {
   const ping = await S.pingSubscription('builtin-darkpx');
   check('T10 per-sub ping measures both configs', ping.measured === 2 && ping.failed === 0);
   check('T10 per-sub ping best is fastest', ping.best && ping.best.ms === 84);
-  check('T10 per-sub ping used throwaway-core path (proc.start xray)', stub.calls.some(c => c.method === 'proc.start' && c.params && c.params.exe === 'xray' && c.params.name === 'v2ray-ping'));
+  check('T10 per-sub ping used throwaway-core path (proc.start xray, per-slot name BUILD 2063 P-1)', stub.calls.some(c => c.method === 'proc.start' && c.params && c.params.exe === 'xray' && /^v2ray-ping-\d+$/.test(c.params.name || '')));
   check('T10 per-sub ping fed config over stdin', stub.calls.some(c => c.method === 'proc.write') && stub.calls.some(c => c.method === 'proc.close-stdin'));
   check('T10 per-sub ping stopped the probe core', stub.calls.filter(c => c.method === 'proc.stop').length >= 2);
   check('T10 per-sub ping results are via tunnel', S.profilesOf('builtin-darkpx').every(p => p.viaTunnel === true && p.lastPingMs === 84));
