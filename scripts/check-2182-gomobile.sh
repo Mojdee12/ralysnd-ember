@@ -213,7 +213,7 @@ for aar_name, want in EXPECTED_AARS.items():
     with open(aar_path, 'rb') as f:
         got = hashlib.sha256(f.read()).hexdigest()
     if got == want:
-        ok(f"(e) {aar_name} sha256 matches the recorded 2182 AAR ({aar_path})")
+        ok(f"(e) {aar_name} sha256 matches the recorded 2183 AAR ({aar_path})")
     else:
         fail(f"(e) {aar_name} sha256 {got} != recorded {want} ({aar_path})")
 

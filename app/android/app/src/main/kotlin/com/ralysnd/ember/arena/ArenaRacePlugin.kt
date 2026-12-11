@@ -110,6 +110,7 @@ class ArenaRacePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             }
             "arenaState" -> answer(result, stateMap())
             "arenaDeploy" -> arenaDeploy(call, result)
+            "arenaRefresh" -> arenaRefresh(call, result)
             else -> result.notImplemented()
         }
     }
@@ -205,10 +206,17 @@ class ArenaRacePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 // leaves rows empty: plan() then yields NONE for installed panels and the
                 // race proceeds on the live versions — never a false UPDATE, never a false
                 // "Updated" stamp. The survey never blocks the race past the bound.
+                // Build 2183 (W-REVIEWFIX L-5): the survey honours the user's cancel
+                // (checked before every panel); a Stop mid-survey ends the start here,
+                // before any planning — no race starts after the user cancelled.
                 runBlocking {
                     withTimeoutOrNull(60_000) {
-                        runCatching { ArenaUpdateCheck.refresh(ctx, account) }
+                        runCatching { ArenaUpdateCheck.refresh(ctx, account) { cancelled } }
                     }
+                }
+                if (cancelled) {
+                    answer(result, mapOf("accepted" to false, "cancelled" to true))
+                    return@execute
                 }
                 val preps = ArenaEngine.plan(ctx, account)
                 ArenaEngine.start(ctx, account, mode, preps)
@@ -216,6 +224,47 @@ class ArenaRacePlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             } catch (e: Exception) {
                 answerError(result, "bad_args", e.message ?: "Could not start the race.")
             }
+        }
+    }
+
+    // ── arenaRefresh ────────────────────────────────────────────────────────────────
+
+    /**
+     * Build 2183 (W-REVIEWFIX L-4): the staleness survey on demand — the donor refreshes
+     * when the race screen opens, so Dart calls this on page open (and before the prep
+     * confirm when the open-time survey has not landed). Bounded 60 s, on the io
+     * executor, cancellable via `arenaStop` like the arenaStart survey (L-5). Answers
+     * the last snapshot's rows (`storeId` → behind) — empty when no survey has run yet
+     * or nothing is behind. Never throws for a survey failure: the snapshot simply
+     * stays as it was.
+     */
+    @Suppress("UNCHECKED_CAST")
+    private fun arenaRefresh(call: MethodCall, result: MethodChannel.Result) {
+        val ctx = appContext ?: run { answerError(result, "detached", "Plugin is detached."); return }
+        val args = call.arguments as? Map<String, Any?> ?: run {
+            answerError(result, "bad_args", "arenaRefresh needs a map of args."); return
+        }
+        val accountMap = args["account"] as? Map<String, Any?> ?: run {
+            answerError(result, "bad_args", "arenaRefresh needs an account map."); return
+        }
+        val account = runCatching { accountFromMap(accountMap) }.getOrElse {
+            answerError(result, "bad_args", it.message ?: "bad account."); return
+        }
+        currentAccount = account
+        cancelled = false
+        io.execute {
+            runBlocking {
+                withTimeoutOrNull(60_000) {
+                    runCatching { ArenaUpdateCheck.refresh(ctx, account) { cancelled } }
+                }
+            }
+            val rows = ArenaUpdateCheck.rows(account.accountId)
+            answer(
+                result,
+                mapOf(
+                    "rows" to rows.map { mapOf("storeId" to it.storeId, "behind" to it.behind) },
+                ),
+            )
         }
     }
 

@@ -31,6 +31,68 @@ class LogsPage extends StatefulWidget {
 
   final CoreController core;
 
+  /// Build 2183 (W-REVIEWFIX M-3): the app-start driver
+  /// for the reset above. The core is not connected yet
+  /// when `main`/`runAndroid` runs — `CoreController.start()`
+  /// fires its first `refresh()` asynchronously — so a
+  /// single attempt at startup would no-op on "core not
+  /// answering". This retries the single attempt until the
+  /// core answers (bounded: 15 × 2 s), then resets once.
+  /// Best-effort throughout: if the core never answers,
+  /// the Logs page's own first read remains the backstop.
+  static Future<void> scheduleVerboseLogsResetAtStartup(
+    CoreController core,
+  ) async {
+    for (var i = 0; i < 15; i++) {
+      try {
+        await core.settings();
+        break;
+      } on Exception {
+        await Future<void>.delayed(const Duration(seconds: 2));
+      }
+    }
+    await resetVerboseLogsAtStartup(core);
+  }
+
+  /// Build 2183 (W-REVIEWFIX M-3): the per-run verbose-logs
+  /// auto-reset, as a shared entry point — the Logs page
+  /// used to be its only trigger, so verbose left ON by a
+  /// previous run kept recording destinations until the
+  /// user happened to open Logs. [runAndroid]/[main] call
+  /// this at app start (settings load), so a stale ON is
+  /// already OFF before any page opens; the Logs page
+  /// still calls it on its first read (same latch, same
+  /// once-per-run semantics — a user who turns verbose on
+  /// again in the same run keeps it until the run ends).
+  /// Best-effort and silent: a failed read/write leaves
+  /// the flag as it is, never a lie, never a crash.
+  /// Returns true when a sticky ON was switched OFF.
+  static Future<bool> resetVerboseLogsAtStartup(
+    CoreController core,
+  ) async {
+    if (_LogsPageState._verboseAutoResetDone2183) return false;
+    try {
+      final config = await core.settings();
+      final logging = config['logging'];
+      final on = logging is Map<String, Object?>
+          ? logging['verbose'] == true
+          : false;
+      if (!on) return false;
+      _LogsPageState._verboseAutoResetDone2183 = true;
+      await core.editSettings((config) {
+        final logging = config['logging'];
+        if (logging is Map<String, Object?>) {
+          logging['verbose'] = false;
+        } else {
+          config['logging'] = <String, Object?>{'verbose': false};
+        }
+      });
+      return true;
+    } on Exception {
+      return false;
+    }
+  }
+
   /// Build 2116 (AP-02): when the page is pushed as a
   /// route of its own (the Ember shell's Mozilla log
   /// viewer), it carries the shared Ember page chrome —
@@ -151,34 +213,24 @@ class _LogsPageState extends State<LogsPage> {
 
   Future<void> _readVerbose() async {
     try {
+      // Build 2183 (privacy + W-REVIEWFIX M-3): the
+      // per-run auto-reset — a verbose flag left on by a
+      // previous run is switched off silently (best-effort;
+      // a failed write leaves the switch showing the true
+      // state, never a lie). Shared with the app-start
+      // reset above: one latch, one run, whichever fires
+      // first.
+      if (await LogsPage.resetVerboseLogsAtStartup(widget.core)) {
+        if (mounted) {
+          setState(() => _verbose = false);
+        }
+        return;
+      }
       final config = await widget.core.settings();
       final logging = config['logging'];
       final on = logging is Map<String, Object?>
           ? logging['verbose'] == true
           : false;
-      // Build 2183 (privacy): the per-run auto-reset — a
-      // verbose flag left on by a previous run is switched
-      // off silently (best-effort; a failed write leaves
-      // the switch showing the true state, never a lie).
-      if (on && !_verboseAutoResetDone2183) {
-        _verboseAutoResetDone2183 = true;
-        try {
-          await widget.core.editSettings((config) {
-            final logging = config['logging'];
-            if (logging is Map<String, Object?>) {
-              logging['verbose'] = false;
-            } else {
-              config['logging'] = <String, Object?>{'verbose': false};
-            }
-          });
-          if (mounted) {
-            setState(() => _verbose = false);
-          }
-          return;
-        } on Exception {
-          // Fall through: the switch shows ON, honestly.
-        }
-      }
       if (mounted) {
         setState(() => _verbose = on);
       }

@@ -1580,7 +1580,6 @@
   "emberSettingsDedicatedBrowserPort": "Dedicated browser port",
   "emberSettingsDelayBetweenFragmentsMs": "Delay between fragments (ms)",
   "emberSettingsDelayTestTimeout": "Delay test timeout",
-  "emberSettingsDelayTestsEveryConfig": "Delay-tests every config once, right now",
   "emberSettingsDelayTestsTheStarred": "Delay-tests the starred configs on an interval so dead favourites are visible before you need them",
   "emberSettingsDestinationOverrideForHttp": "Destination override for HTTP traffic",
   "emberSettingsDestinationOverrideForQuic": "Destination override for QUIC traffic",
@@ -1869,7 +1868,6 @@
   },
   "emberSettingsRuleSetImport": "Rule-set import",
   "emberSettingsRunDiscoverySeeRemembered": "Run discovery, see remembered networks",
-  "emberSettingsRunPingSweepNow": "Run ping sweep now",
   "emberSettingsRunSniScan": "Run SNI scan",
   "emberSettingsSave": "SAVE",
   "emberSettingsSaveCancelled": "Save cancelled",
@@ -1982,20 +1980,6 @@
   "emberSettingsSyncViaGithub": "Sync via GitHub",
   "emberSettingsTestAllParallelism": "Test All parallelism",
   "emberSettingsTestWhichEvasionStrategy": "Test which evasion strategy carries traffic on this network, remember the winner per network, and dial it first there",
-  "emberSettingsTestedAnsweredCut": "{tested} tested · {answered} answered · {cut} cut",
-  "@emberSettingsTestedAnsweredCut": {
-    "placeholders": {
-      "tested": {
-        "type": "String"
-      },
-      "answered": {
-        "type": "String"
-      },
-      "cut": {
-        "type": "String"
-      }
-    }
-  },
   "emberSettingsText": "{restoreOk} {value}{value2}",
   "@emberSettingsText": {
     "placeholders": {
@@ -6419,7 +6403,6 @@
   "warpCountryTitle": "Warp country",
   "warpCountryAuto": "Auto (nearest)",
   "warpCountryFastest": "Fastest measured",
-  "warpCountryPingAll": "Ping all",
   "warpCountryPinging": "Pinging…",
   "warpCountryNotMeasured": "Not measured",
   "warpCountryDead": "Dead",

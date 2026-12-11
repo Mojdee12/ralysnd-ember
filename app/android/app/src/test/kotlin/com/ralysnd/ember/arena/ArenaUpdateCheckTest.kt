@@ -257,4 +257,24 @@ const CURRENT_VERSION = "$v";""" }
         assertNotNull(err)
         assertNotEquals(ArenaEngine.updateNote(null), ArenaEngine.updateNote(err))
     }
+
+    // ── W-REVIEWFIX L-5: the survey honours cancel ──────────
+
+    @Test
+    fun `a cancelled survey leaves the previous snapshot in place`() = runBlocking {
+        // The survey used to ignore the user's cancel for its
+        // whole up-to-60 s window. Cancelled before the first
+        // panel, it must touch no network and publish no
+        // partial snapshot: the seeded rows survive untouched.
+        val account = fakeAccount()
+        ArenaUpdateCheck.seedRowsForTest(
+            account.accountId,
+            listOf(ArenaUpdateCheck.Row("bpb", behind = true)),
+        )
+        ArenaUpdateCheck.refresh(ContextWrapper(null), account) { true }
+        assertEquals(
+            listOf(ArenaUpdateCheck.Row("bpb", behind = true)),
+            ArenaUpdateCheck.rows(account.accountId),
+        )
+    }
 }

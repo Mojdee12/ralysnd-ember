@@ -229,6 +229,40 @@ class ArenaRaceClient {
     await _channel.invokeMethod<void>('arenaStop');
   }
 
+  /// Build 2183 (W-REVIEWFIX L-4): the staleness survey on
+  /// demand — the donor refreshes when the race screen
+  /// opens, so the page calls this on open (and before the
+  /// prep confirm when the open-time survey has not
+  /// landed). Bounded 60 s Kotlin-side, cancellable via
+  /// `arenaStop` (L-5). Returns the last snapshot's rows
+  /// (`storeId` → behind) — empty when no survey has run
+  /// yet or nothing is behind. The Dart-side 60 s timeout
+  /// matches the Kotlin bound: a missing or wedged plugin
+  /// must never hang the page (or a widget test's channel)
+  /// forever — a timeout reads as "no survey", and the
+  /// race runs on the live versions.
+  Future<List<({String storeId, bool behind})>> refresh({
+    required CloudAccount account,
+  }) async {
+    final raw = await _channel
+        .invokeMethod<Map<dynamic, dynamic>>(
+          'arenaRefresh',
+          {'account': account.toJson()},
+        )
+        .timeout(const Duration(seconds: 60));
+    final map = _coerceChannelMap(raw) ?? const {};
+    final rowsRaw = map['rows'];
+    if (rowsRaw is! List) return const [];
+    return [
+      for (final e in rowsRaw)
+        if (_coerceChannelMap(e) case final m?)
+          (
+            storeId: m['storeId'] as String? ?? '',
+            behind: m['behind'] as bool? ?? false,
+          ),
+    ];
+  }
+
   /// The polled full state (phase, progress, clean IP, lanes,
   /// session when done, account echo, family verdict).
   Future<ArenaRaceClientState> state() async {

@@ -1009,11 +1009,15 @@ class _ProfileEditorPageState extends State<ProfileEditorPage> {
           // 360 px phone the same row overflowed by ~150 px.
           // isExpanded makes the button take its share and
           // ellipsise the value.
+          // Build 2183 (W-REVIEWFIX L-1): the label wraps
+          // to two lines instead of ellipsising on one —
+          // "Fingerprint (uTLS)" truncated to "Fingerprint
+          // (u…" at one line in its third of the row.
           Flexible(
             child: Text(
               label,
               style: Ember.dimStyle,
-              maxLines: 1,
+              maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
           ),

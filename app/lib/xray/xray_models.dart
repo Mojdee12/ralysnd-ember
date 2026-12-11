@@ -1833,11 +1833,18 @@ class Subscription {
   /// low-quota warning state. True when the panel reports a
   /// total and at most a tenth of it remains, or the expiry
   /// is within three days.
-  bool get quotaLow {
+  bool get quotaLow => quotaLowAt(DateTime.now());
+
+  /// Same as [quotaLow], but against an explicit clock —
+  /// the live-`now` read inside [quotaLow] is the same
+  /// class of drift [remainingDaysAt] fixed for
+  /// [remainingDays] (build 2183, W-REVIEWFIX L-2): any UI
+  /// rendering against the pinned clock must use this.
+  bool quotaLowAt(DateTime now) {
     if (totalBytes > 0 && remainingBytes >= 0) {
       if (remainingBytes / totalBytes <= 0.10) return true;
     }
-    final days = remainingDays;
+    final days = remainingDaysAt(now);
     return days >= 0 && days <= 3;
   }
 

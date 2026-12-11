@@ -801,6 +801,22 @@ class XrayController extends ChangeNotifier {
   int scanAlive = 0;
   bool _scanCancel = false;
 
+  /// Build 2183 (W-REVIEWFIX B-1): the subscription
+  /// pipeline's OWN cancel flag. The pipeline used to share
+  /// the manual scan's `_scanCancel` and never claimed
+  /// `scanRunning`: a per-sub scan started mid-pipeline ran
+  /// concurrently, the user's Stop aborted both funnels, and
+  /// the pipeline still deleted with `testedIds` = all of
+  /// `toTest` — profiles never re-tested this run but
+  /// carrying a stale `delayFailed=true` were deleted as
+  /// "dead". The pipeline's own `_scanCancel = false` at
+  /// start could also resurrect a just-stopped manual scan.
+  /// The pipeline now claims `scanRunning` for its run (no
+  /// manual scan can start inside it), cancels on its own
+  /// flag (set by [stopTestAll] too), and builds `testedIds`
+  /// only from profiles `testDelay` actually completed.
+  bool _pipelineCancel = false;
+
   // ---- Adaptive failover (build 2026, Stage A) -----------------
 
   /// The last adaptive switch (or give-up), shown on the V2Ray
@@ -932,6 +948,22 @@ class XrayController extends ChangeNotifier {
   /// stacking probes on the same tunnel.
   bool _liveProbeInFlight = false;
 
+  /// Build 2183 (W-REVIEWFIX M-5): the session an
+  /// AUTOMATIC live-tunnel probe already ran for. The
+  /// probe fires without user action on re-proof failure
+  /// and adoption-proof failure — but only once per
+  /// session: without this latch the re-proof cadence
+  /// would re-fire it on every failed re-check. The probe
+  /// itself stays automatic (its results on failure are
+  /// the point of the diagnostics bundle) and sends no
+  /// user data — HEAD `/` to 4 fixed hosts through the
+  /// tunnel, SOCKS credentials only to the loopback
+  /// SOCKS, one journal line per domain. The owner's
+  /// manual Run Check bypasses this latch (it passes
+  /// `oncePerSession: false`): an explicit tap always
+  /// re-probes.
+  int _liveProbeAutoRunFor = 0;
+
   /// Build 2151 (item D): the connected-but-blocked
   /// alert. Called from the adopted-session proof in
   /// [refreshState] when that proof completes WITHOUT
@@ -1037,7 +1069,10 @@ class XrayController extends ChangeNotifier {
               // still carries. The total-proof behaviour
               // above is untouched; this only adds the
               // per-domain lines.
-              unawaited(runLiveDomainProbe());
+              // Build 2183 (W-REVIEWFIX M-5): automatic, so
+              // once per session — the re-proof cadence
+              // must not re-fire it on every failed re-check.
+              unawaited(runLiveDomainProbe(oncePerSession: true));
               notifyListeners();
             }
           })
@@ -5202,22 +5237,59 @@ class XrayController extends ChangeNotifier {
   /// [subPipelineTestCap] of the subscription's profiles,
   /// then dedupes the fetch (keeps one copy, counts the
   /// rest), deletes the dead, and sorts the survivors by
-  /// delay. Skipped while a delay scan is running (the
-  /// pool shares its cancel flag). The one-line report
-  /// lands on the subscription and in the journal.
+  /// delay. Skipped while a delay scan is running — and it
+  /// claims [scanRunning] for its own run, on its own
+  /// cancel flag (build 2183, W-REVIEWFIX B-1), so no
+  /// manual scan can start inside it and a Stop mid-run
+  /// deletes nothing. The one-line report lands on the
+  /// subscription and in the journal.
+  /// Test seam for the B-1 lock: runs the subscription
+  /// pipeline directly (the product entry is the background
+  /// call from the refresh path, gated by
+  /// `subPipelineEnabled`).
+  @visibleForTesting
+  Future<void> runSubscriptionPipelineForTest(Subscription sub) =>
+      _runSubPipeline(sub);
+
   Future<void> _runSubPipeline(Subscription sub) async {
     if (!subscriptions.contains(sub)) return;
     if (scanRunning) return;
     final members = profilesOf(sub);
     if (members.isEmpty) return;
     final toTest = members.take(subPipelineTestCap).toList();
-    _scanCancel = false;
-    await _funnelPool(toTest, 4, (p) async {
-      await testDelay(p);
-    });
+    // Build 2183 (W-REVIEWFIX B-1): claim the scan, so no
+    // manual scan can start mid-pipeline and no `_scanCancel
+    // = false` here can resurrect a just-stopped one. The
+    // funnel runs on the pipeline's OWN cancel flag, and
+    // `testedIds` is built only from profiles `testDelay`
+    // actually completed — a profile the funnel never
+    // reached keeps its stale verdict and is never deleted
+    // as dead (see [deadProfiles]' own invariant).
+    _pipelineCancel = false;
+    scanRunning = true;
+    final testedIds = <String>{};
+    try {
+      await _funnelPool(toTest, 4, (p) async {
+        await testDelay(p);
+        testedIds.add(p.id);
+      }, cancelled: () => _pipelineCancel);
+    } finally {
+      scanRunning = false;
+    }
+    // A stop mid-run deletes NOTHING: the funnel only
+    // reached a fraction of `toTest`, and the rest still
+    // carry whatever verdicts an earlier run left.
+    if (_pipelineCancel) {
+      diagnostics.add(
+        'subscription',
+        '${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name}: '
+            'update pipeline stopped — nothing deleted.',
+        ok: false,
+      );
+      return;
+    }
     if (!subscriptions.contains(sub)) return;
     final current = profilesOf(sub);
-    final testedIds = {for (final p in toTest) p.id};
     final plan = planSubscriptionPipeline(
       current,
       testedIds: testedIds,
@@ -6610,7 +6682,9 @@ class XrayController extends ChangeNotifier {
           // carries the per-domain evidence the 2026-12-11
           // export lacked. The blocked-alert behaviour
           // above is untouched.
-          unawaited(runLiveDomainProbe());
+          // Build 2183 (W-REVIEWFIX M-5): automatic, so
+          // once per session (see the re-proof site above).
+          unawaited(runLiveDomainProbe(oncePerSession: true));
         }
       }),
     );
@@ -6844,6 +6918,15 @@ class XrayController extends ChangeNotifier {
         notifyListeners();
       }
       _maybeCaptureLeakBaseline2161();
+      // Build 2183 (W-REVIEWFIX residual): the core died
+      // unexpectedly — a proof wait for the dead session
+      // must end at once, not poll into the next session
+      // until its 12 s window ends (bounded ≤5 s by the
+      // loop's own `refreshState` check, but still a wait
+      // for a session that no longer exists). The
+      // completion handler is a no-op for a dead session,
+      // so cancelling records nothing.
+      _cancelProofWait();
       _expectRunning = false;
       _connectedProfileId = '';
       // Build 2183 (diag bundle): the session-start latch
@@ -7901,12 +7984,27 @@ class XrayController extends ChangeNotifier {
 
   /// Build 2183 (features #3/#4): the lowered-MTU retry's
   /// override (0 = none) and its arming flag — set by
-  /// [retryWithLoweredMtu], consumed by the next connect,
-  /// cleared by any later manual disconnect. The arming
-  /// flag is what lets the retry's own disconnect() keep
-  /// the override while every other disconnect clears it.
+  /// [retryWithLoweredMtu], consumed by the next connect
+  /// ([_connectSelected] takes it into a local and clears
+  /// the field at once), cleared by any later manual
+  /// disconnect. The arming flag is what lets the retry's
+  /// own disconnect() keep the override while every other
+  /// disconnect clears it.
+  /// Build 2183 (W-REVIEWFIX M-1): [_connectSelected]
+  /// takes the override into a local and clears the field
+  /// at once, so a failed connect — or an early refusal
+  /// before the consume site — can never leave it armed
+  /// for the next unrelated connect. The "this session
+  /// only" contract holds on every exit path, not just
+  /// the happy one.
   int _mtuRetryOverride = 0;
   bool _mtuRetryArmed = false;
+
+  /// Test seam for the M-1 lock: the lowered-MTU override
+  /// still armed. A failed `retryWithLoweredMtu` reconnect
+  /// must leave this at 0.
+  @visibleForTesting
+  int get mtuRetryOverrideForTest => _mtuRetryOverride;
 
   /// Build 2183 (feature #3): the last confirmed session
   /// freeze ("session froze after N seconds"), or null
@@ -8527,11 +8625,24 @@ class XrayController extends ChangeNotifier {
       // one-tap retry; the journal keeps the plain words.
       // (The W-DIAGBUNDLE export work is untouched — this
       // is the user-facing diagnosis, not the bundle.)
+      // Build 2183 (W-REVIEWFIX M-2/L-6): the finding
+      // reports the freeze POINT (`_wdStallSinceMs`, when
+      // the downlink went flat), not the session age at
+      // detection — and the signature is fed the measured
+      // values, not hardcoded `true`: reaching here proves
+      // both (uplink advanced past the base, downlink never
+      // moved past it — the guards above return first),
+      // but the pure function's guards must see the real
+      // inputs, not constants.
+      final uplinkAdvanced =
+          _wdBaseUp != null && sample.upBytes > _wdBaseUp!;
+      final downlinkFlat =
+          _wdBaseDown != null && sample.downBytes <= _wdBaseDown!;
       final freeze = diagnoseSessionFreeze(
         connectedAtMs: sample.sinceMs,
-        nowMs: nowMs,
-        uplinkAdvanced: true,
-        downlinkFlat: true,
+        stallSinceMs: _wdStallSinceMs,
+        uplinkAdvanced: uplinkAdvanced,
+        downlinkFlat: downlinkFlat,
         stallSeconds: (nowMs - _wdStallSinceMs) ~/ 1000,
         currentMtu: _sessionMtuOverride > 0
             ? _sessionMtuOverride
@@ -13593,6 +13704,18 @@ class XrayController extends ChangeNotifier {
   }
 
   Future<void> _connectSelected() async {
+    // Build 2183 (W-REVIEWFIX M-1): take the lowered-MTU
+    // retry's override into a local and clear the field at
+    // once — the override is consumed by THIS connect
+    // attempt only. Clearing at the consume site alone
+    // leaked it: an attempt that failed (or threw before
+    // the consume site — no-profile, quarantined, an
+    // early refusal above) left it armed for the next
+    // unrelated connect, contradicting the "this session
+    // only" contract. The local below is the only copy
+    // the attempt can spend.
+    final mtuRetryOverride = _mtuRetryOverride;
+    _mtuRetryOverride = 0;
     final p = selected;
     if (p == null) throw StateError('no-profile');
     // Build 2089: every parsed protocol is served now —
@@ -14200,13 +14323,17 @@ class XrayController extends ChangeNotifier {
       }
       // Build 2183 (features #3/#4): a lowered-MTU retry's
       // override wins over both the discovery and the
-      // manual value for this session only.
-      if (_mtuRetryOverride > 0) {
-        _sessionMtuOverride = _mtuRetryOverride;
+      // manual value for this session only. The override
+      // was taken into a local at the head of
+      // [_connectSelected] (W-REVIEWFIX M-1) and the field
+      // cleared there, so this is the one spend — a failed
+      // attempt cannot leave it armed for the next connect.
+      if (mtuRetryOverride > 0) {
+        _sessionMtuOverride = mtuRetryOverride;
         diagnostics.add(
           'mtu',
           'Lowered-MTU retry: this session runs at '
-              '$_mtuRetryOverride instead of '
+              '$mtuRetryOverride instead of '
               '${settings.tunnelMtu}.',
           ok: true,
         );
@@ -15141,8 +15268,13 @@ class XrayController extends ChangeNotifier {
   /// run started them from (build 2101 clear-first — before
   /// it, they kept the previous run's results, which read as
   /// fresh measurements).
+  /// Build 2183 (W-REVIEWFIX B-1): the Stop also cancels a
+  /// running subscription pipeline — the pipeline claims
+  /// [scanRunning] for its run, so this is the Stop the user
+  /// sees while it runs.
   void stopTestAll() {
     _scanCancel = true;
+    _pipelineCancel = true;
   }
 
   /// Test All, as a funnel (build 2026, Stage A — MLM's
@@ -15409,15 +15541,21 @@ class XrayController extends ChangeNotifier {
   }
 
   /// A bounded worker pool over [items]; stops taking new items
-  /// once the run is cancelled.
+  /// once the run is cancelled. [cancelled] is the run's own
+  /// cancel flag — the manual scan's `_scanCancel` by
+  /// default; the subscription pipeline passes its own
+  /// (build 2183, W-REVIEWFIX B-1), so the two funnels can
+  /// never share one flag again.
   Future<void> _funnelPool(
     List<Profile> items,
     int width,
-    Future<void> Function(Profile) job,
-  ) async {
+    Future<void> Function(Profile) job, {
+    bool Function()? cancelled,
+  }) async {
+    final isCancelled = cancelled ?? () => _scanCancel;
     var index = 0;
     Future<void> worker() async {
-      while (index < items.length && !_scanCancel) {
+      while (index < items.length && !isCancelled()) {
         final p = items[index++];
         await job(p);
       }
@@ -15772,12 +15910,27 @@ class XrayController extends ChangeNotifier {
   /// lacked. Returns host → ms (-1 = no answer). A no-op
   /// when nothing is running or a probe is already in
   /// flight. [probe] is the per-host measurer, for tests.
+  /// [oncePerSession]: the automatic call sites (re-proof
+  /// and adoption-proof failure) run the probe at most
+  /// once per session (build 2183, W-REVIEWFIX M-5) — the
+  /// re-proof cadence must not re-fire it on every failed
+  /// re-check. The probe sends no user data (fixed hosts
+  /// only, HEAD `/`, SOCKS credentials stay on the
+  /// loopback SOCKS), so keeping it automatic is safe and
+  /// its failure results stay in the next diagnostics
+  /// export. The owner's manual Run Check leaves this off
+  /// and always re-probes.
   Future<Map<String, int>> runLiveDomainProbe({
     Future<int> Function(int port, String host)? probe,
+    bool oncePerSession = false,
   }) async {
     if (_liveProbeInFlight || !state.running) return const {};
-    _liveProbeInFlight = true;
     final sinceMs = state.sinceMs;
+    if (oncePerSession && _liveProbeAutoRunFor == sinceMs) {
+      return const {};
+    }
+    _liveProbeInFlight = true;
+    if (oncePerSession) _liveProbeAutoRunFor = sinceMs;
     final results = <String, int>{};
     try {
       final measure =

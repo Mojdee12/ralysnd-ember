@@ -323,6 +323,15 @@ class _FakeRaceClient extends ArenaRaceClient {
 
   @override
   Future<void> stop() async {}
+
+  // Build 2183 (W-REVIEWFIX L-4): the page surveys on open now —
+  // a fake with no refresh would fall through to the real
+  // channel, which never answers in a widget test. No survey
+  // ran here, so nothing is behind.
+  @override
+  Future<List<({String storeId, bool behind})>> refresh({
+    required CloudAccount account,
+  }) async => const [];
 }
 
 /// Tap "Run the race" and, if the prep dialog appears, confirm it
@@ -602,6 +611,20 @@ void main() {
             store: _MemoryStore(),
             networkKey: () async => 'test-net',
             hasIpv6Route: () async => false,
+            // Build 2183 (W-REVIEWFIX L-4): the page surveys
+            // on open through the race client now — the real
+            // client talks to a channel no widget test answers,
+            // so this test supplies the same fake the other
+            // tests in this file use. The race is never
+            // started here; the fake's state is irrelevant.
+            raceClient: _FakeRaceClient(
+              doneState: const ArenaRaceClientState(
+                running: false,
+                phase: ArenaPhase.idle,
+                progress: 0,
+                lanes: [],
+              ),
+            ),
           ),
         ),
       );

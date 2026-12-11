@@ -4789,12 +4789,6 @@ abstract class AppLocalizations {
   /// **'Delay test timeout'**
   String get emberSettingsDelayTestTimeout;
 
-  /// No description provided for @emberSettingsDelayTestsEveryConfig.
-  ///
-  /// In en, this message translates to:
-  /// **'Delay-tests every config once, right now'**
-  String get emberSettingsDelayTestsEveryConfig;
-
   /// No description provided for @emberSettingsDelayTestsTheStarred.
   ///
   /// In en, this message translates to:
@@ -5831,12 +5825,6 @@ abstract class AppLocalizations {
   /// **'Run discovery, see remembered networks'**
   String get emberSettingsRunDiscoverySeeRemembered;
 
-  /// No description provided for @emberSettingsRunPingSweepNow.
-  ///
-  /// In en, this message translates to:
-  /// **'Run ping sweep now'**
-  String get emberSettingsRunPingSweepNow;
-
   /// No description provided for @emberSettingsRunSniScan.
   ///
   /// In en, this message translates to:
@@ -6262,16 +6250,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Test which evasion strategy carries traffic on this network, remember the winner per network, and dial it first there'**
   String get emberSettingsTestWhichEvasionStrategy;
-
-  /// No description provided for @emberSettingsTestedAnsweredCut.
-  ///
-  /// In en, this message translates to:
-  /// **'{tested} tested · {answered} answered · {cut} cut'**
-  String emberSettingsTestedAnsweredCut(
-    String tested,
-    String answered,
-    String cut,
-  );
 
   /// No description provided for @emberSettingsText.
   ///
@@ -16956,12 +16934,6 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Fastest measured'**
   String get warpCountryFastest;
-
-  /// No description provided for @warpCountryPingAll.
-  ///
-  /// In en, this message translates to:
-  /// **'Ping all'**
-  String get warpCountryPingAll;
 
   /// No description provided for @warpCountryPinging.
   ///

@@ -86,6 +86,10 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
   int _pingDone = 0;
   int _pingTotal = 0;
   int _pingStartedAtMs = 0;
+  // Build 2183 (W-REVIEWFIX M-4): the country a per-country
+  // ping run is measuring ('' when idle) — the Ping All
+  // button is gone; each country row pings only itself.
+  String _pingCountryCode = '';
   Timer? _pollTimer;
   String? _applyNote;
 
@@ -182,12 +186,23 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
     }
   }
 
-  Future<void> _pingAll() async {
+  /// Build 2183 (W-REVIEWFIX M-4): per-country ping — the
+  /// old Ping All measured every gateway at once, a global
+  /// sweep the owner's standing order forbids (no Ping All
+  /// / Test All anywhere). The per-country scope already
+  /// existed at the client (`startPing(country:)`); the
+  /// page just never offered it. Tapping a row's ping
+  /// action measures only that country's gateways, with
+  /// the same identity provisioning, progress and Cancel
+  /// the old sweep had.
+  Future<void> _pingCountry(String code) async {
     if (_pinging || _hasIpv6 == false) return;
+    final gateways = _gateways[code] ?? const [];
     setState(() {
       _pinging = true;
+      _pingCountryCode = code;
       _pingDone = 0;
-      _pingTotal = _allGateways.length;
+      _pingTotal = gateways.length;
       _pingStartedAtMs = DateTime.now().millisecondsSinceEpoch;
       _applyNote = null;
       _pingError = null;
@@ -219,7 +234,7 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
       _updatePingProgress();
     });
     try {
-      final probes = await _client.startPing();
+      final probes = await _client.startPing(country: code);
       if (!mounted) return;
       setState(() => _probes = probes);
     } on PlatformException catch (e) {
@@ -244,6 +259,7 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
         _updatePingProgress();
         setState(() {
           _pinging = false;
+          _pingCountryCode = '';
           // Build 2177: a provisioning failure surfaces only
           // when the probe produced nothing and no probe error
           // was already set — a measured ping wins over it.
@@ -262,7 +278,7 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
   /// message.
   String _pingErrorText(PlatformException e) {
     if (e.code == 'identity') {
-      return 'The Warp ping identity could not be made — Ping-all '
+      return 'The Warp ping identity could not be made — Ping '
           'needs one before it can measure. Check the connection '
           'and try again.';
     }
@@ -280,7 +296,10 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
     if (mounted) {
       await _refreshProbes();
       _updatePingProgress();
-      setState(() => _pinging = false);
+      setState(() {
+        _pinging = false;
+        _pingCountryCode = '';
+      });
     }
   }
 
@@ -370,6 +389,7 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
     required String subtitle,
     required bool selected,
     required VoidCallback? onTap,
+    VoidCallback? onPing,
   }) =>
       Padding(
         padding: const EdgeInsets.only(bottom: 8),
@@ -398,6 +418,19 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
                 ),
               ),
               const SizedBox(width: 8),
+              // Build 2183 (W-REVIEWFIX M-4): the per-country
+              // ping action — measures only this row's
+              // country. The old Ping All button is gone.
+              if (onPing != null)
+                IconButton(
+                  icon: const Icon(
+                    Icons.speed_rounded,
+                    color: Ember.orange,
+                    size: 22,
+                  ),
+                  tooltip: 'Ping',
+                  onPressed: onTap == null ? null : onPing,
+                ),
               if (selected)
                 const Icon(
                   Icons.check_circle_rounded,
@@ -446,7 +479,11 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
                           ),
                           const SizedBox(height: 16),
                           EmberButton(
-                            label: l.warpCountryPingAll,
+                            // Build 2183 (W-REVIEWFIX M-4): this
+                            // button retries the page LOAD — it
+                            // was mislabelled with the removed
+                            // Ping All string.
+                            label: l.retry,
                             onTap: () => unawaited(_load()),
                           ),
                         ],
@@ -537,18 +574,18 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
                           ],
                         ),
                         const SizedBox(height: 4),
-                        Text(l.warpCountryPinging, style: Ember.caption),
-                        const SizedBox(height: 10),
-                      ] else ...[
-                        EmberButton(
-                          label: l.warpCountryPingAll,
-                          icon: Icons.speed_rounded,
-                          onTap: disabled
-                              ? null
-                              : () => unawaited(_pingAll()),
+                        Text(
+                          _pingCountryCode.isEmpty
+                              ? l.warpCountryPinging
+                              : '${l.warpCountryPinging} · ${_pingCountryCode.toUpperCase()}',
+                          style: Ember.caption,
                         ),
-                        const SizedBox(height: 12),
+                        const SizedBox(height: 10),
                       ],
+                      // Build 2183 (W-REVIEWFIX M-4): no Ping All
+                      // button — the global sweep is removed per
+                      // the owner's standing order. Each country
+                      // row below carries its own ping action.
                       if (_pingError != null && !_pinging) ...[
                         GlassCard(
                           child: Text(
@@ -573,6 +610,11 @@ class _WarpCountryPageState extends State<WarpCountryPage> {
                               ? null
                               : () => unawaited(
                                   _select(country.code.toLowerCase()),
+                                ),
+                          onPing: disabled
+                              ? null
+                              : () => unawaited(
+                                  _pingCountry(country.code),
                                 ),
                         ),
                       if (_applyNote != null) ...[

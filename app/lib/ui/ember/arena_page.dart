@@ -270,6 +270,33 @@ class _ArenaPageState extends State<ArenaPage> {
     'NVA',
   };
 
+  /// Build 2183 (W-REVIEWFIX L-3/L-4): the staleness
+  /// survey's last snapshot — the store ids the survey
+  /// says are behind, for the account it ran for. Filled
+  /// when the page opens (donor shape: refresh at screen
+  /// open) and reused by [_run] for the prep confirm; a
+  /// survey that never landed leaves this empty, and the
+  /// confirm then surveys on the spot instead of listing
+  /// a stale answer.
+  Set<String> _surveyBehind = {};
+  String _surveyAccountId = '';
+  bool _surveyDone = false;
+
+  /// Panel code → Kotlin store id (see
+  /// `ArenaStoreCatalog.ENTRIES` / `ArenaPanels.storeId`):
+  /// the survey rows arrive keyed by store id, the lineup
+  /// by panel code.
+  static const Map<String, String> _panelCodeToStoreId = {
+    'BPB': 'bpb',
+    'EDG': 'edg',
+    'NHN': 'nahan',
+    'MLM': 'studio',
+    'SPD': 'spider',
+    'NTR': 'netra',
+    'GZG': 'gozargah',
+    'NVA': 'nova',
+  };
+
   @override
   void initState() {
     super.initState();
@@ -280,6 +307,28 @@ class _ArenaPageState extends State<ArenaPage> {
     _store = widget.store ?? ArenaStore();
     _raceClient = widget.raceClient ?? ArenaRaceClient();
     _loadHistory();
+    // Build 2183 (W-REVIEWFIX L-4): the staleness survey
+    // starts when the page opens — the donor refreshes at
+    // screen open, so the prep confirm below can list
+    // planned UPDATEs without making the user wait for a
+    // survey. Fire-and-forget, bounded Kotlin-side; a
+    // failure just leaves the snapshot empty.
+    unawaited(_refreshSurveyEarly());
+  }
+
+  Future<void> _refreshSurveyEarly() async {
+    try {
+      final accounts = await _accounts.load();
+      if (accounts.isEmpty) return;
+      final rows = await _raceClient.refresh(account: accounts.first);
+      if (!mounted) return;
+      _surveyBehind = {
+        for (final r in rows)
+          if (r.behind) r.storeId,
+      };
+      _surveyAccountId = accounts.first.accountId;
+      _surveyDone = true;
+    } catch (_) {}
   }
 
   Future<void> _loadHistory() async {
@@ -343,9 +392,40 @@ class _ArenaPageState extends State<ArenaPage> {
       final missing = arenaPanelLineup
           .where((p) => !installedIds.contains(p.code))
           .toList();
-      if (missing.isNotEmpty) {
+      // Build 2183 (W-REVIEWFIX L-3/L-4): the planned UPDATEs
+      // — installed panels the staleness survey says are
+      // behind, which Kotlin's `prepare()` will redeploy
+      // when the race starts. The survey ran when the page
+      // opened; if it has not landed for THIS account yet,
+      // survey now (bounded Kotlin-side) instead of
+      // confirming from a stale or empty snapshot. A survey
+      // failure leaves the list empty — the race then runs
+      // on the live versions, never a false UPDATE.
+      if (!(_surveyDone && _surveyAccountId == account.accountId)) {
+        try {
+          final rows = await _raceClient.refresh(account: account);
+          _surveyBehind = {
+            for (final r in rows)
+              if (r.behind) r.storeId,
+          };
+          _surveyAccountId = account.accountId;
+          _surveyDone = true;
+        } catch (_) {}
+      }
+      final behind = (_surveyDone &&
+              _surveyAccountId == account.accountId)
+          ? _surveyBehind
+          : const <String>{};
+      final updates = arenaPanelLineup
+          .where(
+            (p) =>
+                installedIds.contains(p.code) &&
+                behind.contains(_panelCodeToStoreId[p.code]),
+          )
+          .toList();
+      if (missing.isNotEmpty || updates.isNotEmpty) {
         if (!mounted) return;
-        final go = await _confirmPrep(missing);
+        final go = await _confirmPrep(missing, updates);
         if (go != true) {
           if (mounted) {
             setState(() => _starting = false);
@@ -457,6 +537,16 @@ class _ArenaPageState extends State<ArenaPage> {
         socksPort: socksPort,
       );
       if (ack['accepted'] != true) {
+        // Build 2183 (W-REVIEWFIX L-5): a cancel during the
+        // arenaStart survey ends the start with
+        // `accepted: false` — that is the user's Stop, not
+        // a failure, so no error line is shown for it.
+        if (_userCancelled) {
+          if (mounted) {
+            setState(() => _starting = false);
+          }
+          return;
+        }
         if (mounted) {
           setState(() => _error = 'The race did not start.');
         }
@@ -579,9 +669,15 @@ class _ArenaPageState extends State<ArenaPage> {
   /// race will install — before anything is deployed. Installed
   /// panels are Ready and are not listed; nothing deploys
   /// without the tap on "Prepare and start".
+  /// Build 2183 (W-REVIEWFIX L-3): planned UPDATE redeploys
+  /// are listed too — installed panels the staleness survey
+  /// says are behind, which Kotlin's `prepare()` redeploys
+  /// when the race starts. The dialog now opens when there
+  /// is anything to install OR update, not only installs.
   Future<bool?> _confirmPrep(
-    List<({String code, String name})> missing,
-  ) {
+    List<({String code, String name})> missing, [
+    List<({String code, String name})> updates = const [],
+  ]) {
     return showDialog<bool>(
       context: context,
       builder: (context) => AlertDialog(
@@ -591,7 +687,9 @@ class _ArenaPageState extends State<ArenaPage> {
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             Text(
-              'For this race, the race will install:',
+              missing.isNotEmpty
+                  ? 'For this race, the race will install:'
+                  : 'For this race, the race will update:',
               style: Ember.body,
             ),
             const SizedBox(height: 8),
@@ -600,6 +698,20 @@ class _ArenaPageState extends State<ArenaPage> {
                 padding: const EdgeInsets.symmetric(vertical: 2),
                 child: Text('${p.name} — Install', style: Ember.body),
               ),
+            if (updates.isNotEmpty) ...[
+              if (missing.isNotEmpty) const SizedBox(height: 8),
+              if (missing.isNotEmpty)
+                Text(
+                  'And update:',
+                  style: Ember.body,
+                ),
+              if (missing.isNotEmpty) const SizedBox(height: 8),
+              for (final p in updates)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Text('${p.name} — Update', style: Ember.body),
+                ),
+            ],
             const SizedBox(height: 8),
             Text(
               'Everything goes on your own Cloudflare account. '

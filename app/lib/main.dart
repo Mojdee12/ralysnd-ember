@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -14,6 +15,7 @@ import 'core/tun_service.dart';
 import 'desktop/desktop_integration.dart';
 import 'ui/app.dart';
 import 'ui/ember/ember_updater.dart';
+import 'ui/logs_page.dart';
 
 /// The desktop app starts the core as its child process (`-app`) and stops
 /// it on quit. Arguments: `--data-dir=<path>` (default: see
@@ -41,6 +43,14 @@ Future<void> main(List<String> args) async {
         ? TunService.besideCore(process.executable)
         : null,
   )..start();
+  // Build 2183 (W-REVIEWFIX M-3): verbose logging left ON
+  // by a previous run is reset at app start — the Logs
+  // page used to be the only trigger, so a stale ON kept
+  // recording destinations until the user opened Logs.
+  // Fire-and-forget: bounded retries until the core
+  // answers, silent on failure (the Logs page stays the
+  // backstop).
+  unawaited(LogsPage.scheduleVerboseLogsResetAtStartup(core));
   // Back in front: the core tries again at once, not after a wait.
   AppLifecycleListener(onResume: core.retryNow);
   final navigatorKey = GlobalKey<NavigatorState>();
@@ -80,6 +90,11 @@ Future<void> runAndroid() async {
     AndroidCore(dataDir).connect,
     turnOn: AndroidCore.setOn,
   )..start();
+  // Build 2183 (W-REVIEWFIX M-3): verbose logging left ON
+  // by a previous run is reset at app start — see the
+  // desktop entry above; same bounded, silent, Logs-page
+  // backstop.
+  unawaited(LogsPage.scheduleVerboseLogsResetAtStartup(core));
   AppLifecycleListener(onResume: core.retryNow);
   // Build 2071 (review §3.3): the inherited update checker is
   // NOT started on Android. It polls the upstream repo

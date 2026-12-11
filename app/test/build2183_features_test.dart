@@ -292,15 +292,19 @@ void main() {
     test('uplink up + downlink flat for 6 s is a freeze with seconds', () {
       final finding = diagnoseSessionFreeze(
         connectedAtMs: 100000,
-        nowMs: 112000,
+        // Build 2183 (W-REVIEWFIX M-2): the finding reports
+        // the FREEZE POINT (the downlink went flat at
+        // 106000, 6 s into the session) — not the session
+        // age at detection (12 s), which was the old bug.
+        stallSinceMs: 106000,
         uplinkAdvanced: true,
         downlinkFlat: true,
         stallSeconds: 6,
         currentMtu: 1500,
       );
       expect(finding, isNotNull);
-      expect(finding!.frozeAfterSeconds, 12);
-      expect(finding.title, 'Session froze after 12 s');
+      expect(finding!.frozeAfterSeconds, 6);
+      expect(finding.title, 'Session froze after 6 s');
       expect(finding.loweredMtu, 1472);
       expect(finding.detail, contains('1472'));
       expect(finding.detail, contains('MTU black-hole'));
@@ -313,7 +317,7 @@ void main() {
         int stall = 6,
       }) => diagnoseSessionFreeze(
         connectedAtMs: 0,
-        nowMs: 60000,
+        stallSinceMs: 54000,
         uplinkAdvanced: up,
         downlinkFlat: downFlat,
         stallSeconds: stall,

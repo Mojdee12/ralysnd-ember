@@ -82,16 +82,23 @@ const int subPipelineTestCap = 100;
 /// credentials — [profileIdentityLink]): the first copy of
 /// each identity is kept, later copies are returned as the
 /// removed set. The count is the report, never silent.
+/// Build 2183 (W-REVIEWFIX B-1): a star on a LATER copy
+/// survives on the kept copy — a starred duplicate is the
+/// user's explicit keep, and dropping it because it is not
+/// first in list order would delete a favourite's star.
 ({List<Profile> kept, List<Profile> removed}) dedupeProfiles(
   List<Profile> profiles,
 ) {
-  final seen = <String>{};
+  final keptByIdentity = <String, Profile>{};
   final kept = <Profile>[];
   final removed = <Profile>[];
   for (final p in profiles) {
-    if (seen.add(profileIdentityLink(p))) {
+    final first = keptByIdentity[profileIdentityLink(p)];
+    if (first == null) {
+      keptByIdentity[profileIdentityLink(p)] = p;
       kept.add(p);
     } else {
+      if (p.starred && !first.starred) first.starred = true;
       removed.add(p);
     }
   }

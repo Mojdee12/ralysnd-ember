@@ -2691,10 +2691,6 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberSettingsDelayTestTimeout => 'مهلت آزمون تأخیر';
 
   @override
-  String get emberSettingsDelayTestsEveryConfig =>
-      'همهٔ پیکربندی‌ها را یک بار، همین حالا، آزمون تأخیر کن';
-
-  @override
   String get emberSettingsDelayTestsTheStarred =>
       'پیکربندی‌های ستاره‌دار را در بازه‌ای آزمون تأخیر می‌کند تا علاقه‌مندی‌های مرده پیش از نیاز دیده شوند';
 
@@ -3325,9 +3321,6 @@ class AppLocalizationsFa extends AppLocalizations {
       'اجرای کشف، دیدن شبکه‌های به‌یادمانده';
 
   @override
-  String get emberSettingsRunPingSweepNow => 'اجرای جاروب پینگ اکنون';
-
-  @override
   String get emberSettingsRunSniScan => 'اجرای اسکن SNI';
 
   @override
@@ -3576,15 +3569,6 @@ class AppLocalizationsFa extends AppLocalizations {
   @override
   String get emberSettingsTestWhichEvasionStrategy =>
       'بیازمایید کدام راهبرد گریز روی این شبکه ترافیک عبور می‌دهد، برنده را به‌ازای هر شبکه به یاد بسپارید و آنجا اول آن را شماره‌گیری کنید';
-
-  @override
-  String emberSettingsTestedAnsweredCut(
-    String tested,
-    String answered,
-    String cut,
-  ) {
-    return '$tested آزموده شد · $answered پاسخ داد · $cut بریده شد';
-  }
 
   @override
   String emberSettingsText(String restoreOk, String value, String value2) {
@@ -10259,9 +10243,6 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get warpCountryFastest => 'سریع‌ترین اندازه‌گیری‌شده';
-
-  @override
-  String get warpCountryPingAll => 'پینگ همه';
 
   @override
   String get warpCountryPinging => 'در حال پینگ…';

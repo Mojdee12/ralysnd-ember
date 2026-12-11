@@ -2711,10 +2711,6 @@ class AppLocalizationsAr extends AppLocalizations {
   String get emberSettingsDelayTestTimeout => 'Delay test timeout';
 
   @override
-  String get emberSettingsDelayTestsEveryConfig =>
-      'Delay-tests every config once, right now';
-
-  @override
   String get emberSettingsDelayTestsTheStarred =>
       'Delay-tests the starred configs on an interval so dead favourites are visible before you need them';
 
@@ -3345,9 +3341,6 @@ class AppLocalizationsAr extends AppLocalizations {
       'Run discovery, see remembered networks';
 
   @override
-  String get emberSettingsRunPingSweepNow => 'Run ping sweep now';
-
-  @override
   String get emberSettingsRunSniScan => 'Run SNI scan';
 
   @override
@@ -3595,15 +3588,6 @@ class AppLocalizationsAr extends AppLocalizations {
   @override
   String get emberSettingsTestWhichEvasionStrategy =>
       'Test which evasion strategy carries traffic on this network, remember the winner per network, and dial it first there';
-
-  @override
-  String emberSettingsTestedAnsweredCut(
-    String tested,
-    String answered,
-    String cut,
-  ) {
-    return '$tested tested · $answered answered · $cut cut';
-  }
 
   @override
   String emberSettingsText(String restoreOk, String value, String value2) {
@@ -10284,9 +10268,6 @@ class AppLocalizationsAr extends AppLocalizations {
 
   @override
   String get warpCountryFastest => 'Fastest measured';
-
-  @override
-  String get warpCountryPingAll => 'Ping all';
 
   @override
   String get warpCountryPinging => 'Pinging…';

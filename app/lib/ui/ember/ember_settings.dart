@@ -5984,9 +5984,6 @@ class _IranFeatures2147Panel extends StatefulWidget {
 }
 
 class _IranFeatures2147PanelState extends State<_IranFeatures2147Panel> {
-  bool _sweeping = false;
-  String _sweepNote = '';
-
   XraySettings get s => widget.xray.settings;
 
   Future<void> _save() async {
@@ -6330,32 +6327,18 @@ class _IranFeatures2147PanelState extends State<_IranFeatures2147Panel> {
             (v) => s.pingSweepFailStrikes = v < 1 ? 1 : v,
           ),
         ),
-        MapSettingRow(
-          label: AppLocalizations.of(context).emberSettingsRunPingSweepNow,
-          subtitle: _sweeping
-              ? 'Sweeping…'
-              : _sweepNote.isEmpty
-              ? AppLocalizations.of(context).emberSettingsDelayTestsEveryConfig
-              : _sweepNote,
-          trailing: _navChevron,
-          onTap: _sweeping
-              ? null
-              : () async {
-                  setState(() => _sweeping = true);
-                  final r = await xray.runPingSweep();
-                  if (mounted) {
-                    setState(() {
-                      _sweeping = false;
-                      _sweepNote = AppLocalizations.of(context)
-                          .emberSettingsTestedAnsweredCut(
-                            (r.tested).toString(),
-                            (r.answered).toString(),
-                            (r.cut).toString(),
-                          );
-                    });
-                  }
-                },
-        ),
+        // Build 2183 (W-REVIEWFIX M-4): the "Run ping sweep
+        // now" row is REMOVED — it was a Ping All by another
+        // name (a delay test over every config), and the
+        // owner's standing order is no Ping All / Test All
+        // anywhere. The 2147 quarantine sweep itself is
+        // untouched: the AUTOMATIC sweep still runs from the
+        // housekeeping tick (`_housekeepingTick2147`, gated
+        // by `pingSweepEnabled`, at most hourly) via
+        // `runPingSweep()` — this row was only its manual
+        // trigger, never its driver. Per-subscription "Ping
+        // this group" and per-row profile ping are the
+        // manual paths now.
         _toggle(
           AppLocalizations.of(context).emberSettingsWhitelistSniScan,
           AppLocalizations.of(context).emberSettingsEnablesTheScanPage,

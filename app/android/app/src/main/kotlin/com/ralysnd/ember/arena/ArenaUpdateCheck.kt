@@ -89,20 +89,36 @@ object ArenaUpdateCheck {
      * record (gateway-only install) or an unrecognised live script is left alone
      * (behind = false) — what is not positively recognised is never touched (donor
      * StoreWorkers.kt rule). Network failures leave the previous snapshot in place.
+     *
+     * Build 2183 (W-REVIEWFIX L-5): the survey is CANCELLABLE — [isCancelled] is
+     * checked before every panel, so a user Stop during the up-to-60 s survey
+     * window ends it at the next panel boundary instead of running it out
+     * (the window runs on an executor thread, so there was never an ANR —
+     * but the user's cancel was ignored until the survey finished). A
+     * cancelled survey leaves the previous snapshot in place, exactly
+     * like a network failure: no partial snapshot is ever published.
      */
-    suspend fun refresh(context: Context, account: CloudAccount) {
+    suspend fun refresh(
+        context: Context,
+        account: CloudAccount,
+        isCancelled: () -> Boolean = { false },
+    ) {
         val surveyed = withContext(Dispatchers.IO) {
-            ArenaStoreCatalog.ENTRIES.mapNotNull { entry ->
-                runCatching {
+            val rows = mutableListOf<Row>()
+            for (entry in ArenaStoreCatalog.ENTRIES) {
+                if (isCancelled()) return@withContext null
+                val row = runCatching {
                     val live = PanelRegistry.live(account, entry.registryCode)
-                        ?: return@mapNotNull null
-                    val script = fetchScript(account, live.script) ?: return@mapNotNull null
-                    if (ArenaStoreCatalog.classify(script.body)?.id != entry.id) return@mapNotNull null
-                    val target = targetCode(context, entry) ?: return@mapNotNull null
+                        ?: return@runCatching null
+                    val script = fetchScript(account, live.script) ?: return@runCatching null
+                    if (ArenaStoreCatalog.classify(script.body)?.id != entry.id) return@runCatching null
+                    val target = targetCode(context, entry) ?: return@runCatching null
                     Row(entry.id, isBehind(entry, script.body, target))
                 }.getOrNull()
+                if (row != null) rows.add(row)
             }
-        }
+            rows
+        } ?: return
         cache[account.accountId] = surveyed
     }
 

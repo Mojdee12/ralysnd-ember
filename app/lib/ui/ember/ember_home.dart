@@ -1022,10 +1022,12 @@ class _V2rayHome extends StatelessWidget {
                   ),
                   style: Ember.dimStyle,
                 ),
-                if (sub.remainingDays >= 0) ...[
+                if (sub.remainingDaysAt(xray.nowForUi()) >= 0) ...[
                   const SizedBox(height: 5),
                   Text(
-                    l.daysLeft(latDigits(sub.remainingDays)),
+                    l.daysLeft(
+                      latDigits(sub.remainingDaysAt(xray.nowForUi())),
+                    ),
                     style: Ember.microLabel,
                   ),
                 ],

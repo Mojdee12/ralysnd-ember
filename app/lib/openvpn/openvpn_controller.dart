@@ -107,7 +107,6 @@ class OpenVpnController extends ChangeNotifier {
 
   /// The latest latency result per profile id.
   final Map<String, OvpnPing> pings = {};
-  bool pinging = false;
 
   Future<File> _storeFile() async {
     final filesDir = File(await AndroidCore.dataDir()).parent.path;
@@ -514,20 +513,6 @@ class OpenVpnController extends ChangeNotifier {
     pings[p.id] = result;
     notifyListeners();
     return result;
-  }
-
-  Future<void> pingAll() async {
-    if (pinging) return;
-    pinging = true;
-    notifyListeners();
-    try {
-      for (final p in userProfiles) {
-        await pingProfile(p);
-      }
-    } finally {
-      pinging = false;
-      notifyListeners();
-    }
   }
 
   // ── Session ─────────────────────────────────────────────────

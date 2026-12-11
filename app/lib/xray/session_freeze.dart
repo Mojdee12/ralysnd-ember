@@ -69,9 +69,15 @@ int loweredMtuFor(int current) {
 /// 6 s floor). An idle tunnel (uplink flat too) is not a
 /// freeze; a flowing downlink is not a freeze; a shorter
 /// stall is still settling, not a verdict.
+/// [stallSinceMs] is when the downlink went flat — the
+/// freeze point. Build 2183 (W-REVIEWFIX M-2): the finding
+/// reports the freeze point, not the session age at
+/// detection — `nowMs - connectedAtMs` was the age, so a
+/// session freezing after 10 min of health was reported
+/// as "froze after ~612 s".
 SessionFreezeFinding? diagnoseSessionFreeze({
   required int connectedAtMs,
-  required int nowMs,
+  required int stallSinceMs,
   required bool uplinkAdvanced,
   required bool downlinkFlat,
   required int stallSeconds,
@@ -79,7 +85,7 @@ SessionFreezeFinding? diagnoseSessionFreeze({
 }) {
   if (!uplinkAdvanced || !downlinkFlat) return null;
   if (stallSeconds < 6) return null;
-  final frozeAfter = (nowMs - connectedAtMs) ~/ 1000;
+  final frozeAfter = (stallSinceMs - connectedAtMs) ~/ 1000;
   return SessionFreezeFinding(
     frozeAfterSeconds: frozeAfter < 0 ? 0 : frozeAfter,
     loweredMtu: loweredMtuFor(currentMtu),

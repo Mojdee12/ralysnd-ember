@@ -432,6 +432,15 @@ class _FakeRaceClient extends ArenaRaceClient {
 
   @override
   Future<void> stop() async {}
+
+  // Build 2183 (W-REVIEWFIX L-4): the page surveys on open now —
+  // a fake with no refresh would fall through to the real
+  // channel, which never answers in a widget test. No survey
+  // ran here, so nothing is behind.
+  @override
+  Future<List<({String storeId, bool behind})>> refresh({
+    required CloudAccount account,
+  }) async => const [];
 }
 
 /// Tap "Run the race" and, if the prep dialog appears, confirm it
