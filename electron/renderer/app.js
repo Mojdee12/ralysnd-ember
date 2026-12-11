@@ -1434,6 +1434,7 @@ function paintEnginePage() {
         set('lantern-latency', sel.ping != null ? sel.ping + ' ms' : (sel.latency != null ? sel.latency + ' ms' : '—'));
       }
     }).catch(() => {});
+    paintLanternSessions(); // BUILD 2062 (H-6): Recent sessions + week chart + time totals
   }
   // Engines without their own setHeroSub call above get the
   // normalised line from the seeded suffix.
@@ -3051,7 +3052,7 @@ async function exportBackup() {
  * file is dropped and counted, never transplanted. */
 const BACKUP_STORE_KEYS = ['version', 'selectedEngine', 'profiles', 'subscriptions',
   'selectedProfileId', 'settings', 'engineSettings', 'lantern',
-  'lastDailyReportDate', 'groups'];
+  'lastDailyReportDate', 'groups', 'lanternSessions']; // BUILD 2062 (H-6): session history is user data, carried by backups
 /* A profile entry is importable only if it is a plain object
  * carrying at least one identity the app can act on (a protocol,
  * a source link, or inline config text); survivors are passed
@@ -3112,6 +3113,19 @@ async function importBackup() {
   if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
   for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
   store = await storeGet();
+  /* BUILD 2062 (H-6): sessions left open by a previous run (the
+   * app closed mid-session) are marked interrupted — never given
+   * a fabricated end time. The rail footer's last exit is restored
+   * from the newest recorded session that has one. */
+  try {
+    const openSessions = (store.lanternSessions || []).filter(s => s && !s.endedAt);
+    if (openSessions.length) {
+      openSessions.forEach(s => { s.interrupted = true; });
+      storeSet('lanternSessions', store.lanternSessions).catch(() => {});
+    }
+    const lastExitSession = (store.lanternSessions || []).find(s => s && s.exit);
+    if (lastExitSession) window.__emberLanternLastExit = lastExitSession.exit;
+  } catch {}
   /* BUILD 2062 (B-3): rehydrate profile credentials from the DPAPI
    * vault into memory (disk keeps only the public form). Legacy
    * profiles still carrying credentials inline are migrated: the
@@ -5199,6 +5213,122 @@ function autoReconnectOnWord(eng, word) {
   }, delayMs);
   showSvcNote((ENGINE_LABEL[eng] || eng) + ' failed — reconnecting in ' + Math.round(delayMs / 1000) + ' s (attempt ' + (autoReconnectState.attempts + 1) + ' of ' + maxAttempts + ').');
 }
+/* BUILD 2062 (H-6): Lantern session recording. The Lantern
+ * daemon exposes NO byte counters (no trafficSession exists for
+ * it, unlike V2Ray's /debug/vars poller), so a recorded session
+ * carries start/end times, exit and latency — bytes stay null
+ * (never fabricated). The record is what the Lantern page paints:
+ * Recent sessions (last 3), the 7-day week chart (connected
+ * minutes per day) and the time totals. A session left open by a
+ * previous run (app closed mid-session) is marked interrupted at
+ * boot, never given a fabricated end time. */
+const LANTERN_SESSION_CAP = 30;
+let currentLanternSession = null; // open session, or null
+function lanternSessions() { return Array.isArray(store.lanternSessions) ? store.lanternSessions : []; }
+async function persistLanternSessions() { await storeSet('lanternSessions', lanternSessions()).catch(() => {}); }
+function lanternSessionMinutes(s) {
+  if (!s || !s.startedAt || !s.endedAt) return null;
+  /* Whole minutes (display grade — the totals and the chart are
+   * minute-granular; sub-minute precision would be false precision). */
+  return Math.max(0, Math.round((new Date(s.endedAt) - new Date(s.startedAt)) / 60000));
+}
+function fmtDurationMin(min) {
+  const m = Math.max(0, Math.round(min || 0));
+  if (m < 60) return m + ' min';
+  return Math.floor(m / 60) + ' h ' + (m % 60) + ' min';
+}
+function startLanternSession() {
+  if (currentLanternSession) return;
+  currentLanternSession = { startedAt: new Date().toISOString(), endedAt: null, exit: null, latencyMs: null, downBytes: null, upBytes: null };
+  store.lanternSessions = [currentLanternSession, ...lanternSessions()].slice(0, LANTERN_SESSION_CAP);
+  persistLanternSessions();
+  /* The exit/latency arrive async from the daemon's selected()
+   * (the same source the page paint uses); a failure leaves them
+   * null — the session is still recorded. */
+  CTRLS.lantern.selected().then(sel => {
+    if (!currentLanternSession || !sel) return;
+    currentLanternSession.exit = sel.name || sel.id || sel.serverId || null;
+    currentLanternSession.latencyMs = (sel.ping != null ? sel.ping : (sel.latency != null ? sel.latency : null));
+    if (currentLanternSession.exit) window.__emberLanternLastExit = currentLanternSession.exit;
+  }).catch(() => {});
+}
+async function closeLanternSession() {
+  if (!currentLanternSession) return;
+  const s = currentLanternSession; currentLanternSession = null;
+  s.endedAt = new Date().toISOString();
+  try {
+    const sel = await CTRLS.lantern.selected();
+    if (sel) {
+      if (!s.exit) s.exit = sel.name || sel.id || sel.serverId || null;
+      if (s.latencyMs == null) s.latencyMs = (sel.ping != null ? sel.ping : (sel.latency != null ? sel.latency : null));
+    }
+  } catch {}
+  if (s.exit) window.__emberLanternLastExit = s.exit;
+  await persistLanternSessions();
+  paintLanternSessions();
+}
+function lanternSessionOnWord(eng, word) {
+  if (eng !== 'lantern') return;
+  if (isConnectedWord(word)) { startLanternSession(); return; }
+  if (currentLanternSession) closeLanternSession().catch(() => {});
+}
+function paintLanternSessions() {
+  const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+  const list = lanternSessions();
+  const closed = list.filter(s => s && s.endedAt);
+  /* Interrupted sessions (endedAt null, interrupted true — the app
+   * closed mid-session) are shown in Recent too; only closed
+   * sessions feed the time totals below. */
+  const displayable = list.filter(s => s && (s.endedAt || s.interrupted));
+  const box = document.getElementById('lantern-sessions');
+  if (box) {
+    const rows = [];
+    if (currentLanternSession) rows.push(Object.assign({}, currentLanternSession, { live: true }));
+    rows.push(...displayable.slice(0, Math.max(0, 3 - rows.length)));
+    if (!rows.length) {
+      box.innerHTML = '<div class="note" style="margin-top:6px">No sessions recorded yet &mdash; connect and they appear here.</div>';
+    } else {
+      box.innerHTML = rows.map(s => {
+        const when = new Date(s.startedAt);
+        const whenTxt = when.toLocaleDateString() + ' ' + when.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+        const dur = s.live ? fmtDurationMin((Date.now() - new Date(s.startedAt)) / 60000) + ' &middot; live'
+          : (s.interrupted ? 'interrupted' : fmtDurationMin(lanternSessionMinutes(s)));
+        return '<div class="kv"><span class="k">' + esc(s.exit || 'Lantern') + ' &middot; ' + esc(whenTxt) + '</span><span class="v">' + dur + (s.latencyMs != null ? ' &middot; ' + s.latencyMs + ' ms' : '') + '</span></div>';
+      }).join('');
+    }
+  }
+  const last = closed[0] || null;
+  /* Download/Upload stay "—": the daemon reports no byte counts,
+   * and the Speed & data panel is labelled "Last session". */
+  set('lantern-last-down', '—');
+  set('lantern-last-up', '—');
+  set('lantern-last-latency', last && last.latencyMs != null ? last.latencyMs + ' ms' : '—');
+  const today = new Date().toDateString();
+  const todayMin = closed.filter(s => new Date(s.startedAt).toDateString() === today)
+    .reduce((acc, s) => acc + (lanternSessionMinutes(s) || 0), 0);
+  set('lantern-data-today', fmtDurationMin(todayMin));
+  if (currentLanternSession) set('lantern-data-session', fmtDurationMin((Date.now() - new Date(currentLanternSession.startedAt)) / 60000) + ' &middot; connected');
+  else set('lantern-data-session', last ? fmtDurationMin(lanternSessionMinutes(last)) + ' &middot; last session' : '0 min &middot; not connected');
+  const weekMin = [0, 0, 0, 0, 0, 0, 0]; // index 0 = 6 days ago, 6 = today
+  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0);
+  for (const s of closed) {
+    const dStart = new Date(s.startedAt); dStart.setHours(0, 0, 0, 0);
+    const d = Math.floor((todayStart - dStart) / 86400000);
+    if (d >= 0 && d < 7) weekMin[6 - d] += (lanternSessionMinutes(s) || 0);
+  }
+  set('lantern-data-week', fmtDurationMin(weekMin.reduce((a, b) => a + b, 0)));
+  const weekBox = document.getElementById('lantern-week-chart');
+  if (weekBox) {
+    const max = Math.max.apply(null, weekMin.concat([1]));
+    const days = ['Su', 'Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa'];
+    const todayDow = new Date().getDay();
+    weekBox.innerHTML = weekMin.map((m, i) => {
+      const dow = days[(todayDow - 6 + i + 7) % 7];
+      const h = Math.max(2, Math.round((m / max) * 34));
+      return '<div style="flex:1;display:flex;flex-direction:column;align-items:center;gap:4px"><div style="width:100%;max-width:22px;height:' + h + 'px;background:' + (m > 0 ? '#FF7A29' : 'var(--line2)') + ';border-radius:4px 4px 0 0"></div><div style="font-size:10px;color:var(--dim)">' + dow + '</div></div>';
+    }).join('');
+  }
+}
 async function toggleConnect(engine) {
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
@@ -5614,6 +5744,10 @@ async function boot() {
   /* BUILD 2062 (appearance/H-4): auto-reconnect + notifications ride
    * the same word transitions. */
   engineState.on((eng, word) => autoReconnectOnWord(eng, word));
+  /* BUILD 2062 (H-6): Lantern session recording rides the same
+   * transitions (boot adoption included — reconcile stamps
+   * Connected through engineState). */
+  engineState.on((eng, word) => lanternSessionOnWord(eng, word));
   subscribePush('update.available', async d => {
     notifyIfEnabled('Update available', 'Ralysnd Ember ' + (d.version || '') + ' is available.');
     if (d && d.url && await emberConfirm('Ralysnd Ember ' + (d.version || '') + ' is available. Open the download page?')) openExternalUrl(d.url);

@@ -398,6 +398,64 @@ function loadSubs(stub) {
   check('C exportDiagnostics defined + saves the secret-free report via the save-dialog path', /async function exportDiagnostics/.test(appSrc) && /ember-diagnostics\.txt/.test(appSrc) && /buildProblemReport\(\)/.test(appSrc) && /\/api\/reports\/save-text/.test(appSrc));
   check('C toggleBinding keeps the warp/use-relay backstops (disabled, never live)', /\/warp\//.test(appSrc) && /\/use relay\//.test(appSrc));
 
+  /* ---------- H-6: Lantern session recording ---------- */
+  const lt = tpl.lantern;
+  for (const id of ['lantern-sessions', 'lantern-last-down', 'lantern-last-up', 'lantern-last-latency', 'lantern-data-today', 'lantern-data-session', 'lantern-data-week', 'lantern-week-chart']) {
+    check('H-6 Lantern template has paint target #' + id, lt.includes('id="' + id + '"'), id);
+  }
+  check('H-6 Lantern template keeps the empty-state note', lt.includes('No sessions recorded yet'));
+  check('H-6 Lantern template no longer claims data is untracked', !lt.includes('Not tracked in this build') && !lt.includes('Data used today') && !lt.includes('Data this session') && !lt.includes('Data this week'));
+  check('H-6 Lantern kill-switch row untouched (pinned copy + .ds markup)', lt.includes('Block traffic if the tunnel drops — guards V2Ray and Mozilla sessions only; other engines are not covered.') && lt.includes('class="ds"'));
+  check('H-6 main.js DEFAULT_STATE declares lanternSessions', /lanternSessions:\s*\[\]/.test(mainSrc));
+  check('H-6 lanternSessions carried by backups', appSrc.includes("'lanternSessions'") && /BACKUP_STORE_KEYS[\s\S]{0,400}lanternSessions/.test(appSrc));
+  check('H-6 recorder wired on engine words (boot adoption included)', /engineState\.on\(\(eng, word\) => lanternSessionOnWord\(eng, word\)\)/.test(appSrc));
+  check('H-6 boot marks sessions left open as interrupted (no fabricated end)', /interrupted = true/.test(appSrc) && /left open by a previous run/.test(appSrc));
+  check('H-6 rail-footer exit restored from the newest recorded session', /__emberLanternLastExit = lastExitSession\.exit/.test(appSrc) && /__emberLanternLastExit = s\.exit/.test(appSrc));
+  check('H-6 bytes stay null (daemon exposes no counters — never fabricated)', /downBytes: null, upBytes: null/.test(appSrc));
+  // functional: extract the session helpers + paint, run against a stubbed document
+  const h6fn = (name) => {
+    const m = appSrc.match(new RegExp('function ' + name + '\\([^)]*\\) \\{([\\s\\S]*?)\\n\\}'));
+    return m ? m[0] : null;
+  };
+  const h6src = ['lanternSessions', 'lanternSessionMinutes', 'fmtDurationMin', 'paintLanternSessions'].map(h6fn);
+  check('H-6 session helpers extractable for the functional check', h6src.every(Boolean));
+  if (h6src.every(Boolean)) {
+    const now = Date.now();
+    const iso = (ms) => new Date(ms).toISOString();
+    const els = {};
+    const mkEl = () => ({ textContent: '', innerHTML: '' });
+    const h6ctx = {
+      console,
+      store: { lanternSessions: [
+        { startedAt: iso(now - 30 * 60000), endedAt: iso(now), exit: 'de1', latencyMs: 84, downBytes: null, upBytes: null },
+        { startedAt: iso(now - 86400000 - 60 * 60000), endedAt: iso(now - 86400000), exit: 'nl2', latencyMs: 120, downBytes: null, upBytes: null },
+        { startedAt: iso(now - 8 * 86400000 - 120 * 60000), endedAt: iso(now - 8 * 86400000), exit: 'us3', latencyMs: 200, downBytes: null, upBytes: null },
+      ] },
+      currentLanternSession: null,
+      document: { getElementById: (id) => (els[id] = els[id] || mkEl()) },
+      esc: (v) => String(v).replace(/&/g, '&amp;').replace(/</g, '&lt;'),
+    };
+    vm.createContext(h6ctx);
+    for (const fn of h6src) vm.runInContext(fn, h6ctx);
+    check('H-6 fmtDurationMin shapes', vm.runInContext("fmtDurationMin(0) === '0 min' && fmtDurationMin(45) === '45 min' && fmtDurationMin(90) === '1 h 30 min'", h6ctx));
+    check('H-6 lanternSessionMinutes: 30-min session → 30, open → null', vm.runInContext("lanternSessionMinutes({startedAt: new Date(Date.now() - 30*60000).toISOString(), endedAt: new Date().toISOString()}) === 30 && lanternSessionMinutes({startedAt: new Date().toISOString(), endedAt: null}) === null", h6ctx));
+    vm.runInContext('paintLanternSessions()', h6ctx);
+    check('H-6 paint: time today is 30 min', els['lantern-data-today'].textContent === '30 min', els['lantern-data-today'].textContent);
+    check('H-6 paint: time this week is 1 h 30 min (8-day-old session excluded)', els['lantern-data-week'].textContent === '1 h 30 min', els['lantern-data-week'].textContent);
+    check('H-6 paint: recent sessions list the exits + durations', /de1/.test(els['lantern-sessions'].innerHTML) && /30 min/.test(els['lantern-sessions'].innerHTML) && /nl2/.test(els['lantern-sessions'].innerHTML));
+    check('H-6 paint: Recent shows the last 3, newest first (8-day-old us3 is 3rd)', /de1/.test(els['lantern-sessions'].innerHTML) && /us3/.test(els['lantern-sessions'].innerHTML) && els['lantern-sessions'].innerHTML.indexOf('de1') < els['lantern-sessions'].innerHTML.indexOf('us3'));
+    check('H-6 paint: last latency shown, download/upload honestly —', els['lantern-last-latency'].textContent === '84 ms' && els['lantern-last-down'].textContent === '—' && els['lantern-last-up'].textContent === '—');
+    check('H-6 paint: week chart has 7 day bars', (els['lantern-week-chart'].innerHTML.match(/max-width:22px/g) || []).length === 7);
+    // interrupted session: open session from a previous run
+    h6ctx.store.lanternSessions = [{ startedAt: iso(now - 10 * 60000), endedAt: null, exit: 'de9', latencyMs: null, downBytes: null, upBytes: null, interrupted: true }];
+    vm.runInContext('paintLanternSessions()', h6ctx);
+    check('H-6 paint: interrupted session shows "interrupted", not a fabricated duration', /interrupted/.test(els['lantern-sessions'].innerHTML));
+    // empty state
+    h6ctx.store.lanternSessions = [];
+    vm.runInContext('paintLanternSessions()', h6ctx);
+    check('H-6 paint: empty list keeps the honest empty-state note', /No sessions recorded yet/.test(els['lantern-sessions'].innerHTML));
+  }
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed' + (failures.length ? ' — ' + failures.join(', ') : ''));
   process.exit(fail ? 1 : 0);
 })().catch((e) => { console.error('SUITE CRASH: ' + (e && e.stack || e)); process.exit(1); });

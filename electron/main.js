@@ -524,6 +524,7 @@ const DEFAULT_STATE = {
   },
   engineSettings: {},      // per-engine bags, all feature flags default OFF
   lantern: { privateServers: [], selectedServer: null },
+  lanternSessions: [], // BUILD 2062 (H-6): recorded Lantern sessions (newest first, capped at 30) — {startedAt, endedAt, exit, latencyMs, downBytes, upBytes, interrupted?}; bytes stay null (the daemon exposes no counters)
   lastDailyReportDate: '', // UI-S-B2 task 6: date (YYYY-MM-DD) of the last daily problem report written by main (ember:saveDailyReport); renderer-owned bookkeeping, no secret content
 };
 let stateCache = null;
