@@ -205,7 +205,14 @@ function createV2rayManager(deps) {
     if (engine === 'singbox') return undefined;
     if (geoAssets && typeof geoAssets.xrayEnv === 'function') return geoAssets.xrayEnv(process.env);
     const env = Object.assign({}, process.env);
-    delete env.XRAY_LOCATION_ASSET; // bundled default; never inherit a stray override
+    /* BUILD 2064 fix F2 (adversarial M-3): strip every case
+     * variant — Windows env names are case-insensitive, so a
+     * lowercase xray_location_asset would survive an exact-case
+     * delete and redirect the core. Bundled default; never
+     * inherit a stray override. */
+    for (const k of Object.keys(env)) {
+      if (k.toUpperCase() === 'XRAY_LOCATION_ASSET') delete env[k];
+    }
     return env;
   }
   const allChildren = new Set();

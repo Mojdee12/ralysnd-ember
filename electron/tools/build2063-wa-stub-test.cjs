@@ -537,7 +537,10 @@ for (const [label, outbound, sentinels] of [
     const selEnc = { selectedEngine: 'v2ray', selectedProfileId: 'p1',
       version: 3, lastDailyReportDate: '2026-12-01' };
     const selEncForced = B.sanitizeRestoredStoreExtras(selEnc, [{ id: 'p1' }], { encrypted: true });
-    check('RR2-2 plain restore resets selection/version/report-date + reports; encrypted keeps owner values',
+    /* F2 L-g: encrypted keeps owner selection/version/date,
+     * but sections the backup OMITS reset + report (Replace
+     * ALL) — selEncForced is exactly those five. */
+    check('RR2-2 plain restore resets selection/version/report-date + reports; encrypted keeps owner values, absent sections reset (F2 L-g)',
       selPlain.selectedEngine === 'mozilla' && selPlain.selectedProfileId === null &&
       !('version' in selPlain) && selPlain.lastDailyReportDate === '' &&
       ['selectedEngine', 'selectedProfileId', 'version', 'lastDailyReportDate']
@@ -546,7 +549,10 @@ for (const [label, outbound, sentinels] of [
       selAbsent.lastDailyReportDate === '' &&
       selEnc.selectedEngine === 'v2ray' && selEnc.selectedProfileId === 'p1' &&
       selEnc.version === 3 && selEnc.lastDailyReportDate === '2026-12-01' &&
-      selEncForced.length === 0,
+      JSON.stringify(selEncForced.slice().sort()) ===
+        JSON.stringify(['engineSettings', 'groups', 'lantern', 'lanternSessions', 'subscriptions']) &&
+      JSON.stringify(selEnc.subscriptions) === '[]' &&
+      JSON.stringify(selEnc.engineSettings) === '{}',
       JSON.stringify({ selPlain, selPlainForced, selEnc, selEncForced }));
     /* RR2-4 scrub residuals: Bearer/token: names, header bags,
      * digit-suffixed credential keys */

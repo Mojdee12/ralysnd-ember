@@ -191,6 +191,48 @@ function fakeCoreSpawn(record, behaviour) {
     st.source === 'bundled' && !fs.existsSync(path.join(tmp, 'geo-assets', 'current')) &&
     !fs.existsSync(path.join(tmp, 'geo-assets', 'previous')));
 
+  /* F2 adversarial M-3 + L-e: case-variant env strip, meta
+   * sha256 required, same-size/same-mtime replacement caught. */
+  const variantEnv = geo.xrayEnv({ xray_location_asset: '/evil',
+    Xray_Location_Asset: '/evil2', XRAY_LOCATION_ASSET: '/evil3', PATH: 'x' });
+  check('F2 M-3 xrayEnv strips every case variant when bundled',
+    !Object.keys(variantEnv).some((k) => k.toUpperCase() === 'XRAY_LOCATION_ASSET') &&
+    variantEnv.PATH === 'x', JSON.stringify(variantEnv));
+  check('F2 M-3 v2ray-manager fallback + coreTestPair strip variants (source lock)',
+    (src('host/v2ray-manager.js').match(/k\.toUpperCase\(\) === 'XRAY_LOCATION_ASSET'/g) || []).length >= 1 &&
+    (src('host/geo-assets.js').match(/toUpperCase\(\) === 'XRAY_LOCATION_ASSET'/g) || []).length >= 2);
+  const geoF2Dir = path.join(tmp, 'geo-f2');
+  const geoF2 = createGeoAssets({ dir: geoF2Dir, minBytes: 1024,
+    httpsImpl: fakeHttpsServing(zip1), sourceSha256: sha256(zip1),
+    corePaths: { path: () => null }, spawnImpl: fakeCoreSpawn([], 'ok') });
+  await geoF2.update();
+  const f2Env = geoF2.xrayEnv({ xray_location_asset: '/evil' });
+  check('F2 M-3 updated env: variant gone, canonical key is current/',
+    !('xray_location_asset' in f2Env) && f2Env.XRAY_LOCATION_ASSET === geoF2.assetDir());
+  /* meta without sha256 -> bundled, never validated-by-absence */
+  const metaPath = path.join(geoF2Dir, 'current', 'meta.json');
+  const metaGood = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+  const metaNoSha = JSON.parse(JSON.stringify(metaGood));
+  delete metaNoSha.files['geoip.dat'].sha256;
+  fs.writeFileSync(metaPath, JSON.stringify(metaNoSha));
+  check('F2 L-e meta without per-file sha256 falls back to bundled',
+    geoF2.status().source === 'bundled' && geoF2.assetDir() === null &&
+    /no valid sha256/.test(geoF2.status().detail), geoF2.status().detail);
+  fs.writeFileSync(metaPath, JSON.stringify(metaGood));
+  check('F2 L-e restored meta validates again', geoF2.status().source === 'updated');
+  /* same-size replacement with restored mtime: ctime/inode in
+   * the cache key must defeat the stale digest */
+  const geoipPath = path.join(geoF2Dir, 'current', 'geoip.dat');
+  const before = fs.statSync(geoipPath);
+  fs.writeFileSync(geoipPath, Buffer.alloc(before.size, 0x77));
+  fs.utimesSync(geoipPath, before.atime, before.mtime);
+  check('F2 L-e same-size/same-mtime replacement re-hashes and refuses',
+    geoF2.status().source === 'bundled' && /hash does not match/.test(geoF2.status().detail),
+    geoF2.status().detail);
+  check('F2 L-e core-test stderr accumulator truncates (source lock)',
+    /stderr = \(stderr \+ String\(d\)\)\.slice\(-2000\)/.test(src('host/geo-assets.js')) &&
+    !/stderr \+=/.test(src('host/geo-assets.js')));
+
   /* proc-manager: every xray spawn gets the env; sing-box does not;
    * a renderer-supplied override is stripped when bundled. */
   const spawns = [];
@@ -267,6 +309,20 @@ function fakeCoreSpawn(record, behaviour) {
     EP.parseSubscriptionUserinfo('expire=1893456000000').expire === 1893456000 &&
     EP.parseSubscriptionUserinfo('upload=-5; download=1.9').upload === 0 &&
     EP.parseSubscriptionUserinfo('upload=-5; download=1.9').download === 1);
+  check('F2 L-b huge expire clamps, never NaN date',
+    EP.parseSubscriptionUserinfo('upload=1; expire=999999999999999999999').expire === 0 &&
+    !/NaN/.test(EP.subscriptionQuotaText(
+      EP.parseSubscriptionUserinfo('upload=1; expire=999999999999999999999'))) &&
+    !/NaN/.test(EP.subscriptionQuotaText({ upload: 1, total: 0, expire: 99999999999999 })));
+  check('F2 L-b card quota prefers the fresher source (record over stale group)',
+    EP.pickSubscriptionQuota({ quota: { upload: 1 }, quotaAt: 100 },
+      { quota: { upload: 2 }, quotaAt: 200 }).quota.upload === 2 &&
+    EP.pickSubscriptionQuota({ quota: { upload: 1 }, quotaAt: 300 },
+      { quota: { upload: 2 }, quotaAt: 200 }).quota.upload === 1);
+  check('F2 L-b fresher no-header fetch clears, never resurrects stale quota',
+    EP.pickSubscriptionQuota({ quota: null, quotaAt: 300 },
+      { quota: { upload: 2 }, quotaAt: 200 }).quota === null &&
+    EP.pickSubscriptionQuota(null, { quota: { upload: 2 }, updatedAt: 5 }).source === 'record');
   check('L-2 main fetch-text surfaces ONLY subscription-userinfo (source lock)',
     /res\.headers\.get\('subscription-userinfo'\)/.test(src('main.js')) &&
     /headers: userinfo \? \{ 'subscription-userinfo': userinfo \} : \{\}/.test(src('main.js')));
@@ -306,10 +362,19 @@ function fakeCoreSpawn(record, behaviour) {
     r.quota && r.quota.upload === 1 && r.quota.total === 100 &&
     S.subscriptionGroups().find((g) => g.id === builtin.id).quota.expire === 1893456000);
   fallbackArmed = false;
+  /* F2 L-b: failed fetch keeps quota but labels it stale. */
+  global.window.EmberControllers.apiPost = async () => { throw new Error('fetch boom'); };
+  await rejects('F2 L-b failed fetch still rejects by name',
+    () => S.updateSubscription(builtin.id), /fetch boom/);
+  const staleGroup = S.subscriptionGroups().find((g) => g.id === builtin.id);
+  check('F2 L-b failed fetch leaves quota labelled stale beside the error',
+    staleGroup.quota && staleGroup.quotaStale === true &&
+    /fetch boom/.test(staleGroup.error || ''), JSON.stringify(staleGroup.quotaStale));
   check('L-2 app persists quota on the record + card meta (source lock)',
     /sub\.quota = fetchedSub\.quota/.test(src('renderer/app.js')) &&
     /rec\.quota = grp\.quota/.test(src('renderer/app.js')) &&
-    /subscriptionQuotaText\(g\.quota/.test(src('renderer/app.js')));
+    /pickSubscriptionQuota\(g, quotaRec/.test(src('renderer/app.js')) &&
+    /last known/.test(src('renderer/app.js')));
 
   /* ================= L-3 Hysteria v1 ================= */
   const hy = EP.parseLink('hysteria://authsentinel@hy.example.net:8443?peer=cdn.example.net&insecure=1&upmbps=20&downmbps=100&obfs=obfssentinel&protocol=udp&alpn=h3#Hy1');
@@ -397,6 +462,27 @@ function fakeCoreSpawn(record, behaviour) {
   check('L-3 hy2 obfs type name still round-trips through the vault', hy2m.params.obfs === 'salamander');
   check('L-3 dedupe distinguishes auth on one server',
     EP.dedupeProfiles([hy, Object.assign({}, hy, { id: 'x', params: Object.assign({}, hy.params, { auth: 'other' }) })]).profiles.length === 2);
+
+  /* F2 adversarial L-c: hy1 edges. */
+  throws('F2 L-c upmbps=0.5 refuses at parse by name (not floor-to-0)',
+    () => EP.parseLink('hysteria://a@hy.example.net:443?upmbps=0.5&downmbps=10'),
+    /upmbps must be at least 1 Mbps/);
+  check('F2 L-c fractional above 1 floors to a usable integer',
+    EP.parseLink('hysteria://a@hy.example.net:443?upmbps=20.9&downmbps=10').params.upMbps === 20);
+  throws('F2 L-c recv_window=-5 rejected at parse',
+    () => EP.parseLink('hysteria://a@hy.example.net:443?upmbps=10&downmbps=10&recv_window=-5'),
+    /invalid recv_window/);
+  throws('F2 L-c recv_window_conn garbage rejected at parse',
+    () => EP.parseLink('hysteria://a@hy.example.net:443?upmbps=10&downmbps=10&recv_window_conn=abc'),
+    /invalid recv_window_conn/);
+  const hyBase = 'hysteria://a@hy.example.net:443?upmbps=10&downmbps=10';
+  check('F2 L-c dedupe keeps hy1 differing only in obfs or bandwidth',
+    EP.dedupeProfiles([EP.parseLink(hyBase + '&obfs=x'),
+      EP.parseLink(hyBase + '&obfs=y')]).profiles.length === 2 &&
+    EP.dedupeProfiles([EP.parseLink(hyBase),
+      EP.parseLink('hysteria://a@hy.example.net:443?upmbps=20&downmbps=10')]).profiles.length === 2 &&
+    EP.dedupeProfiles([EP.parseLink(hyBase + '&obfs=x'),
+      EP.parseLink(hyBase + '&obfs=x')]).profiles.length === 1);
 
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(count + ' checks, ' + failures + ' failures');

@@ -144,6 +144,41 @@ const echDialer = (cfg, tag) => {
   }
 }
 
+/* ---------- F2 adversarial L-a: credential residuals, round 2 ---------- */
+{
+  const SENT = 'SENTINEL-2064-F2';
+  const prof = { id: 'p2', name: 'DE Frankfurt 1', protocol: 'vless',
+    address: 'de.example.net', port: 443, security: 'tls', engine: 'v2ray',
+    params: { network: 'tcp', token2fa: SENT, password1ab: SENT, auth2fa: SENT,
+      headers12ab: { 'X-A': SENT }, headerBag: { 'X-B': SENT },
+      serviceNameValue: SENT,
+      /* legit public fields must stay public (both directions) */
+      serviceNameLabel: 'grpc-label', headerCount: 3, headersList: 'x',
+      monkey1ab: 'banana', authority2ab: 'example.net', publicKey: 'PUB' } };
+  const { pub, secrets } = P.splitProfileSecrets(prof);
+  check('F2 L-a token2fa/password1ab/auth2fa/headers12ab/headerBag/serviceNameValue vaulted',
+    !JSON.stringify(pub).includes(SENT), JSON.stringify(pub));
+  const merged = P.mergeProfileSecrets(pub, secrets);
+  check('F2 L-a merge restores residuals byte-for-byte',
+    merged.params.token2fa === SENT && merged.params.password1ab === SENT &&
+    merged.params.auth2fa === SENT && merged.params.serviceNameValue === SENT &&
+    eq(merged.params.headers12ab, { 'X-A': SENT }) &&
+    eq(merged.params.headerBag, { 'X-B': SENT }));
+  check('F2 L-a legit public fields stay public',
+    pub.params.serviceNameLabel === 'grpc-label' && pub.params.headerCount === 3 &&
+    pub.params.headersList === 'x' && pub.params.monkey1ab === 'banana' &&
+    pub.params.authority2ab === 'example.net' && pub.params.publicKey === 'PUB');
+  for (const bad of ['mytoken: ' + SENT, 'password123: ' + SENT, "'token': " + SENT]) {
+    check('F2 L-a display name scrubbed: ' + bad.split(':')[0],
+      P.safeDisplayName(bad, 'Profile') === 'Profile');
+  }
+  check('F2 L-a clean display names kept (tokenizer/authentic/Node)',
+    P.safeDisplayName('tokenizer node', 'Profile') === 'tokenizer node' &&
+    P.safeDisplayName('authentic node: DE', 'Profile') === 'authentic node: DE' &&
+    P.safeDisplayName('Node: DE', 'Profile') === 'Node: DE' &&
+    P.safeDisplayName('DE Frankfurt 1', 'Profile') === 'DE Frankfurt 1');
+}
+
 /* ---------- L-7: raw bare domain normalization ---------- */
 {
   const compiled = P.compileRoutingRules([

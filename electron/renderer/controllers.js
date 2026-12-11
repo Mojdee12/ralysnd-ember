@@ -1157,6 +1157,59 @@ function lanternPaintWord(word) {
  * Mozilla proof; no new destination class, nothing recorded
  * beyond the session's exit name (the IPs themselves are
  * never persisted — privacy law). */
+/* BUILD 2064 fix F2 (adversarial M-1): canonicalise an exit-IP
+ * read before comparing. The two vendors do not speak the same
+ * family — Cloudflare trace is dual-stack (may answer IPv6),
+ * ipify is IPv4-only — so a baseline read as this host's IPv6
+ * and a post-connect read as the SAME host's IPv4 compared
+ * unequal as strings and passed as "exit changed" on traffic
+ * that never left direct. IPv6 textual forms (compression,
+ * case, leading zeros, embedded IPv4 tail) likewise compare
+ * unequal for one address. Returns { family: 4|6, canonical }
+ * or null for anything unparseable (never guessed). */
+function normalizeExitIp(ip) {
+  let s = String(ip == null ? '' : ip).trim().toLowerCase();
+  if (s.startsWith('[') && s.endsWith(']')) s = s.slice(1, -1);
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(s)) {
+    const octets = s.split('.').map(Number);
+    if (octets.some(o => !Number.isInteger(o) || o < 0 || o > 255)) return null;
+    return { family: 4, canonical: octets.join('.') };
+  }
+  if (!s.includes(':') || !/^[0-9a-f:.]+$/.test(s)) return null;
+  let tail = [];
+  if (s.includes('.')) {
+    const cut = s.lastIndexOf(':');
+    const v4 = normalizeExitIp(s.slice(cut + 1));
+    if (!v4 || v4.family !== 4) return null;
+    const o = v4.canonical.split('.').map(Number);
+    tail = [(o[0] << 8) | o[1], (o[2] << 8) | o[3]];
+    s = s.slice(0, cut);
+    if (s.endsWith(':')) s += ':'; // '::v4' / '1::v4': restore the compression
+    if (!s) s = '::';
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const groupsOf = (part) => part === '' ? [] : part.split(':');
+  let groups;
+  if (halves.length === 2) {
+    const left = groupsOf(halves[0]);
+    const right = groupsOf(halves[1]);
+    const missing = 8 - tail.length - left.length - right.length;
+    if (missing < 1) return null;
+    groups = left.concat(Array(missing).fill('0'), right);
+  } else {
+    groups = groupsOf(s);
+    if (groups.length + tail.length !== 8) return null;
+  }
+  const values = [];
+  for (const g of groups) {
+    if (!/^[0-9a-f]{1,4}$/.test(g)) return null;
+    values.push(parseInt(g, 16));
+  }
+  return { family: 6, canonical: values.concat(tail).map(n => n.toString(16)).join(':') };
+}
 function lanternProofVerdict(v) {
   const o = v || {};
   if (!o.fetchOk) return { ok: false, reason: 'a real HTTPS fetch over the system route failed' };
@@ -1173,7 +1226,22 @@ function lanternProofVerdict(v) {
     return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
   }
   if (!o.exitIp) return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
-  if (o.baselineIp === o.exitIp) {
+  /* BUILD 2064 fix F2 (adversarial M-1): compare only
+   * same-family, canonicalised reads. A family mismatch (one
+   * vendor answered IPv6, the other IPv4 — possibly the same
+   * host direct) is UNVERIFIED, never "changed"; an
+   * unparseable read is unverified too. */
+  const baseline = normalizeExitIp(o.baselineIp);
+  const exit = normalizeExitIp(o.exitIp);
+  if (!baseline || !exit) {
+    return { ok: false, reason: 'an exit IP read could not be parsed, so the Lantern exit is unverified — Connected would be a guess. Try connecting again' };
+  }
+  if (baseline.family !== exit.family) {
+    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' + baseline.family +
+      ' before, IPv' + exit.family + ' after), so the Lantern exit is unverified, not changed — ' +
+      'the two reads may be the same host going direct. Try connecting again' };
+  }
+  if (baseline.canonical === exit.canonical) {
     return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
   }
   return { ok: true, reason: 'exit IP changed and fetch succeeded' };
@@ -3373,7 +3441,7 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
-  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, lanternProofVerdict, readRealState,
+  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, lanternProofVerdict, normalizeExitIp, readRealState,
   /* BUILD 2056: WS-C log-line classes (C3). */
   isProblemLogLine, isAccessLogLine,
   LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,

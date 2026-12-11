@@ -249,7 +249,27 @@ function hysteriaMbps(v, label) {
   if (v == null || v === '') return 0;
   const n = Number(String(v).replace(/\s*mbps$/i, ''));
   if (!Number.isFinite(n) || n < 0) throw new Error('Hysteria link has an invalid ' + label + ' value');
+  /* BUILD 2064 fix F2 (adversarial L-c): upmbps=0.5 used to
+   * floor to 0 and the builder then refused "needs up/down"
+   * though the link carried a value. The core's up_mbps is an
+   * integer, so a sub-1 value refuses HERE, by name, at parse
+   * instead of vanishing. */
+  if (n > 0 && n < 1) {
+    throw new Error('Hysteria link ' + label + ' must be at least 1 Mbps (got ' + n + ')');
+  }
   return Math.floor(n);
+}
+/* BUILD 2064 fix F2 (adversarial L-c): recv_window=-5 was
+ * stored and re-shared though the builder ignores it and the
+ * editor rejects it. Negative / non-integer / non-numeric
+ * windows refuse at parse, by name. */
+function hysteriaWindow(v, label) {
+  if (v == null || v === '') return 0;
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new Error('Hysteria link has an invalid ' + label + ' value (must be a non-negative integer)');
+  }
+  return n;
 }
 function parseHysteria(u) {
   const q = Object.fromEntries(u.searchParams.entries());
@@ -265,8 +285,8 @@ function parseHysteria(u) {
     upMbps: hysteriaMbps(q.upmbps != null ? q.upmbps : q.up, 'upmbps'),
     downMbps: hysteriaMbps(q.downmbps != null ? q.downmbps : q.down, 'downmbps'),
     obfs: q.obfs || '', hyProtocol,
-    recvWindowConn: Number(q.recv_window_conn || q['recv-window-conn']) || 0,
-    recvWindow: Number(q.recv_window || q['recv-window']) || 0,
+    recvWindowConn: hysteriaWindow(q.recv_window_conn != null ? q.recv_window_conn : q['recv-window-conn'], 'recv_window_conn'),
+    recvWindow: hysteriaWindow(q.recv_window != null ? q.recv_window : q['recv-window'], 'recv_window'),
     disableMtuDiscovery: truthyQ(q.disable_mtu_discovery ?? q['disable-mtu-discovery']),
     allowInsecure: truthyQ(q.insecure) || truthyQ(q.allowInsecure) || truthyQ(q['skip-cert-verify']),
   };
@@ -523,7 +543,7 @@ function isCredentialKeyName(k) {
     /* BUILD 2064 (FV-4): digit+letter suffixes too — password1a
      * is the same credential with a counter+variant; stripping
      * \d+[a-z]?$ leaves monkey1a/authority2a public. */
-    .map(x => x.toLowerCase().replace(/\d+[a-z]?$/, ''));
+    .map(x => x.toLowerCase().replace(/\d+[a-z]*$/, '')); // F2 L-a: token2fa/password1ab/auth2fa
   /* preSharedKey segments to pre/shared/key — `key` catches it;
    * apiKey -> api/key likewise. */
   if (segs.some(seg => CREDENTIAL_SEGMENTS.has(seg))) return true;
@@ -534,7 +554,7 @@ function isCredentialKeyName(k) {
    * suffixes) on the separator-stripped lowercase name, without
    * substring-matching `key`/`auth` alone (monkey/authority
    * stay public, L-R1). */
-  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+[a-z]?$/, ''); // RR2-4/FV-4: apikey2/password1a -> apikey/password
+  const flat = name.toLowerCase().replace(/[^a-z0-9]/g, '').replace(/\d+[a-z]*$/, ''); // RR2-4/FV-4/F2 L-a: apikey2/password1ab -> apikey/password
   if (['accesstoken', 'refreshtoken', 'idtoken', 'authtoken',
     'bearertoken', 'sessionid', 'sessiontoken', 'sessionkey',
     'clientsecret', 'appsecret', 'authvalue', 'authcode',
@@ -543,6 +563,10 @@ function isCredentialKeyName(k) {
     /* BUILD 2064 (L-6): client_id/client-id segment to
      * client+id, so the flat form is the match. */
     'clientid'].includes(flat)) return true;
+  /* BUILD 2064 fix F2 (adversarial L-a): serviceNameValue — the
+   * credential field with a Value suffix. Narrow on purpose:
+   * serviceNameLabel and friends stay public. */
+  if (/^servicename(value|secret|token)$/.test(flat)) return true;
   return /(token|secret|password|passwd|passphrase)$/.test(flat) && flat.length > 6;
 }
 /* BUILD 2063 fix2 (RR-6): a display name/group must never carry
@@ -564,7 +588,13 @@ function safeDisplayName(value, fallback) {
    * client-id/sid/spx) count in display names too. Clean
    * names (`DE Frankfurt 1`, `tokenizer node`) still pass:
    * the name must be followed by [:=]. */
-  const credAssign = /(?:^|[\s?&;,(\[-])(?:access[_-]?token|refresh[_-]?token|id[_-]?token|authorization|auth|token|password|passwd|passphrase|pwd|pin|otp|username|user|login|client[_-]?id|sid|spx|secret|uuid|psk|api[_-]?key|credential|session|bearer)\s*[:=]/i;
+  /* BUILD 2064 fix F2 (adversarial L-a): glued prefixes
+   * (mytoken: X), digit suffixes (password123: X) and quoted
+   * names ('token': X) are the same leak. The optional glued
+   * prefix is lowercase letters only and the credential word
+   * must still be followed by digits/quote + [:=], so
+   * `tokenizer node` and `authentic node: DE` stay clean. */
+  const credAssign = /(?:^|[\s?&;,(\['"-])[a-z]*?(?:access[_-]?token|refresh[_-]?token|id[_-]?token|authorization|auth|token|password|passwd|passphrase|pwd|pin|otp|username|user|login|client[_-]?id|sid|spx|secret|uuid|psk|api[_-]?key|credential|session|bearer)\d*[a-z]{0,2}['"]?\s*[:=]/i;
   const bearerScheme = /\bbearer\s+\S{4,}/i;
   const jwt = /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{4,}\b/;
   if (/:\/\//.test(n)) {
@@ -601,7 +631,11 @@ function isOpaqueParamKey(k) {
    * headers; a single trailing counter/variant char only, so
    * headerCount/headersList stay public. */
   const flat = String(k || '').toLowerCase().replace(/[^a-z0-9]/g, '')
-    .replace(/\d+[a-z]?$/, '');
+    .replace(/\d+[a-z]*$/, ''); // F2 L-a: headers12ab -> headers
+  /* F2 L-a: headerBag/headerMap — a header bag under a bag/map
+   * name. headerCount/headersList stay public (count/list of
+   * names, not values). */
+  if (/headers?(bag|map)$/.test(flat)) return true;
   return /headers?[a-z]?$/.test(flat) && /headers?/.test(flat);
 }
 function isOpaqueValue(v) {
@@ -918,7 +952,13 @@ function dedupeProfiles(profiles) {
      * duplicates. L-3: pr.auth (Hysteria v1) in the key. */
     const key = isCustomProfile(p)
       ? [p.protocol, customConfigHash(p.configText)].join('|')
-      : [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.auth || pr.username || ''].join('|');
+      : [p.protocol || '', p.address || '', p.port || '', pr.uuid || pr.password || pr.psk || pr.auth || pr.username || '',
+        /* BUILD 2064 fix F2 (adversarial L-c): two Hysteria v1
+         * profiles differing only in obfs/bandwidth are NOT
+         * duplicates — collapsing them silently changed the
+         * connection shape. (Key is in-memory only.) */
+        ...(p.protocol === 'hysteria'
+          ? [pr.obfs || '', pr.upMbps || 0, pr.downMbps || 0] : [])].join('|');
     if (seen.has(key)) { duplicates++; continue; }
     seen.add(key);
     out.push(p);
@@ -3064,6 +3104,11 @@ function parseSubscriptionUserinfo(header) {
   if (!Object.keys(fields).length) return null;
   let expire = fields.expire || 0;
   if (expire >= 100000000000) expire = Math.floor(expire / 1000);
+  /* BUILD 2064 fix F2 (adversarial L-b): expire=999... used to
+   * render "expires NaN-NaN-NaN". An expiry past the last
+   * representable 4-digit date is not a date the panel can
+   * mean — drop it to 0 (no expiry shown), never NaN. */
+  if (!Number.isFinite(expire) || expire > 253402300799) expire = 0;
   return {
     upload: fields.upload || 0, download: fields.download || 0,
     total: fields.total || 0, expire,
@@ -3088,11 +3133,53 @@ function subscriptionQuotaText(quota, nowMs) {
   parts.push('Used ' + quotaBytesText(used) + ' / ' + (total > 0 ? quotaBytesText(total) : 'unlimited'));
   if (expire > 0) {
     const d = new Date(expire * 1000);
-    const date = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') +
-      '-' + String(d.getUTCDate()).padStart(2, '0');
-    parts.push(expire * 1000 <= (Number(nowMs) || Date.now()) ? 'EXPIRED ' + date : 'expires ' + date);
+    /* F2 L-b: restored/hand-edited quotas bypass the parser —
+     * an invalid or >9999 date shows no expiry, never NaN. */
+    if (Number.isFinite(d.getTime()) && d.getUTCFullYear() <= 9999) {
+      const date = d.getUTCFullYear() + '-' + String(d.getUTCMonth() + 1).padStart(2, '0') +
+        '-' + String(d.getUTCDate()).padStart(2, '0');
+      parts.push(expire * 1000 <= (Number(nowMs) || Date.now()) ? 'EXPIRED ' + date : 'expires ' + date);
+    }
   }
   return parts.join(' · ');
+}
+/* BUILD 2064 fix F2 (adversarial L-b): the card's quota source
+ * is whichever of the live group / persisted record was
+ * fetched LATER (quotaAt, falling back to updatedAt/
+ * lastFetchedAt) — a store-only sub refreshed through
+ * importSubscription updates the record while the group stays
+ * stale, and the old `g.quota || rec.quota` showed the stale
+ * one. Freshness decides even when the fresher quota is null
+ * (a fetch with no header clears, it does not resurrect).
+ * Returns { quota, at, source: 'group'|'record'|null }. */
+function pickSubscriptionQuota(group, record) {
+  const at = (x) => {
+    if (!x || typeof x !== 'object') return null;
+    return Number(x.quotaAt) || Number(x.updatedAt) || Number(x.lastFetchedAt) || 0;
+  };
+  const gAt = at(group), rAt = at(record);
+  if (gAt == null && rAt == null) return { quota: null, at: 0, source: null };
+  if (rAt != null && (gAt == null || rAt > gAt)) {
+    return { quota: (record.quota && typeof record.quota === 'object') ? record.quota : null,
+      at: rAt, source: 'record' };
+  }
+  return { quota: (group.quota && typeof group.quota === 'object') ? group.quota : null,
+    at: gAt || 0, source: 'group' };
+}
+/* BUILD 2064 fix F2 (adversarial L-g): quota shape for the
+ * restore allowlist — numbers only, clamped, unknown keys
+ * dropped, expiry validity-clamped like the parser. Returns
+ * null for anything that is not a quota object. */
+function sanitizeSubscriptionQuota(q) {
+  if (!q || typeof q !== 'object' || Array.isArray(q)) return null;
+  const num = (v) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+  };
+  let expire = num(q.expire);
+  if (expire > 253402300799) expire = 0;
+  return { upload: num(q.upload), download: num(q.download),
+    total: num(q.total), expire };
 }
 
 /* ---------- built-in subscriptions (BUILD 2060) ----------
@@ -4216,4 +4303,4 @@ window.EmberProfiles = { parseLink, parseSubscriptionBody, parseClashYaml, dedup
   applyCustomProfileEdits, buildCustomXrayConfig,
   customIncompatibleFeatures, assertCustomCompatible,
   /* BUILD 2064 (L-2): subscription quota. */
-  parseSubscriptionUserinfo, subscriptionQuotaText };
+  parseSubscriptionUserinfo, subscriptionQuotaText, pickSubscriptionQuota, sanitizeSubscriptionQuota };

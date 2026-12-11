@@ -298,7 +298,24 @@
     if (!P) throw new Error('v2ray subscriptions: profile support is not loaded');
     var sub = findSubscription(id);
     if (!sub) throw new Error('No such subscription: ' + String(id));
-    var fetched = await fetchBody(sub);
+    var fetched;
+    try {
+      fetched = await fetchBody(sub);
+    } catch (e) {
+      /* BUILD 2064 fix F2 (adversarial L-b): a failed fetch
+       * leaves the previous profiles/quota in place, but they
+       * are now LABELLED stale and the error rides the group —
+       * old quota beside an error must not read as current. */
+      var prev = members[sub.id];
+      if (prev) {
+        prev.error = String((e && e.message) || e);
+        if (prev.quota) prev.quotaStale = true;
+      } else {
+        members[sub.id] = { profiles: [], updatedAt: null,
+          error: String((e && e.message) || e), quota: null, quotaStale: false };
+      }
+      throw e;
+    }
     var body = fetched.text;
     var parsed = P.parseSubscriptionBody(body);
     var profiles = parsed.profiles.map(function (p) {
@@ -306,12 +323,12 @@
       p.group = sub.name;
       return p;
     });
-    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0, quota: fetched.quota || null }; // BUILD 2064 (L-2)
+    members[sub.id] = { profiles: profiles, updatedAt: now(), error: parsed.errors.length ? parsed.errors.join('; ') : null, totalLines: parsed.profiles.length + parsed.errors.length + (parsed.duplicates || 0), duplicates: parsed.duplicates || 0, quota: fetched.quota || null, quotaAt: now(), quotaStale: false }; // BUILD 2064 (L-2) + F2 L-b
     /* BUILD 2062 (H-10): the fetched body's byte size rides the
      * result — the Update button's progress callback reports it
      * ("DarkPX: 1.2 MB → 2,143 configs"), so the first-run fetch
      * is visible instead of a bare "Updating…". */
-    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0, bytes: body.length, quota: fetched.quota || null }; // BUILD 2064 (L-2)
+    return { sub: sub, count: profiles.length, errors: parsed.errors, duplicates: parsed.duplicates || 0, bytes: body.length, quota: fetched.quota || null, quotaAt: now(), quotaStale: false }; // BUILD 2064 (L-2) + F2 L-b
   }
 
   /* BUILD 2062 (H-10): onProgress (optional) is called per
@@ -386,6 +403,8 @@
         error: null,
         hydrated: true,
         quota: (rec && rec.quota && typeof rec.quota === 'object') ? rec.quota : null, // BUILD 2064 (L-2)
+        quotaAt: (rec && (Number(rec.quotaAt) || Number(rec.updatedAt) || Number(rec.lastFetchedAt))) || null, // F2 L-b
+        quotaStale: false,
       };
       hydrated += mine.length;
     });
@@ -893,6 +912,7 @@
         updatedAt: m.updatedAt || null, error: m.error || null,
         lastPingAt: m.lastPingAt || null,
         quota: m.quota || null, // BUILD 2064 (L-2)
+        quotaAt: m.quotaAt || null, quotaStale: m.quotaStale === true, // F2 L-b
         best: best ? { name: best.profile.name, ms: best.ms } : null,
         profiles: (m.profiles || []).map(function (p) {
           return {
