@@ -8269,7 +8269,19 @@ class XrayController extends ChangeNotifier {
       _mtuRetryArmed = false;
       if (!stopped) _mtuRetryOverride = 0;
     }
-    await connect();
+    // Build 2186 (L-1): connect() can exit without ever
+    // reaching _connectSelected, the override's consumer —
+    // the re-entry guard early-return, or the bridge /
+    // WireGuard paths returning first. Clear in finally
+    // so the lowered MTU can never outlive this retry and
+    // be spent by a later unrelated session. The normal
+    // path already consumed (and cleared) it inside
+    // _connectSelected, so this is a no-op there.
+    try {
+      await connect();
+    } finally {
+      _mtuRetryOverride = 0;
+    }
   }
 
   /// Feature #12: the stall failover — independent of the

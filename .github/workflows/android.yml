@@ -48,16 +48,16 @@ on:
         description: "Optional label for this build (run name only; CI does not publish)"
         required: false
         default: ""
-      app_version:
-        description: "APP_VERSION dart-define"
-        required: false
-        default: "2.2.0"
-      app_build:
-        description: "APP_BUILD dart-define"
-        required: false
-        default: "2184"
+      # Build 2186 (H-1): app_version/app_build inputs are
+      # GONE. They defaulted to a stale build (2184) and
+      # nothing validated them against pubspec, so build
+      # 2185 shipped a delta named v2182-to-v2184 and an
+      # app displaying "build 2184". The version now
+      # derives from app/pubspec.yaml (single source of
+      # truth) in the first step below — there is no
+      # dispatch input left to mistype.
 
-run-name: ember-android ${{ inputs.release_tag || inputs.app_build }}
+run-name: ember-android ${{ inputs.release_tag }}
 
 permissions:
   contents: read
@@ -70,6 +70,19 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
+      # Build 2186 (H-1): derive APP_VERSION/APP_BUILD from
+      # pubspec before anything builds. Fails the run when
+      # pubspec carries no parseable version line; the
+      # outputs feed the dart-defines and the delta
+      # filename, so all three always agree with the
+      # versionCode in the manifest.
+      - name: Derive version from pubspec
+        id: version
+        run: >-
+          python3 scripts/check-app-build.py
+          --pubspec app/pubspec.yaml
+          --github-output "$GITHUB_OUTPUT"
 
       - uses: actions/setup-java@v4
         with:
@@ -112,8 +125,8 @@ jobs:
         working-directory: app
         run: >-
           flutter build apk --release
-          --dart-define=APP_VERSION=${{ inputs.app_version }}
-          --dart-define=APP_BUILD=${{ inputs.app_build }}
+          --dart-define=APP_VERSION=${{ steps.version.outputs.app_version }}
+          --dart-define=APP_BUILD=${{ steps.version.outputs.app_build }}
 
       # package-2146.sh, verbatim in effect: strip the fat APK to
       # arm64-v8a, zipalign -p 4, apksigner with the toolchain
@@ -147,6 +160,16 @@ jobs:
       - name: Gate (2182 gomobile packaging)
         run: scripts/check-2182-gomobile.sh pkg/RalysndEmber2.apk
 
+      # Build 2186 (H-1): the packaged APK must DISPLAY the
+      # pubspec build — libapp.so carries "(build N)" from
+      # the APP_BUILD dart-define. Build 2185 displayed
+      # 2184; this gate makes that class fail in CI.
+      - name: Gate (displayed build matches pubspec)
+        run: >-
+          python3 scripts/check-app-build.py
+          --pubspec app/pubspec.yaml
+          --apk pkg/RalysndEmber2.apk
+
       # Build 2184 (M-1, adversarial M-b): delta package
       # against the previous Android release. Previous =
       # the newest STABLE (non-prerelease, non-draft)
@@ -171,7 +194,7 @@ jobs:
       - name: Delta package (previous release -> this build)
         env:
           GH_TOKEN: ${{ github.token }}
-          APP_BUILD: ${{ inputs.app_build }}
+          APP_BUILD: ${{ steps.version.outputs.app_build }}
         run: |
           set -eu
           echo '[]' > "$RUNNER_TEMP/releases-all.json"
