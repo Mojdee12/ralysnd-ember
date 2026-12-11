@@ -5157,6 +5157,12 @@ if (window.EmberControllers) window.EmberControllers.onTraffic = d => { onTraffi
  * session ends. The clear only touches OUR note (the text
  * guard) — another sticky note (budget, blocked alert) is never
  * cleared by a metrics recovery. */
+/* BUILD 2062 FIX (review W-8): the exit-IP trace runs in the
+ * background after the proof (it no longer blocks the connect),
+ * so when it lands the strip is repainted from the globals it
+ * just filled — otherwise the IP would sit at '—' until the
+ * next render. */
+if (window.EmberControllers) window.EmberControllers.onExitIp = () => { refreshConnectBar(); };
 if (window.EmberControllers) window.EmberControllers.onMetricsDead = (dead, reason) => {
   if (dead) {
     showSvcNote(reason === 'adopted'

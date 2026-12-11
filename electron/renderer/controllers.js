@@ -494,7 +494,10 @@ const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
 const SOCKS_PROOF_FALLBACK_URL = 'https://www.google.com/generate_204';
 const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
 async function fetchThroughSocksProof(socksPort, label) {
-  let r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL })
+  /* BUILD 2062 FIX (review W-8): the proof fetch is bounded to
+   * 10 s (a 1 KB download through a live tunnel; the 60 s
+   * default belongs to real speed tests, not the proof). */
+  let r = await apiPost('/api/net/speed-test', { socksPort, url: SOCKS_PROOF_URL, timeoutMs: 10000 })
     .catch(e => ({ ok: false, error: String(e.message || e) }));
   if (!r || !r.ok) {
     /* BUILD 2062 FIX (review W-1): the proof was single-vendor —
@@ -518,17 +521,26 @@ async function fetchThroughSocksProof(socksPort, label) {
    * trace endpoint (same provider family as the proof URL, no new
    * destination class). The IP is informational only: a failed probe
    * leaves exitIp null and the proof still passes — the tunnel is
-   * proven by the download above, not by this lookup. */
+   * proven by the download above, not by this lookup.
+   * BUILD 2062 FIX (review W-8): the trace fetch NO LONGER blocks
+   * the proof — it ran inline with its own 15 s bound, so a slow
+   * trace alone could push a connect toward ~108 s. It now runs
+   * in the background: the proof returns as soon as the download
+   * proves the tunnel, and the IP lands later into the same
+   * globals the strip reads (window.__emberExitIp +
+   * __emberV2rayProof.exitIp) plus an onExitIp repaint, so the
+   * strip shows it on arrival instead of at the next render. */
   r.exitIp = null;
-  try {
-    const t = await apiPost('/api/net/fetch-text-via-socks', { socksPort, url: EXIT_IP_TRACE_URL })
-      .catch(() => null);
-    const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
-    if (m) {
+  apiPost('/api/net/fetch-text-via-socks', { socksPort, url: EXIT_IP_TRACE_URL })
+    .catch(() => null)
+    .then(t => {
+      const m = t && t.ok && typeof t.text === 'string' ? /^ip=(.+)$/m.exec(t.text) : null;
+      if (!m) return;
       r.exitIp = m[1].trim();
       try { window.__emberExitIp = r.exitIp; } catch {}
-    }
-  } catch {}
+      try { if (window.__emberV2rayProof) window.__emberV2rayProof.exitIp = r.exitIp; } catch {}
+      try { if (typeof window !== 'undefined' && window.EmberControllers && typeof window.EmberControllers.onExitIp === 'function') window.EmberControllers.onExitIp(r.exitIp); } catch {}
+    });
   return r;
 }
 /* shell.log from the controllers (app.js's shellLog is the same

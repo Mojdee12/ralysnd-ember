@@ -1284,12 +1284,17 @@ async function speedTestNet(opts) {
   const url = String((opts && opts.url) || '');
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, error: 'net:speedTest needs a valid socksPort.' };
   if (!/^https:\/\//i.test(url)) return { ok: false, error: 'net:speedTest needs an https URL.' };
+  /* BUILD 2062 FIX (review W-8): the caller may bound the fetch —
+   * the B-2 proof passes 10 s (a 1 KB fetch through a live tunnel
+   * answers in far less); the default 60 s stays for real speed
+   * tests, which need it. */
+  const timeoutMs = (opts && Number.isInteger(opts.timeoutMs) && opts.timeoutMs > 0) ? opts.timeoutMs : 60000;
   const ses = session.fromPartition('ember-speedtest', { cache: false });
   const started = Date.now();
   try {
     await ses.setProxy({ proxyRules: 'socks5://127.0.0.1:' + port });
     const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 60000);
+    const timer = setTimeout(() => ctl.abort(), timeoutMs);
     const res = await ses.fetch(url, { signal: ctl.signal });
     if (!res.ok) { clearTimeout(timer); return { ok: false, error: 'Speed test HTTP ' + res.status }; }
     let bytes = 0;

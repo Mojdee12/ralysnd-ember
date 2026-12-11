@@ -1431,7 +1431,10 @@ function loadSubs(stub) {
         w1Ctx.__calls.push(body.url);
         if (body.url.includes('speed.cloudflare.com')) return w1Ctx.__primary;
         if (body.url.includes('generate_204')) return w1Ctx.__fallback;
-        if (body.url.includes('cdn-cgi/trace')) return { ok: true, text: 'ip=1.2.3.4\n' };
+        if (body.url.includes('cdn-cgi/trace')) {
+          if (w1Ctx.__traceHang) return new Promise(() => {}); // W-8: a trace that never answers
+          return { ok: true, text: 'ip=1.2.3.4\n' };
+        }
         return { ok: false, error: 'unknown url' };
       },
     });
@@ -1440,9 +1443,25 @@ function loadSubs(stub) {
     vm.runInContext(proofFn, w1Ctx);
     check('REVIEW W-1 primary proof passes without touching the fallback',
       await (async () => {
-        vm.runInContext("__calls = []; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 }; __fallback = { ok: false, error: 'n/a' };", w1Ctx);
+        vm.runInContext("__calls = []; __traceHang = true; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 }; __fallback = { ok: false, error: 'n/a' };", w1Ctx);
+        const r = await Promise.race([
+          vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx),
+          new Promise(rr => setTimeout(() => rr('TIMEOUT'), 1000)),
+        ]);
+        // The trace is issued (2 calls) but a HANGING trace must not
+        // hold the proof up (W-8: fire-and-forget, not awaited).
+        return r && r !== 'TIMEOUT' && r.ok && r.ms === 42 && vm.runInContext('__calls', w1Ctx).length === 2;
+      })());
+    check('REVIEW W-8 the exit-IP trace lands in the background after the proof returns (no blocking)',
+      await (async () => {
+        // Fresh proof with the hang cleared: the proof returns
+        // first, then the trace lands into the globals.
+        vm.runInContext("__traceHang = false; __calls = []; __primary = { ok: true, bytes: 1000, ms: 42, mbps: 1 };", w1Ctx);
         const r = await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx);
-        return r && r.ok && r.ms === 42 && vm.runInContext('__calls', w1Ctx).length === 2; // primary + exit-IP trace, no fallback
+        if (!r || !r.ok) return false;
+        await new Promise(rr => setTimeout(rr, 50));
+        const calls = vm.runInContext('__calls', w1Ctx);
+        return calls.some(u => u.includes('cdn-cgi/trace')) && vm.runInContext('window.__emberExitIp', w1Ctx) === '1.2.3.4';
       })());
     check('REVIEW W-1 primary failure falls back to Google and proves the tunnel',
       await (async () => {
@@ -1456,6 +1475,14 @@ function loadSubs(stub) {
         try { await vm.runInContext("fetchThroughSocksProof(10808, 'V2Ray')", w1Ctx); return false; }
         catch (e) { return /both proof hosts \(Cloudflare, Google\)/.test(String(e && e.message || e)); }
       })());
+  check('REVIEW W-8 the proof fetch is bounded to 10 s (not the 60 s speed-test default)',
+    /apiPost\('\/api\/net\/speed-test', \{ socksPort, url: SOCKS_PROOF_URL, timeoutMs: 10000 \}\)/.test(ctrlSrc));
+  check('REVIEW W-8 speedTestNet honours opts.timeoutMs (default stays 60 s for real speed tests)',
+    /const timeoutMs = \(opts && Number\.isInteger\(opts\.timeoutMs\) && opts\.timeoutMs > 0\) \? opts\.timeoutMs : 60000;/.test(mainSrc) && /setTimeout\(\(\) => ctl\.abort\(\), timeoutMs\)/.test(mainSrc));
+  check('REVIEW W-8 the trace fetch is not awaited in the proof path (fire-and-forget, lands into the globals + onExitIp)',
+    /apiPost\('\/api\/net\/fetch-text-via-socks', \{ socksPort, url: EXIT_IP_TRACE_URL \}\)\s*\n\s*\.catch/.test(ctrlSrc) && !/await apiPost\('\/api\/net\/fetch-text-via-socks', \{ socksPort, url: EXIT_IP_TRACE_URL/.test(ctrlSrc));
+  check('REVIEW W-8 app.js repaints the strip when the background trace lands (onExitIp)',
+    /window\.EmberControllers\.onExitIp = \(\) => \{ refreshConnectBar\(\); \};/.test(appSrc));
   }
 
   // ---------- BUILD 2062 FIX (review W-5): boot clears stale engine configs ----------
