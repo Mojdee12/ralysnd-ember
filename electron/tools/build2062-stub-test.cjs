@@ -925,11 +925,21 @@ function loadSubs(stub) {
   check('H-2 OQ-1 driver has no per-code sign-in mapping that could break on the new dns code', !driverSrc.includes('too_many_codes') && !driverSrc.includes('timed_out') && !ctrlsSrc.includes('too_many_codes'));
   check('H-2 OQ-1 driver surfaces core errors generically (error || message)', ctrlsSrc.includes('r.json.error || r.json.message') || ctrlsSrc.includes('(r.json && (r.json.error || r.json.message))'));
   check('H-2 OQ-1 the 1.0.22 /api/settings/reset route is uncalled (additive only)', !appSrc.includes('/api/settings/reset') && !driverSrc.includes('/api/settings/reset'));
-  const delta = fs.readFileSync(path.join(REPO, '..', 'build2060-mozilla-delta.md'), 'utf8'); // lives in ember-app/, one level above win-work
-  check('H-2 OQ-1 settlement recorded in the delta study (§6b)', delta.includes('OQ-1 — CLOSED') && delta.includes('984fcea'));
-  check('H-2 OQ-2 correction recorded in the delta study', delta.includes('OQ-2 — CLOSED') && delta.includes('recoverCorrupt'));
-  check('H-2 OQ-3 recorded as REMAINING (rebase needs Go toolchain)', delta.includes('OQ-3 — REMAINING'));
-  check('H-2 OQ-4 recorded as REMAINING / UNPROVEN (real-PC sign-in)', delta.includes('OQ-4 — REMAINING'));
+  // BUILD 2064 CI repair: the delta study lives in ember-app/, one
+  // level above win-work — present locally, absent in a CI checkout
+  // (registering this suite in ps1 Locks exposed the crash). Absent
+  // doc = explicit recorded skip, never a crash, never a silent pass
+  // of the content assertions.
+  const deltaPath = path.join(REPO, '..', 'build2060-mozilla-delta.md');
+  const delta = fs.existsSync(deltaPath) ? fs.readFileSync(deltaPath, 'utf8') : null;
+  if (delta === null) {
+    check('H-2 delta study absent in this checkout (CI) — content locks skipped explicitly, code locks above still ran', true);
+  } else {
+    check('H-2 OQ-1 settlement recorded in the delta study (§6b)', delta.includes('OQ-1 — CLOSED') && delta.includes('984fcea'));
+    check('H-2 OQ-2 correction recorded in the delta study', delta.includes('OQ-2 — CLOSED') && delta.includes('recoverCorrupt'));
+    check('H-2 OQ-3 recorded as REMAINING (rebase needs Go toolchain)', delta.includes('OQ-3 — REMAINING'));
+    check('H-2 OQ-4 recorded as REMAINING / UNPROVEN (real-PC sign-in)', delta.includes('OQ-4 — REMAINING'));
+  }
 
   /* ---------- H-3: kill switch — disarm on quit + Lantern warning ---------- */
   const qsSrc = src('host/quit-settle.js');
