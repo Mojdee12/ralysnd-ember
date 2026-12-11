@@ -560,6 +560,20 @@ func (s *dashboardServer) handleSettingsPut(w http.ResponseWriter, r *http.Reque
 	}
 }
 
+// handleSettingsReset puts the connection's settings back at their
+// defaults (config.ResetConnection) and applies them as a save does.
+// (Upstream armanlife 1.0.22, ported BUILD 2064 L-9: ResetConnection
+// was already vendored, its endpoint was the one missing piece.)
+func (s *dashboardServer) handleSettingsReset(w http.ResponseWriter, r *http.Request) {
+	change, err := s.d.updateSettings(config.ResetConnection(s.d.config()), nil)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	logx.Info("settings: the connection's settings were reset to their defaults")
+	writeJSON(w, http.StatusOK, map[string]bool{"saved": true, "proxy_restarted": change.restartEngine})
+}
+
 type locationView struct {
 	Code        string `json:"code"`
 	Name        string `json:"name"`

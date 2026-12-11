@@ -1,0 +1,225 @@
+'use strict';
+/* BUILD 2064 worker W-D regression locks: L-5 (plain restore
+ * omitting sections resets them — Replace ALL means all),
+ * L-10 (Lantern proof never passes fetch-only without a
+ * baseline exit IP), L-9 (Mozilla OQ-3 delta: upstream 1.0.22
+ * settings-reset endpoint ported, armanlife credit intact).
+ * Run: node electron/tools/build2064-wd-stub-test.cjs */
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+
+const ROOT = path.join(__dirname, '..');
+const REPO = path.join(__dirname, '..', '..');
+let pass = 0, fail = 0;
+function check(name, cond, detail) {
+  if (cond) { pass++; console.log('PASS ' + name); }
+  else { fail++; console.log('FAIL ' + name + (detail ? ' — ' + detail : '')); }
+}
+const src = (rel) => fs.readFileSync(path.join(ROOT, rel), 'utf8');
+const srcRepo = (rel) => fs.readFileSync(path.join(REPO, rel), 'utf8');
+
+/* ---------- L-10: lanternProofVerdict, every branch ---------- */
+const ctrl = src('renderer/controllers.js');
+{
+  const vStart = ctrl.indexOf('function lanternProofVerdict');
+  const vEnd = ctrl.indexOf('async function systemExitIp', vStart);
+  check('L-10 verdict extractable', vStart >= 0 && vEnd > vStart);
+  const verdict = eval(ctrl.slice(vStart, vEnd) + ';lanternProofVerdict');
+  check('L-10 fetch failed -> fail',
+    verdict({ fetchOk: false, baselineIp: '1.2.3.4', exitIp: null }).ok === false);
+  check('L-10 fetch ok but NO baseline -> fail by name (the L-10 hole)',
+    verdict({ fetchOk: true, baselineIp: null, exitIp: '5.6.7.8' }).ok === false &&
+    /direct exit IP could not be read/.test(verdict({ fetchOk: true, baselineIp: null, exitIp: '5.6.7.8' }).reason) &&
+    /Try connecting again/.test(verdict({ fetchOk: true, baselineIp: undefined, exitIp: '5.6.7.8' }).reason));
+  check('L-10 baseline but no exit IP -> fail',
+    verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: null }).ok === false);
+  check('L-10 exit == baseline (direct traffic) -> fail',
+    verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: '1.2.3.4' }).ok === false &&
+    /did not change/.test(verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: '1.2.3.4' }).reason));
+  check('L-10 exit changed + fetch ok -> pass',
+    verdict({ fetchOk: true, baselineIp: '1.2.3.4', exitIp: '5.6.7.8' }).ok === true);
+  check('L-10 empty verdict input -> fail, never pass',
+    verdict().ok === false && verdict({}).ok === false);
+  /* Baseline acquisition: retry once + second vendor, by source
+   * tripwire (the connect path itself needs the daemon). */
+  check('L-10 baseline retried once pre-connect',
+    /let baselineIp = await systemExitIp\(6000\);\s*\n\s*if \(!baselineIp && !this\._gen\.stale\(gen\)\) baselineIp = await systemExitIp\(6000\);/.test(ctrl));
+  check('L-10 no fetch-only pass text remains',
+    !ctrl.includes('no baseline exit IP to compare'));
+}
+
+/* ---------- L-10: systemExitIp two vendors (real code) ---------- */
+(async () => {
+  const sStart = ctrl.indexOf('async function systemExitIp');
+  const sEnd = ctrl.indexOf('const LANTERN_CONNECT_BUDGET_MS', sStart);
+  const calls = [];
+  let answers = [];
+  const sandbox = {
+    console,
+    EXIT_IP_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace',
+    EXIT_IP_FALLBACK_URL: 'https://api.ipify.org',
+    sleep: () => new Promise(r => setTimeout(r, 1)),
+    apiPost: async (url, body) => { calls.push(body.url); return answers.shift() || null; },
+  };
+  vm.createContext(sandbox);
+  vm.runInContext(ctrl.slice(sStart, sEnd), sandbox, { filename: 'systemExitIp.js' });
+  const systemExitIp = sandbox.systemExitIp;
+
+  calls.length = 0;
+  answers = [{ ok: true, text: 'fl=1\nip=9.9.9.9\nloc=DE\n' }];
+  check('L-10 vendor 1 trace IP parsed, vendor 2 not needed',
+    (await systemExitIp(6000)) === '9.9.9.9' && calls.length === 1, calls.join(','));
+
+  calls.length = 0;
+  answers = [{ ok: false }, { ok: true, text: '8.8.4.4\n' }];
+  check('L-10 vendor 1 fails -> vendor 2 bare IP parsed',
+    (await systemExitIp(6000)) === '8.8.4.4' && calls.length === 2 &&
+    calls[1] === 'https://api.ipify.org', calls.join(','));
+
+  calls.length = 0;
+  answers = [{ ok: false }, { ok: true, text: 'not-an-ip' }];
+  check('L-10 both vendors fail/garbage -> null (proof then fails by name)',
+    (await systemExitIp(6000)) === null && calls.length === 2);
+
+  /* ---------- L-5: plain restore resets omitted sections ---------- */
+  const profilesSandbox = { console, URL, URLSearchParams, TextDecoder, TextEncoder,
+    atob: s => Buffer.from(s, 'base64').toString('binary'),
+    btoa: s => Buffer.from(s, 'base64').toString('base64') };
+  profilesSandbox.window = profilesSandbox;
+  vm.createContext(profilesSandbox);
+  vm.runInContext(src('renderer/profiles.js'), profilesSandbox, { filename: 'profiles.js' });
+  const P = profilesSandbox.EmberProfiles;
+
+  const appSrc = src('renderer/app.js');
+  const bStart = appSrc.indexOf('/* ---------- backup / restore');
+  const bEnd = appSrc.indexOf('/* ---------- DPI Lab strategy scan');
+  check('L-5 backup section extractable', bStart >= 0 && bEnd > bStart);
+  const notes = [];
+  const confirms = [];
+  let store = null;
+  const ctx = {
+    console, URL, URLSearchParams, TextEncoder, TextDecoder,
+    btoa: s => Buffer.from(s, 'binary').toString('base64'),
+    atob: s => Buffer.from(s, 'base64').toString('binary'),
+    crypto: require('crypto').webcrypto,
+    EP: P,
+    ENGINES: ['v2ray', 'mozilla', 'lantern'],
+    window: {},
+    showSvcNote: m => notes.push(String(m)),
+    emberPrompt: async () => null,
+    emberConfirm: async (m) => { confirms.push(String(m)); return true; },
+    storeGet: async () => JSON.parse(JSON.stringify(store)),
+    storeSet: async (k, v) => { store[k] = v; return true; },
+    secretsGet: async () => null,
+    secretsListKeys: async () => ({ keys: [] }),
+    vaultPutMany: async () => ({ written: [], failed: [] }),
+    markInterruptedLanternSessions: () => {},
+    rehydrateProfileCredentials: async () => {},
+    render: () => {},
+    apiPost: async () => ({ ok: true }),
+  };
+  vm.createContext(ctx);
+  Object.defineProperty(ctx, 'store', { get: () => store, set: v => { store = v; } });
+  const dStart = appSrc.indexOf('const SETTING_DEFAULTS = {');
+  const dEnd = appSrc.indexOf('};', dStart) + 2;
+  vm.runInContext(appSrc.slice(dStart, dEnd), ctx, { filename: 'app-defaults.js' });
+  vm.runInContext(appSrc.slice(bStart, bEnd), ctx, { filename: 'app-backup.js' });
+  const B = vm.runInContext(
+    '({ applyBackupData, sanitizeRestoredStoreExtras })', ctx);
+
+  const oldStore = () => ({
+    version: 3, settings: {}, profiles: [{ id: 'old' }],
+    subscriptions: [{ id: 'old-sub', name: 'Old' }],
+    engineSettings: { secret: 'old' },
+    lantern: { privateServers: ['lantern://old'], selectedServer: 'old' },
+    lanternSessions: [{ startedAt: 1, exit: '6.6.6.6' }],
+    groups: ['OldGroup'], selectedEngine: 'v2ray', selectedProfileId: 'old',
+  });
+
+  /* The L-5 case: plain backup carrying only settings+profiles. */
+  store = oldStore(); notes.length = 0; confirms.length = 0;
+  await B.applyBackupData({ settings: {}, profiles: [] });
+  check('L-5 plain restore omitting sections clears old subscriptions',
+    Array.isArray(store.subscriptions) && store.subscriptions.length === 0,
+    JSON.stringify(store.subscriptions));
+  check('L-5 plain restore omitting sections clears engineSettings/lantern/sessions/groups',
+    JSON.stringify(store.engineSettings) === '{}' &&
+    JSON.stringify(store.lantern) === '{"privateServers":[],"selectedServer":null}' &&
+    Array.isArray(store.lanternSessions) && store.lanternSessions.length === 0 &&
+    Array.isArray(store.groups) && store.groups.length === 0,
+    JSON.stringify(store));
+  check('L-5 injected resets reported like present-key resets',
+    notes.some(n => /subscriptions/.test(n) && /engineSettings/.test(n) &&
+      /lantern/.test(n) && /lanternSessions/.test(n) && /plain backup/.test(n)),
+    notes.join(' | '));
+  check('L-5 confirm copy names engine and Lantern state',
+    confirms.some(c => /Replace ALL Ember data/.test(c) && /engine and Lantern state/.test(c)),
+    confirms.join(' | '));
+
+  /* Present-but-invalid subscriptions value resets the same way. */
+  store = oldStore();
+  await B.applyBackupData({ settings: {}, profiles: [], subscriptions: 'junk' });
+  check('L-5 plain restore with invalid subscriptions value clears old ones',
+    Array.isArray(store.subscriptions) && store.subscriptions.length === 0,
+    JSON.stringify(store.subscriptions));
+
+  /* Present valid subscriptions still restore (not blanket-wiped). */
+  store = oldStore();
+  await B.applyBackupData({ settings: {}, profiles: [],
+    subscriptions: [{ id: 'new-sub', name: 'New', autoUpdate: true }] });
+  check('L-5 plain restore keeps carried subscriptions, autoUpdate forced off',
+    store.subscriptions.length === 1 && store.subscriptions[0].id === 'new-sub' &&
+    store.subscriptions[0].autoUpdate === false,
+    JSON.stringify(store.subscriptions));
+
+  /* Pure-function lock: absent vs present reporting identical. */
+  const absent = {};
+  const absentForced = B.sanitizeRestoredStoreExtras(absent, [], { encrypted: false });
+  const present = { subscriptions: [], groups: [], engineSettings: { x: 1 },
+    lantern: { privateServers: ['lantern://x'], selectedServer: 'x' },
+    lanternSessions: [{ startedAt: 1 }] };
+  const presentForced = B.sanitizeRestoredStoreExtras(present, [], { encrypted: false });
+  check('L-5 absent sections injected + reported; present sections reset + reported',
+    JSON.stringify(absent.subscriptions) === '[]' &&
+    JSON.stringify(absent.engineSettings) === '{}' &&
+    absent.lantern.selectedServer === null && absent.lanternSessions.length === 0 &&
+    ['subscriptions', 'groups', 'engineSettings', 'lantern', 'lanternSessions']
+      .every(k => absentForced.includes(k)) &&
+    ['engineSettings', 'lantern', 'lanternSessions'].every(k => presentForced.includes(k)) &&
+    !JSON.stringify(present).includes('lantern://x'),
+    JSON.stringify({ absent, absentForced, presentForced }));
+
+  /* Encrypted restore keeps carried sections (passphrase = consent). */
+  const enc = { subscriptions: [{ id: 's' }], engineSettings: { a: 1 },
+    lantern: { privateServers: ['lantern://mine'], selectedServer: 'mine' },
+    lanternSessions: [{ startedAt: 2, exit: '1.1.1.1' }] };
+  B.sanitizeRestoredStoreExtras(enc, [], { encrypted: true });
+  check('L-5 encrypted restore keeps carried engineSettings/lantern/sessions',
+    enc.engineSettings.a === 1 && enc.lantern.selectedServer === 'mine' &&
+    enc.lanternSessions.length === 1 && enc.subscriptions.length === 1,
+    JSON.stringify(enc));
+
+  /* ---------- L-9: Mozilla delta locks (source tripwires) ---------- */
+  const dash = srcRepo('core/internal/service/dashboard.go');
+  const dashApi = srcRepo('core/internal/service/dashboard_api.go');
+  const dashTest = srcRepo('core/internal/service/dashboard_test.go');
+  check('L-9 upstream settings-reset endpoint ported (route + handler + ResetConnection caller)',
+    dash.includes('mux.HandleFunc("POST /api/settings/reset", s.handleSettingsReset)') &&
+    dashApi.includes('func (s *dashboardServer) handleSettingsReset') &&
+    dashApi.includes('config.ResetConnection(s.d.config())'));
+  check('L-9 upstream TestDashboardSettingsReset ported with it',
+    dashTest.includes('func TestDashboardSettingsReset(t *testing.T)') &&
+    dashTest.includes('"/api/settings/reset"'));
+  const moz = src('renderer/mozilla-arman-controller.js');
+  const templates = src('renderer/templates.json');
+  check('L-9 armanlife credited by name (controller text + Mozilla page eyebrow)',
+    moz.includes("MOZILLA_CREDIT_TEXT = 'Mozilla VPN engine by armanlife") &&
+    templates.includes('Firefox VPN &middot; armanlife'));
+  check('L-9 WARP/relay excisions stay documented in-tree (not silent drift)',
+    srcRepo('core/internal/service/network.go').includes('no WARP in this') &&
+    srcRepo('core/internal/service/relay_ech.go').includes('auto_relay.go itself stays excised'));
+
+  console.log('\nbuild2064-wd: ' + pass + ' pass, ' + fail + ' fail');
+  process.exit(fail ? 1 : 0);
+})().catch(e => { console.error(e); process.exit(1); });

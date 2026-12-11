@@ -4550,7 +4550,7 @@ async function exportBackup() {
   if (!r.ok) throw new Error(r.error || 'Backup export failed.');
   showSvcNote('Backup exported to ' + r.path + '. This plain backup contains the profile/subscription lists WITHOUT credentials: ' +
     'profile UUIDs/passwords/keys, share links, raw config text, subscription URLs, the WebDAV address/username, HWIDs, engine/Lantern state and session history are NOT included (they stay in the encrypted vault on this computer), ' +
-    'and neither are the LAN-sharing password or the app-lock PIN. Restoring a plain backup resets settings to safe defaults (only the server sort order is kept) and gives profiles that cannot connect until their links or subscriptions are re-imported. ' +
+    'and neither are the LAN-sharing password or the app-lock PIN. Restoring a plain backup replaces all Ember data: settings reset to safe defaults (only the server sort order is kept), engine/Lantern state and session history are cleared, and profiles cannot connect until their links or subscriptions are re-imported. ' +
     'For a complete copy that restores your settings as they were, use "Export encrypted backup" in the Backup & restore menu.');
 }
 /* --- encrypted complete backup (NEW-3) --- */
@@ -4795,12 +4795,26 @@ function sanitizeRestoredStoreExtras(clean, profiles, opts) {
     } else { delete clean.groups; forced.push('groups'); }
   }
   if (!encrypted) {
-    if ('engineSettings' in clean) { clean.engineSettings = {}; forced.push('engineSettings'); }
-    if ('lantern' in clean) {
-      clean.lantern = { privateServers: [], selectedServer: null };
-      forced.push('lantern');
-    }
-    if ('lanternSessions' in clean) { clean.lanternSessions = []; forced.push('lanternSessions'); }
+    /* BUILD 2064 (L-5): a plain restore replaces ALL Ember
+     * data, so sections the backup OMITS are reset too, not
+     * left as this machine's old ones. A plain export omits
+     * engineSettings/lantern/lanternSessions by construction
+     * (backupStrippedStore) and an old or crafted plain backup
+     * may omit subscriptions/groups — without the injected
+     * resets the pre-restore subscriptions, Lantern private
+     * servers, engine settings and session history survived a
+     * restore whose confirm promised to replace everything.
+     * Each injected reset is reported exactly like a
+     * present-key reset. (applyBackupData sanitizes
+     * subscriptions BEFORE this runs, so a present-but-invalid
+     * subscriptions value, already deleted there, lands here
+     * as absent and is reset the same way.) */
+    if (!('subscriptions' in clean)) { clean.subscriptions = []; forced.push('subscriptions'); }
+    if (!('groups' in clean)) { clean.groups = []; forced.push('groups'); }
+    clean.engineSettings = {}; forced.push('engineSettings');
+    clean.lantern = { privateServers: [], selectedServer: null };
+    forced.push('lantern');
+    clean.lanternSessions = []; forced.push('lanternSessions');
   } else {
     if ('engineSettings' in clean &&
         (!clean.engineSettings || typeof clean.engineSettings !== 'object' || Array.isArray(clean.engineSettings))) {
@@ -4876,7 +4890,6 @@ async function applyBackupData(data, opts) {
     else dropped++;
   }
   clean.profiles = profiles;
-  const extrasForced = sanitizeRestoredStoreExtras(clean, profiles, { encrypted: wasEncrypted });
   let subsAutoForcedOff = 0;
   if (clean.subscriptions !== undefined) {
     if (!Array.isArray(clean.subscriptions)) { dropped++; delete clean.subscriptions; }
@@ -4897,6 +4910,11 @@ async function applyBackupData(data, opts) {
       clean.subscriptions = subs;
     }
   }
+  /* BUILD 2064 (L-5): extras AFTER subscriptions, so a plain
+   * backup that omits subscriptions (or carries an invalid
+   * value, deleted above) gets the injected [] reset instead
+   * of leaving this machine's old subscriptions in place. */
+  const extrasForced = sanitizeRestoredStoreExtras(clean, profiles, { encrypted: wasEncrypted });
   /* BUILD 2063 (NEW-3): validate the encrypted backup's vault
    * section BEFORE transplanting — only cred:/suburl:/suburlfb:
    * string entries may enter this machine's vault; anything else
@@ -4917,7 +4935,7 @@ async function applyBackupData(data, opts) {
     if (listed && Array.isArray(listed.keys)) existingVaultKeys = new Set(listed.keys);
   } catch {}
   const missing = backupMissingReport(profiles, clean.subscriptions || [], vaultToWrite, existingVaultKeys);
-  if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions) with this backup?'))) return;
+  if (!(await emberConfirm('Replace ALL Ember data (settings, profiles, subscriptions, engine and Lantern state) with this backup?'))) return;
   for (const k of Object.keys(clean)) await storeSet(k, clean[k]);
   store = await storeGet();
   /* Vault entries land BEFORE rehydration so restored profiles
@@ -4954,11 +4972,17 @@ async function applyBackupData(data, opts) {
     note += ' ' + vaultWriteFailed + ' credential entr' + (vaultWriteFailed === 1 ? 'y' : 'ies') + ' from the backup could not be written to the vault — those profiles stay without credentials until re-imported.';
   }
   if (sanitized.forcedOff.length || extrasForced.length || subsAutoForcedOff) {
-    note += ' For safety these were restored to safe defaults (plain backup): ' +
+    /* BUILD 2064 (L-5 copy): the plain-backup wording only on a
+     * plain restore — an encrypted restore can also force a
+     * clamped value, and calling that a plain backup was false. */
+    note += (wasEncrypted
+      ? ' These values from the backup were not valid here and were reset to safe defaults: '
+      : ' For safety these were restored to safe defaults (plain backup): ') +
       sanitized.forcedOff.concat(extrasForced).join(', ') +
       (subsAutoForcedOff ? (sanitized.forcedOff.length || extrasForced.length ? ', ' : '') +
         'subscription auto-update (' + subsAutoForcedOff + ')' : '') +
-      ' — set them again in Settings if you want them. An encrypted backup restores your settings as they were.';
+      ' — set them again in Settings if you want them.' +
+      (wasEncrypted ? '' : ' An encrypted backup restores your settings as they were.');
   }
   note += ' The LAN-sharing password and app-lock PIN are never part of a backup and must be re-entered if you use them.';
   showSvcNote(note);
