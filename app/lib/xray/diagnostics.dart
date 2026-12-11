@@ -29,6 +29,20 @@ import 'dart:io';
 import 'scan_probes.dart';
 import 'xray_models.dart';
 
+/// 'YYYY-MM-DD HH:mm:ss' in local time — the journal
+/// and the diagnostics bundle's full-date stamp (build
+/// 2183, diag bundle F1: time-of-day alone cannot place
+/// a session in the owner's export — the 2026-12-11
+/// export's xray.log ended 00:48:45 while the failed
+/// sessions were 02:08/04:17, and nothing in the journal
+/// could say which day a line belonged to).
+String fullDateTime(int atMs) {
+  final t = DateTime.fromMillisecondsSinceEpoch(atMs);
+  String two(int v) => v.toString().padLeft(2, '0');
+  return '${t.year}-${two(t.month)}-${two(t.day)} '
+      '${two(t.hour)}:${two(t.minute)}:${two(t.second)}';
+}
+
 /// One journal line: when, from which feature, what happened,
 /// and (when known) whether it was good news.
 class DiagEntry {
@@ -47,11 +61,8 @@ class DiagEntry {
   final bool? ok;
 
   String get line {
-    final t = DateTime.fromMillisecondsSinceEpoch(atMs);
-    String two(int v) => v.toString().padLeft(2, '0');
     final mark = ok == null ? '·' : (ok! ? '✓' : '✗');
-    return '${two(t.hour)}:${two(t.minute)}:${two(t.second)} '
-        '$mark [$source] $text';
+    return '${fullDateTime(atMs)} $mark [$source] $text';
   }
 }
 
@@ -64,7 +75,21 @@ class DiagnosticsJournal {
 
   void Function(String line)? sink;
   final List<DiagEntry> _entries = [];
-  static const int capacity = 300;
+  // Build 2183 (diag bundle F8): the ring widens 300 →
+  // 600 — a long session's journal must still hold the
+  // session-start line and the blocked-alert line when
+  // the owner exports it hours later.
+  static const int capacity = 600;
+
+  /// Lines that must survive ring eviction (build 2183,
+  /// diag bundle F8): the connected-but-blocked alert is
+  /// the one line a later export must still hold even
+  /// after a long session filled the ring. Eviction drops
+  /// the oldest NON-pinned line first; only when every
+  /// line is pinned does the oldest go anyway, so the
+  /// ring stays bounded.
+  static bool _isPinned(DiagEntry e) =>
+      e.text.contains('Connected but blocked');
 
   List<DiagEntry> get entries => List.unmodifiable(_entries);
 
@@ -77,7 +102,8 @@ class DiagnosticsJournal {
     );
     _entries.add(entry);
     while (_entries.length > capacity) {
-      _entries.removeAt(0);
+      final i = _entries.indexWhere((e) => !_isPinned(e));
+      _entries.removeAt(i < 0 ? 0 : i);
     }
     try {
       sink?.call(entry.line);
@@ -132,12 +158,22 @@ Future<bool> socksPortAnswers(int port) async {
 /// password auth (method 2) and the subnegotiation runs before
 /// CONNECT. Empty credentials take the byte-identical noauth
 /// path of every earlier build.
+///
+/// [path] / [acceptAnyStatus] (build 2183, diag bundle F2):
+/// the live-tunnel per-domain probe asks a HEAD of '/' and
+/// counts ANY HTTP status line as an answer (the serviceCheck
+/// grading: a status line proves the service answered through
+/// the node; only silence counts as unreachable). The defaults
+/// keep the generate_204 + 204/200 shape the live-tunnel
+/// stage has always used.
 Future<int> socksDomainRequestMs(
   int port, {
   String host = 'connectivitycheck.gstatic.com',
   Duration timeout = const Duration(seconds: 8),
   String user = '',
   String pass = '',
+  String path = '/generate_204',
+  bool acceptAnyStatus = false,
 }) async {
   final sw = Stopwatch()..start();
   Socket? socket;
@@ -173,19 +209,47 @@ Future<int> socksDomainRequestMs(
     reply = await responses.next;
     if (reply.length < 2 || reply[0] != 5 || reply[1] != 0) return -1;
     s.add(
-      'HEAD /generate_204 HTTP/1.1\r\nHost: $host\r\n'
+      'HEAD $path HTTP/1.1\r\nHost: $host\r\n'
               'Connection: close\r\n\r\n'
           .codeUnits,
     );
     final head = String.fromCharCodes(await responses.next);
     if (!head.startsWith('HTTP/')) return -1;
     final code = int.tryParse(head.split(' ').elementAt(1)) ?? -1;
-    return (code == 204 || code == 200) ? sw.elapsedMilliseconds : -1;
+    final answered = code == 204 ||
+        code == 200 ||
+        (acceptAnyStatus && code >= 100 && code < 600);
+    return answered ? sw.elapsedMilliseconds : -1;
   } catch (_) {
     return -1;
   } finally {
     socket?.destroy();
   }
+}
+
+/// Build 2183 (diag bundle F2): the live-tunnel
+/// per-domain probe's hosts — the lighter HEAD set the
+/// audit asked for (YouTube, the video CDN behind it,
+/// Telegram, Google). Probed through the LIVE tunnel's
+/// own SOCKS, never a throwaway core: the live tunnel
+/// is the question, and a throwaway core answering would
+/// say nothing about it.
+const liveTunnelProbeHosts = <String>[
+  'www.youtube.com',
+  'googlevideo.com',
+  'www.telegram.org',
+  'www.google.com',
+];
+
+/// True when a live-tunnel probe diverged: some hosts
+/// answered and some did not (host → ms, -1 = no answer).
+/// All-answered and none-answered are NOT divergence —
+/// the first is healthy, the second is the total-proof
+/// path's case (the blocked alert), not this one.
+bool liveProbeHasDivergence(Map<String, int> msByHost) {
+  if (msByHost.isEmpty) return false;
+  final answered = msByHost.values.where((ms) => ms >= 0).length;
+  return answered > 0 && answered < msByHost.length;
 }
 
 /// Minimal stream queue for the SOCKS handshake above (the

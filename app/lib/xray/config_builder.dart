@@ -14,6 +14,7 @@ import 'dart:io' show InternetAddress;
 
 import 'anti_filter.dart';
 import 'config_mixins.dart';
+import '../smart_iran/smart_iran.dart';
 import 'iran_features_2147.dart';
 import 'dns_hosts.dart';
 import 'dnstt_args.dart';
@@ -2223,6 +2224,65 @@ void _stampServerNameResolve(
 /// profile is WireGuard and this list holds more than the
 /// profile itself, the outbound's peers are ALL of them —
 /// the multi-peer form of a .conf group (see wgGroupKey).
+/// Build 2183 (Smart Iran wiring): applies [smartIranInjectXray] to a
+/// finished tunnel/balancer config map and returns the injected map —
+/// or the input unchanged when [enabled] is false, so an OFF build is
+/// byte-identical to every earlier build. The injection inserts the
+/// Iran rules after the leading source rules, which displaces the
+/// config's own inboundTag-first rules (the stats-API rule, and the
+/// warp secondary-egress rule when present); those two are moved back
+/// to the front in their original order, so the "api rule stays
+/// first" and "warp exit rule is FIRST among the routing rules"
+/// invariants the config literal states still hold literally. A
+/// mixin that already routes .ir direct simply yields a duplicate
+/// rule to the same outbound (first-match, same target) — never a
+/// conflict; a mixin's own domainStrategy is kept by the injection's
+/// own guard (only null/empty/AsIs becomes IPIfNonMatch).
+Map<String, Object?> _applySmartIran(
+  Map<String, Object?> config, {
+  required bool enabled,
+  bool hasIranGeoFiles = false,
+}) {
+  if (!enabled) return config;
+  final injected = smartIranInjectXray(
+    config,
+    enabled: true,
+    hasIranGeoFiles: hasIranGeoFiles,
+  );
+  final routing = injected['routing'];
+  if (routing is Map) {
+    final rules = routing['rules'];
+    if (rules is List) {
+      bool isFirstRule(Object? r) {
+        if (r is! Map) return false;
+        final inbound = r['inboundTag'];
+        final outbound = r['outboundTag'];
+        if (inbound is List &&
+            inbound.length == 1 &&
+            inbound.first == 'api' &&
+            outbound == 'api') {
+          return true;
+        }
+        if (inbound is List &&
+            inbound.length == 1 &&
+            inbound.first == warpSecondaryTag &&
+            (outbound == warpExitTag || outbound == chainExitTag)) {
+          return true;
+        }
+        return false;
+      }
+
+      final first = <Object?>[];
+      final rest = <Object?>[];
+      for (final r in rules) {
+        (isFirstRule(r) ? first : rest).add(r);
+      }
+      if (first.isNotEmpty) routing['rules'] = [...first, ...rest];
+    }
+  }
+  return injected;
+}
+
 String buildTunnelConfig(
   Profile p,
   XraySettings s, {
@@ -2246,6 +2306,14 @@ String buildTunnelConfig(
   // false: off, the config is byte-identical to 2180's.
   bool sniffGuardFragment = false,
   bool sniffGuardQuicDecoy = false,
+  // Build 2183 (Smart Iran wiring): the saved switch
+  // (default false — OFF, the config is byte-identical to
+  // 2182's) and whether the core's asset dir holds the
+  // donor's iran_geosite.dat / iran_geoip.dat (false: the
+  // bundled v2fly geosite:category-ir / geoip:ir are used —
+  // the injection's own fallback; no such files ship yet).
+  bool smartIranEnabled = false,
+  bool smartIranGeoFiles = false,
 }) {
   // Build 2127 (H1): the Zapret desync chain, keyed on
   // the profile copy's runtime marker (see
@@ -2502,15 +2570,28 @@ String buildTunnelConfig(
     },
   };
   final mixins = mixinsFromStoredText(s.configMixins);
+  final Map<String, Object?> finalConfig;
   if (mixins != null) {
     // A JSON deep copy first: the literal above infers narrower
     // nested map types (Map<String, String>, Map<String, bool>),
     // and a mixin value assigned into one of those would throw.
     // The copy is all Map<String, dynamic>, so the merge is safe.
     final merged = jsonDecode(jsonEncode(config)) as Map<String, dynamic>;
-    return compactJson(applyConfigMixins(merged, mixins));
+    finalConfig = applyConfigMixins(merged, mixins);
+  } else {
+    finalConfig = config;
   }
-  return compactJson(config);
+  // Build 2183 (Smart Iran wiring): the injection runs on the
+  // finished map — after the mixins, so it always sees the
+  // final rules — and is skipped entirely when OFF, so the OFF
+  // build is byte-identical to every earlier build.
+  return compactJson(
+    _applySmartIran(
+      finalConfig,
+      enabled: smartIranEnabled,
+      hasIranGeoFiles: smartIranGeoFiles,
+    ),
+  );
 }
 
 /// The test config: one SOCKS inbound on port 0 — the native tester
@@ -2622,6 +2703,11 @@ String buildBalancerTunnelConfig(
   List<Profile> members,
   XraySettings s, {
   Map<String, List<String>> serverHostPins = const {},
+  // Build 2183 (Smart Iran wiring): the saved switch, same
+  // contract as [buildTunnelConfig] — OFF, the config is
+  // byte-identical to 2182's.
+  bool smartIranEnabled = false,
+  bool smartIranGeoFiles = false,
 }) {
   final outbounds = <Map<String, dynamic>>[];
   for (var i = 0; i < members.length; i++) {
@@ -2736,11 +2822,23 @@ String buildBalancerTunnelConfig(
     },
   };
   final mixins = mixinsFromStoredText(s.configMixins);
+  final Map<String, Object?> finalConfig;
   if (mixins != null) {
     final merged = jsonDecode(jsonEncode(config)) as Map<String, dynamic>;
-    return compactJson(applyConfigMixins(merged, mixins));
+    finalConfig = applyConfigMixins(merged, mixins);
+  } else {
+    finalConfig = config;
   }
-  return compactJson(config);
+  // Build 2183 (Smart Iran wiring): same as the tunnel config
+  // — the injection runs on the finished map and is skipped
+  // entirely when OFF.
+  return compactJson(
+    _applySmartIran(
+      finalConfig,
+      enabled: smartIranEnabled,
+      hasIranGeoFiles: smartIranGeoFiles,
+    ),
+  );
 }
 
 /// Build 2149 (owner expansion 2 — per-config

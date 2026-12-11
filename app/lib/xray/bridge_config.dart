@@ -30,6 +30,7 @@
 /// WireGuard/Tailscale connect through it; gate OFF = the
 /// Xray pipeline byte-identical to 2180.
 
+import '../smart_iran/smart_iran.dart';
 import 'xray_models.dart';
 
 /// The TUN interface the bridge service establishes — the
@@ -141,11 +142,28 @@ Map<String, dynamic> buildBridgeConfig(
   int mtu = 1500,
   List<String> includePackages = const [],
   List<String> excludePackages = const [],
+  // Build 2183 (Smart Iran wiring): the saved switch
+  // (default false — OFF, the config is byte-identical to
+  // 2182's). ON, the transport's own direct list —
+  // [smartIranTransportDirect] — rides the sing-box route
+  // rules as a domain_suffix rule to a direct outbound.
+  bool smartIranEnabled = false,
 }) {
   final error = bridgeConfigError(p);
   if (error != null) throw StateError(error);
   final tunMtu = XraySettings.clampTunnelMtu(mtu);
   final endpointTag = bridgeEndpointTag(p);
+  // Build 2183 (Smart Iran wiring): '*.ir' becomes the
+  // domain_suffix 'ir' — the bare-domain form the other
+  // sing-box emitters in this codebase use
+  // (singbox_config.dart, rule_builder_model.dart); sing-box
+  // suffix matching covers *.ir (and the bare TLD).
+  final smartIranDirect = smartIranTransportDirect(
+    enabled: smartIranEnabled,
+  );
+  final smartIranSuffixes = smartIranDirect
+      .map((d) => d.startsWith('*.') ? d.substring(2) : d)
+      .toList();
   // The include/exclude lists arrive already resolved by the
   // caller through [bridgePackageLists] (from
   // AndroidCore.appRouting()); exactly one is populated.
@@ -194,10 +212,27 @@ Map<String, dynamic> buildBridgeConfig(
     },
     'route': {
       'rules': [
+        // Build 2183 (Smart Iran wiring): the .ir rule rides
+        // before the catch-all, so Iranian names leave
+        // through the direct outbound instead of the endpoint.
+        if (smartIranSuffixes.isNotEmpty)
+          {
+            'action': 'route',
+            'domain_suffix': smartIranSuffixes,
+            'outbound': 'direct',
+          },
         {'action': 'route', 'outbound': endpointTag},
       ],
       'final': endpointTag,
     },
+    // Build 2183 (Smart Iran wiring): the direct outbound the
+    // rule above names — it must exist in the outbounds array
+    // or sing-box fails the config at startup. OFF, the key
+    // is absent entirely.
+    if (smartIranSuffixes.isNotEmpty)
+      'outbounds': [
+        {'type': 'direct', 'tag': 'direct'},
+      ],
   };
 }
 

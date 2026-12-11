@@ -10,6 +10,7 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show rootBundle;
 
+import '../app_info.dart';
 import '../atomic_json_store.dart';
 import '../core/android_core.dart';
 import '../core/poll_policy.dart';
@@ -21,6 +22,7 @@ import '../net/tcp_ping.dart';
 import '../psiphon/psiphon_platform.dart';
 import 'config_builder.dart';
 import 'diagnostics.dart';
+import 'effective_json.dart';
 import 'problem_report.dart';
 import 'dnscrypt_config.dart';
 import 'dnstt_args.dart';
@@ -41,6 +43,8 @@ import 'profile_codec.dart';
 import 'provider_dns.dart';
 import 'reconnect_policy.dart';
 import 'sandbox_test.dart';
+import 'session_freeze.dart';
+import 'sub_pipeline.dart';
 import 'scan_probes.dart';
 import 'shape_cache.dart';
 import 'shapes.dart';
@@ -50,6 +54,7 @@ import 'store_secrets.dart';
 import 'sudoku_config.dart';
 import 'hwid.dart';
 import '../regionhop/regionhop_client.dart';
+import '../smart_iran/smart_iran.dart';
 import '../urnetwork/urnetwork_client.dart';
 import 'balancer_pool.dart';
 import 'bridge_config.dart';
@@ -864,6 +869,25 @@ class XrayController extends ChangeNotifier {
   /// re-enters around it.
   int _blockedAlertFor = 0;
 
+  /// Build 2183 (diag bundle, per-session markers): the
+  /// sinceMs the session-start journal line was written
+  /// for (0 = none this process). Reset on every session
+  /// end, so the next session journals its own start.
+  int _sessionStartJournaledFor = 0;
+
+  /// Build 2183 (diag bundle G5): the sinceMs a
+  /// partial-block problem event was recorded for — one
+  /// event per session. The probe itself may re-run on
+  /// the re-proof cadence, but the day's journal gets one
+  /// event per session, not one per re-check.
+  int _partialBlockRecordedFor = 0;
+
+  /// Build 2183 (diag bundle F2): a live-tunnel
+  /// per-domain probe is running — a re-proof failure and
+  /// a manual Run Check tap share this one run instead of
+  /// stacking probes on the same tunnel.
+  bool _liveProbeInFlight = false;
+
   /// Build 2151 (item D): the connected-but-blocked
   /// alert. Called from the adopted-session proof in
   /// [refreshState] when that proof completes WITHOUT
@@ -962,6 +986,14 @@ class XrayController extends ChangeNotifier {
                     'is no longer shown as verified.',
                 ok: false,
               );
+              // Build 2183 (diag bundle F2): the re-proof
+              // failed — ask the live tunnel per domain
+              // before the evidence window closes, so the
+              // export can say WHICH services the tunnel
+              // still carries. The total-proof behaviour
+              // above is untouched; this only adds the
+              // per-domain lines.
+              unawaited(runLiveDomainProbe());
               notifyListeners();
             }
           })
@@ -1707,6 +1739,17 @@ class XrayController extends ChangeNotifier {
   String leakWarning = '';
   int _leakWarnedSinceMs = 0;
 
+  /// Build 2183 (leak baseline): the honest "no baseline
+  /// yet" note ('' = none). Set by [_leakCheckTick2161]
+  /// when the gate is on and a session runs but no direct
+  /// baseline exists — a fresh install, or the gate enabled
+  /// mid-session — so the check says it cannot compare
+  /// instead of silently returning. Shown on the Home chain
+  /// card below [leakWarning], in amber, never as a leak
+  /// alarm; cleared when a baseline lands or the session
+  /// ends.
+  String leakBaselineNote = '';
+
   /// Build 2181 (F4): sniff guard — the per-path learning
   /// store (in-memory for the app run; restored from
   /// settings.sniffGuardLearnedJson at load only when
@@ -2194,6 +2237,29 @@ class XrayController extends ChangeNotifier {
   Future<Directory> workDir() async {
     final coreDir = await AndroidCore.dataDir();
     return Directory('${File(coreDir).parent.path}/xray');
+  }
+
+  /// Build 2183 (Smart Iran wiring): the saved Smart Iran prefs
+  /// (the page's store, `<filesDir>/smart_iran.json`). A missing
+  /// or damaged store reads as defaults — OFF, no per-app
+  /// choices — never a throw, so a connect never fails on a
+  /// settings read. Read once per config build, never live
+  /// mid-session: a toggle takes effect at the next build
+  /// (connect / switch / watchdog rebuild).
+  Future<SmartIranPrefs> _loadSmartIranPrefs() async {
+    try {
+      final coreDir = await AndroidCore.dataDir();
+      final filesDir = File(coreDir).parent;
+      final prefs = SmartIranPrefs(
+        store: FileSmartIranStore(
+          File('${filesDir.path}/$kSmartIranStoreFile'),
+        ),
+      );
+      await prefs.load();
+      return prefs;
+    } catch (_) {
+      return SmartIranPrefs(store: MemorySmartIranStore());
+    }
   }
 
   // ---- daily problem report (build 2149, expansion 4) --
@@ -5078,6 +5144,63 @@ class XrayController extends ChangeNotifier {
     notifyListeners();
     // Build 2093: a refresh can rename, drop or re-id profiles.
     unawaited(syncLauncherShortcuts());
+    // Build 2183 (feature #7): the pipeline runs after the
+    // refresh, in the background — never blocks the refresh
+    // itself.
+    if (settings.subPipelineEnabled) {
+      unawaited(_runSubPipeline(sub));
+    }
+  }
+
+  /// Build 2183 (feature #7): the subscription update
+  /// pipeline — runs in the background after a refresh
+  /// (never blocks the refresh itself). Tests up to
+  /// [subPipelineTestCap] of the subscription's profiles,
+  /// then dedupes the fetch (keeps one copy, counts the
+  /// rest), deletes the dead, and sorts the survivors by
+  /// delay. Skipped while a delay scan is running (the
+  /// pool shares its cancel flag). The one-line report
+  /// lands on the subscription and in the journal.
+  Future<void> _runSubPipeline(Subscription sub) async {
+    if (!subscriptions.contains(sub)) return;
+    if (scanRunning) return;
+    final members = profilesOf(sub);
+    if (members.isEmpty) return;
+    final toTest = members.take(subPipelineTestCap).toList();
+    _scanCancel = false;
+    await _funnelPool(toTest, 4, (p) async {
+      await testDelay(p);
+    });
+    if (!subscriptions.contains(sub)) return;
+    final current = profilesOf(sub);
+    final testedIds = {for (final p in toTest) p.id};
+    final plan = planSubscriptionPipeline(
+      current,
+      testedIds: testedIds,
+      total: members.length,
+    );
+    final firstIndex = profiles.indexWhere(
+      (p) => p.subscriptionId == sub.id,
+    );
+    profiles.removeWhere((p) => p.subscriptionId == sub.id);
+    if (firstIndex >= 0) {
+      profiles.insertAll(
+        firstIndex.clamp(0, profiles.length),
+        plan.survivors,
+      );
+    } else {
+      profiles.addAll(plan.survivors);
+    }
+    sub.profileCount = plan.survivors.length;
+    sub.lastPipelineReport = plan.report.line;
+    diagnostics.add(
+      'subscription',
+      '${sub.name.isEmpty ? (Uri.tryParse(sub.url)?.host ?? 'a subscription') : sub.name}: '
+          '${plan.report.line}',
+      ok: true,
+    );
+    await _save();
+    notifyListeners();
   }
 
   /// Build 2095 (V2Ray journey audit #7): the counts are
@@ -6437,6 +6560,13 @@ class XrayController extends ChangeNotifier {
           // plainly in the journal (once per
           // session; the toggle gates it).
           journalBlockedAlert(sinceMs);
+          // Build 2183 (diag bundle F2): the adoption
+          // proof failed — ask the live tunnel per domain
+          // now, while the session is fresh, so the export
+          // carries the per-domain evidence the 2026-12-11
+          // export lacked. The blocked-alert behaviour
+          // above is untouched.
+          unawaited(runLiveDomainProbe());
         }
       }),
     );
@@ -6488,6 +6618,29 @@ class XrayController extends ChangeNotifier {
       }
       if (_connectedProfileId.isEmpty) {
         _connectedProfileId = selectedProfileId;
+      }
+      // Build 2183 (diag bundle, per-session markers):
+      // the session-start line — profile, subscription,
+      // core version and connect time — latched by
+      // sinceMs so a routine refresh never re-journals it.
+      // This is the line that lets the NEXT export name
+      // the exact session its xray.log segment belongs to
+      // (the 2026-12-11 export could not).
+      if (state.sinceMs != 0 &&
+          _sessionStartJournaledFor != state.sinceMs) {
+        _sessionStartJournaledFor = state.sinceMs;
+        final adopted = _profileById(_connectedProfileId);
+        final sub = adopted == null || adopted.subscriptionId.isEmpty
+            ? '—'
+            : adopted.subscriptionId;
+        final who = adopted == null
+            ? state.name
+            : '${adopted.name} (${adopted.id})';
+        diagnostics.add(
+          'connect',
+          'Session start — $who · sub $sub · core $xrayCoreVersion '
+              '· since ${fullDateTime(state.sinceMs)}',
+        );
       }
       // Build 2107 (verification iteration 2): restore the
       // watchdog stand-down for an adopted Lab-dialed
@@ -6638,13 +6791,21 @@ class XrayController extends ChangeNotifier {
       // Build 2161 (leak warnings): no session — the
       // warning clears and the direct baseline is kept
       // fresh for the next session's comparison.
-      if (leakWarning.isNotEmpty) {
+      if (leakWarning.isNotEmpty || leakBaselineNote.isNotEmpty) {
         leakWarning = '';
+        // Build 2183: the "no baseline yet" note ends with
+        // the session too; the next disconnect's capture
+        // (below) decides whether it ever comes back.
+        leakBaselineNote = '';
         notifyListeners();
       }
       _maybeCaptureLeakBaseline2161();
       _expectRunning = false;
       _connectedProfileId = '';
+      // Build 2183 (diag bundle): the session-start latch
+      // ends with the session, so the next session journals
+      // its own start line.
+      _sessionStartJournaledFor = 0;
       // Build 2107 (verification iteration 3): a session-end
       // path that bypasses _stopTunnel still ends the
       // Lab-dial state with the session.
@@ -7694,6 +7855,23 @@ class XrayController extends ChangeNotifier {
   /// Feature #2: this session's discovered MTU (0 = none).
   int _sessionMtuOverride = 0;
 
+  /// Build 2183 (features #3/#4): the lowered-MTU retry's
+  /// override (0 = none) and its arming flag — set by
+  /// [retryWithLoweredMtu], consumed by the next connect,
+  /// cleared by any later manual disconnect. The arming
+  /// flag is what lets the retry's own disconnect() keep
+  /// the override while every other disconnect clears it.
+  int _mtuRetryOverride = 0;
+  bool _mtuRetryArmed = false;
+
+  /// Build 2183 (feature #3): the last confirmed session
+  /// freeze ("session froze after N seconds"), or null
+  /// when no freeze has been confirmed this run. The
+  /// Diagnosis page renders it with the one-tap
+  /// lowered-MTU retry; a retry or a manual disconnect
+  /// clears it.
+  SessionFreezeFinding? lastFreezeFinding;
+
   /// Features #17/#21a: the housekeeping timer (see load()).
   Timer? _housekeepingTimer2147;
 
@@ -7761,6 +7939,35 @@ class XrayController extends ChangeNotifier {
       if (ok) break;
     }
     return pickMtuFromWalk(answered);
+  }
+
+  /// Build 2183 (features #3/#4): the one-tap lowered-MTU
+  /// retry for a frozen session — disconnects and
+  /// reconnects the same profile with the next MTU down
+  /// from the frozen session's MTU. No-op when no session
+  /// is running. The override is armed through the
+  /// disconnect (see disconnect()) and consumed by the
+  /// connect that follows; a later manual disconnect
+  /// clears it, so the retry never leaks into an
+  /// unrelated session.
+  Future<void> retryWithLoweredMtu() async {
+    if (!state.running) return;
+    final current = sessionProfile;
+    if (current == null) return;
+    final effective = _sessionMtuOverride > 0
+        ? _sessionMtuOverride
+        : settings.tunnelMtu;
+    final lowered = loweredMtuFor(effective);
+    _mtuRetryOverride = lowered;
+    _mtuRetryArmed = true;
+    diagnostics.add(
+      'mtu',
+      'Retrying with a lowered MTU ($lowered instead of $effective).',
+    );
+    lastFreezeFinding = null;
+    await disconnect();
+    _mtuRetryArmed = false;
+    await connect();
   }
 
   /// Feature #12: the stall failover — independent of the
@@ -8040,8 +8247,16 @@ class XrayController extends ChangeNotifier {
   /// (refreshState's dead branch): at most one read per
   /// 10 minutes, and only while the gate is on — off, the
   /// app makes no new network reads at all.
+  ///
+  /// Build 2183: the running guard — a capture attempted
+  /// while a session runs (gate enabled mid-session) must
+  /// NOT sample the tunnel exit as the "direct" baseline,
+  /// so it returns at once; the baseline is captured on
+  /// the next disconnect instead, and the Home card says
+  /// so meanwhile (see [leakBaselineNote]).
   void _maybeCaptureLeakBaseline2161() {
     if (!settings.leakWarnings || _leakBaselineFetching) return;
+    if (state.running) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (_directExitBaselineIp.isNotEmpty &&
         now - _directExitBaselineAtMs < 10 * 60 * 1000) {
@@ -8054,11 +8269,25 @@ class XrayController extends ChangeNotifier {
         if (ip.isNotEmpty && !state.running) {
           _directExitBaselineIp = ip;
           _directExitBaselineAtMs = DateTime.now().millisecondsSinceEpoch;
+          // Build 2183: a landed baseline clears the
+          // "no baseline yet" note it was standing in for.
+          if (leakBaselineNote.isNotEmpty) {
+            leakBaselineNote = '';
+            notifyListeners();
+          }
           unawaited(_save());
         }
       }),
     );
   }
+
+  /// Build 2183: the gate-enable-time capture — called
+  /// when the user turns leak warnings on (see the settings
+  /// toggle). Safe at any moment: [_maybeCaptureLeakBaseline2161]
+  /// no-ops while a session runs, and the "no baseline yet"
+  /// note covers the session instead until the next
+  /// disconnect captures one.
+  void captureLeakBaselineNow() => _maybeCaptureLeakBaseline2161();
 
   /// The per-tick leak comparison (the poll's running
   /// branch): the session's exit against the baseline.
@@ -8072,7 +8301,21 @@ class XrayController extends ChangeNotifier {
     // Xray session this controller drives.
     if (warpSession || awgSession) return;
     final info = exitInfo;
-    if (info == null || info.ip.isEmpty || _directExitBaselineIp.isEmpty) {
+    if (info == null || info.ip.isEmpty) {
+      return;
+    }
+    // Build 2183: no baseline — the check CANNOT compare,
+    // and it must say so on the Home card instead of
+    // silently returning (the fresh-install / mid-session
+    // gate-enable hole). Not a leak alarm: the note is
+    // amber, and it clears the moment a baseline lands.
+    if (_directExitBaselineIp.isEmpty) {
+      const note =
+          'No direct baseline yet — the leak check cannot compare this session. It is captured when no session runs.';
+      if (leakBaselineNote != note) {
+        leakBaselineNote = note;
+        notifyListeners();
+      }
       return;
     }
     final p = _profileById(_connectedProfileId);
@@ -8233,6 +8476,31 @@ class XrayController extends ChangeNotifier {
       );
       if (_wdProbeFails < 2) return;
       _wdProbeFails = 0;
+      // Build 2183 (feature #3): the confirmed freeze
+      // becomes a structured finding — "session froze after
+      // N seconds" — with the lowered-MTU retry as its next
+      // step. The Diagnosis page renders it with the
+      // one-tap retry; the journal keeps the plain words.
+      // (The W-DIAGBUNDLE export work is untouched — this
+      // is the user-facing diagnosis, not the bundle.)
+      final freeze = diagnoseSessionFreeze(
+        connectedAtMs: sample.sinceMs,
+        nowMs: nowMs,
+        uplinkAdvanced: true,
+        downlinkFlat: true,
+        stallSeconds: (nowMs - _wdStallSinceMs) ~/ 1000,
+        currentMtu: _sessionMtuOverride > 0
+            ? _sessionMtuOverride
+            : settings.tunnelMtu,
+      );
+      if (freeze != null) {
+        lastFreezeFinding = freeze;
+        diagnostics.add(
+          'watchdog',
+          '${freeze.title} — ${freeze.detail}',
+          ok: false,
+        );
+      }
       // Build 2096 (post-2095 audit L3): re-check the
       // master switch after the probe await — a user who
       // turned the watchdog OFF while the probe was in
@@ -8305,6 +8573,10 @@ class XrayController extends ChangeNotifier {
     }
     final p = _profileById(_connectedProfileId) ?? selected;
     if (p == null) return;
+    // Build 2183 (Smart Iran wiring): read once for this
+    // rebuild — both rotations below ride it, so a watchdog
+    // restart never silently drops the session's Iran rules.
+    final smartIranOn = (await _loadSmartIranPrefs()).enabled;
     final shapes = shapesFor(p);
     final idx = shapes.indexOf(_wdShape);
     if (idx < 0 || idx >= shapes.length - 1) {
@@ -8337,6 +8609,9 @@ class XrayController extends ChangeNotifier {
               _sessionSniffGuardFor2181(p).tlsFragment,
           sniffGuardQuicDecoy:
               _sessionSniffGuardFor2181(p).quicDecoy,
+          // Build 2183 (Smart Iran wiring): the rebuild keeps
+          // the session's Iran rules.
+          smartIranEnabled: smartIranOn,
           // Build 2105: the session's provider-DNS pins ride
           // every rotation (see _sessionProviderPins) — while
           // the feature is still on; a mid-session toggle-off
@@ -8387,6 +8662,9 @@ class XrayController extends ChangeNotifier {
             _sessionSniffGuardFor2181(p).tlsFragment,
         sniffGuardQuicDecoy:
             _sessionSniffGuardFor2181(p).quicDecoy,
+        // Build 2183 (Smart Iran wiring): the rebuild keeps
+        // the session's Iran rules.
+        smartIranEnabled: smartIranOn,
         // Build 2105: the session's provider-DNS pins ride
         // every rotation (see _sessionProviderPins) — while
         // the feature is still on; a mid-session toggle-off
@@ -8505,6 +8783,13 @@ class XrayController extends ChangeNotifier {
           '${stage.title} — ${stage.detail}',
           ok: stage.ok,
         );
+      }
+      // Build 2183 (diag bundle F2): the owner tapped Run
+      // Check on a live tunnel — the per-domain probe rides
+      // the same tunnel, one journal line per domain, so the
+      // tap itself produces the decidable evidence.
+      if (state.running) {
+        await runLiveDomainProbe();
       }
       // Build 2149 (expansion 4): a failed TLS-handshake
       // stage of the guided check is the day's handshake
@@ -9525,11 +9810,48 @@ class XrayController extends ChangeNotifier {
       only: routing.only,
       bypass: routing.bypass,
     );
+    // Build 2183 (Smart Iran wiring): the per-app layer on the
+    // bridge path — the saved outside list joins the TUN's
+    // exclude list (exclude mode), or is filtered out of the
+    // include list (only mode, via the prefs' own
+    // allowedFilter). A failure anywhere here leaves the
+    // stored routing lists untouched and Smart Iran off for
+    // this attempt — never a failed connect over it.
+    var bridgeLists = lists;
+    var bridgeSmartIran = false;
+    try {
+      final smartIranPrefs = await _loadSmartIranPrefs();
+      bridgeSmartIran = smartIranPrefs.enabled;
+      if (bridgeSmartIran) {
+        final installed = await AndroidCore.installedApps();
+        final outside = smartIranPrefs.outsideApps(
+          installed.map((a) => a.package),
+          ownPackage: 'com.ralysnd.ember',
+        );
+        if (outside.isNotEmpty) {
+          if (lists.include.isNotEmpty) {
+            bridgeLists = (
+              include: smartIranPrefs.allowedFilter(lists.include),
+              exclude: lists.exclude,
+            );
+          } else {
+            bridgeLists = (
+              include: lists.include,
+              exclude: {...lists.exclude, ...outside}.toList()..sort(),
+            );
+          }
+        }
+      }
+    } catch (_) {
+      bridgeSmartIran = false;
+      bridgeLists = lists;
+    }
     final config = buildBridgeConfig(
       p,
       mtu: settings.tunnelMtu,
-      includePackages: lists.include,
-      excludePackages: lists.exclude,
+      includePackages: bridgeLists.include,
+      excludePackages: bridgeLists.exclude,
+      smartIranEnabled: bridgeSmartIran,
     );
     final started = await BridgePlatform.start(
       jsonEncode(config),
@@ -9538,8 +9860,8 @@ class XrayController extends ChangeNotifier {
       killSwitch: settings.killSwitch,
       reuseTun: settings.tunReuseOnReconnect,
       mtu: settings.tunnelMtu,
-      includePackages: lists.include,
-      excludePackages: lists.exclude,
+      includePackages: bridgeLists.include,
+      excludePackages: bridgeLists.exclude,
     );
     if (!started) {
       final st = await BridgePlatform.state();
@@ -10800,6 +11122,10 @@ class XrayController extends ChangeNotifier {
         serverHostPins: _mergedServerPins(serverPins, pins),
         sniffGuardFragment: switchGuard2181.tlsFragment,
         sniffGuardQuicDecoy: switchGuard2181.quicDecoy,
+        // Build 2183 (Smart Iran wiring): the rotated session
+        // keeps the saved switch — read fresh here, so a
+        // toggle since the connect lands on the next switch.
+        smartIranEnabled: (await _loadSmartIranPrefs()).enabled,
       );
       // Build 2127 (H1): the Zapret proxy's flags are
       // per-candidate — a rotation whose dial needs a
@@ -11392,6 +11718,9 @@ class XrayController extends ChangeNotifier {
         shaped,
         settings,
         serverHostPins: pins,
+        // Build 2183 (Smart Iran wiring): the check borrows
+        // the real session's shape, Iran rules included.
+        smartIranEnabled: (await _loadSmartIranPrefs()).enabled,
       );
       await XrayPlatform.setOn(
         config: config,
@@ -12187,16 +12516,27 @@ class XrayController extends ChangeNotifier {
   // build); build 2065 adds only the scheduled half below and a
   // second entry point for the same action on the servers page.
 
-  /// Scheduled subscription health (build 2065, item 12): when the
-  /// owner enabled it and the interval has elapsed, re-test every
-  /// profile with the real funnel. Never runs while a tunnel is
-  /// up or a scan already runs. Returns true when a run started.
+  /// Scheduled subscription health (build 2065, item 12;
+  /// build 2183: scoped): when the owner enabled it and the
+  /// interval has elapsed, re-test the SELECTED profile's
+  /// subscription with the real funnel — the old no-arg
+  /// testAllDelays() over every profile was a global Test
+  /// All, removed by owner order (no Ping All / Test All,
+  /// per-subscription ping only). Never runs while a tunnel
+  /// is up or a scan already runs, and runs nothing with no
+  /// selection or a loose selected profile. Returns true
+  /// when a run started.
   Future<bool> maybeRunScheduledHealth() async {
     if (!settings.subHealthEnabled) return false;
     // Build 2095 (audit 2.6): a connect in flight is not
     // "idle" — the old gate read only state.running, which
     // stays false through the whole pre-start window.
     if (state.running || scanRunning || connecting) return false;
+    final subId = selected?.subscriptionId ?? '';
+    if (subId.isEmpty) return false;
+    final members =
+        profiles.where((p) => p.subscriptionId == subId).toList();
+    if (members.isEmpty) return false;
     final now = DateTime.now().millisecondsSinceEpoch;
     final due =
         settings.lastSubHealthAtMs +
@@ -12204,8 +12544,29 @@ class XrayController extends ChangeNotifier {
     if (now < due) return false;
     settings.lastSubHealthAtMs = now;
     await _save();
-    unawaited(testAllDelays());
+    unawaited(_runScopedHealth(members, subId));
     return true;
+  }
+
+  /// Build 2183: the scheduled health run's own completion —
+  /// the same Best/Last record the manual per-sub ping writes,
+  /// so the summary line never shows an older run as the
+  /// latest. A cancelled run records nothing.
+  Future<void> _runScopedHealth(List<Profile> members, String subId) async {
+    final cancelled = await testAllDelays(only: members);
+    if (cancelled) return;
+    Profile? best;
+    for (final p in members) {
+      if (p.delayMs >= 0 && (best == null || p.delayMs < best.delayMs)) {
+        best = p;
+      }
+    }
+    final sub = subscriptions.where((s) => s.id == subId).firstOrNull;
+    if (sub == null) return;
+    sub.lastPingMs = DateTime.now().millisecondsSinceEpoch;
+    sub.bestPingName = best?.displayName ?? '';
+    sub.bestPingMs = best?.delayMs ?? -1;
+    await _save();
   }
 
   /// Connects the selected profile. Throws a short message on
@@ -13738,6 +14099,19 @@ class XrayController extends ChangeNotifier {
         }
         checkAlive();
       }
+      // Build 2183 (features #3/#4): a lowered-MTU retry's
+      // override wins over both the discovery and the
+      // manual value for this session only.
+      if (_mtuRetryOverride > 0) {
+        _sessionMtuOverride = _mtuRetryOverride;
+        diagnostics.add(
+          'mtu',
+          'Lowered-MTU retry: this session runs at '
+              '$_mtuRetryOverride instead of '
+              '${settings.tunnelMtu}.',
+          ok: true,
+        );
+      }
       // Build 2147 (feature #5): Balancer mode — for an
       // opted-in subscription group on the plain path (no
       // underlay chain, no sidecar, no Lab zapret win), one
@@ -13766,6 +14140,11 @@ class XrayController extends ChangeNotifier {
               dialProfile.zapretStrategy.isNotEmpty,
         ),
       );
+      // Build 2183 (Smart Iran wiring): the saved switch, read
+      // once for this attempt — the balancer and the plain
+      // config below both ride it, so a Smart-Iran session
+      // never silently drops the rules on the balancer path.
+      final smartIranOn = (await _loadSmartIranPrefs()).enabled;
       String? balancerConfig;
       if (p.subscriptionId.isNotEmpty &&
           // Build 2162 (item 8): a gateway-mode profile's
@@ -13825,6 +14204,9 @@ class XrayController extends ChangeNotifier {
                   members,
                   settings,
                   serverHostPins: pins,
+                  // Build 2183 (Smart Iran wiring): the
+                  // balancer session keeps the saved switch.
+                  smartIranEnabled: smartIranOn,
                 );
             diagnostics.add(
               'connect',
@@ -13875,6 +14257,9 @@ class XrayController extends ChangeNotifier {
           ),
           _sessionProviderPins = await _providerDnsPins(dialProfile),
         ),
+        // Build 2183 (Smart Iran wiring): the saved switch,
+        // read once above for this attempt.
+        smartIranEnabled: smartIranOn,
       );
       checkAlive();
       // Build 2181 (F4): journal what the guard actually
@@ -14277,6 +14662,13 @@ class XrayController extends ChangeNotifier {
     // poll tick landing mid-stop can never schedule a retry.
     _expectRunning = false;
     _cancelReconnect();
+    // Build 2183 (features #3/#4): a manual disconnect
+    // ends the lowered-MTU retry's override and clears the
+    // freeze finding — unless this disconnect IS the
+    // retry's own stop (armed), which keeps the override
+    // for the reconnect that follows.
+    if (!_mtuRetryArmed) _mtuRetryOverride = 0;
+    lastFreezeFinding = null;
     _adaptiveFails = 0;
     _adaptiveSwitches = 0;
     _priorityRecoverySwitches2162 = 0; // W-1 cap budget reset.
@@ -14334,6 +14726,15 @@ class XrayController extends ChangeNotifier {
   }
 
   Future<void> _stopTunnel() async {
+    // Build 2183 (diag bundle, per-session markers): the
+    // session-end line — the journal's closing bracket for
+    // the start line refreshState wrote, so an export can
+    // bound the failed session's evidence. Captured up
+    // front: the id clears below, and the state re-read
+    // after the stop no longer carries the session.
+    final endingProfile = _profileById(_connectedProfileId);
+    final endingSinceMs = state.sinceMs;
+    final hadSession = state.running || endingProfile != null;
     // Build 2107 (verification iteration 2): the session-end
     // funnel clears the Lab-dial state, so the invariant
     // "the flag describes the live session" rests here and
@@ -14362,6 +14763,21 @@ class XrayController extends ChangeNotifier {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     state = await XrayPlatform.state();
+    // Build 2183 (diag bundle, per-session markers): the
+    // session-end line (see the capture at this method's
+    // head). The start/end latches end with the session,
+    // so the next session journals and records its own.
+    if (hadSession && endingSinceMs != 0) {
+      final who = endingProfile == null
+          ? 'session'
+          : '${endingProfile.name} (${endingProfile.id})';
+      diagnostics.add(
+        'connect',
+        'Session end — $who · started ${fullDateTime(endingSinceMs)}',
+      );
+    }
+    _sessionStartJournaledFor = 0;
+    _partialBlockRecordedFor = 0;
     // Build 2181 (F9): the session-end funnel ends a bridge
     // session too — whoever ended the session, the libbox
     // service stops and the flag clears, so a later session
@@ -15166,6 +15582,154 @@ class XrayController extends ChangeNotifier {
     return XrayPlatform.dnsPingDirect(servers);
   }
 
+  // ---- diagnostics bundle (build 2183) ---------------------
+
+  /// The session header (F1) the bundle leads with: app
+  /// + core versions, the session's profile and
+  /// subscription, the connect time, and the effective
+  /// settings that decide what the tunnel does (log level,
+  /// QUIC block, sniffing set, remote DNS, routing
+  /// preset). Everything a next export needs to place the
+  /// session — the 2026-12-11 export had none of it.
+  @visibleForTesting
+  String sessionHeaderText() {
+    final p = sessionProfile;
+    final sub = p == null || p.subscriptionId.isEmpty
+        ? '—'
+        : p.subscriptionId;
+    final who = p == null
+        ? (warpSession ? 'EmberWarp (no V2Ray profile)' : 'none')
+        : '${p.name} (${p.id})';
+    final since = state.sinceMs == 0
+        ? 'not connected'
+        : '${fullDateTime(state.sinceMs)} (sinceMs ${state.sinceMs})';
+    final b = StringBuffer()
+      ..writeln('Ember diagnostics — ${fullDateTime(DateTime.now().millisecondsSinceEpoch)}')
+      ..writeln(
+        'App $appVersion (build $appBuildNumber) · Xray core $xrayCoreVersion',
+      )
+      ..writeln('Session: $who · subscription $sub · connected $since')
+      ..writeln(
+        'Log level: ${settings.logLevel} · block QUIC: '
+        '${settings.blockQuic ? 'on' : 'off'} · sniffing: '
+        '${settings.sniffing ? 'on' : 'off'}'
+        ' (QUIC: ${settings.sniffQuic ? 'on' : 'off'}) · '
+        'remote DNS: ${settings.remoteDns} (${settings.remoteDnsProto}) · '
+        'routing: ${settings.routingPreset.name} '
+        '(wifi: ${settings.routingPresetWifi.name}, '
+        'mobile: ${settings.routingPresetMobile.name})',
+      );
+    return b.toString().trimRight();
+  }
+
+  /// The redacted effective config (F3) for the session's
+  /// profile (the connected profile, else the selection):
+  /// dns + routing + inbound sniffing only — outbounds
+  /// (addresses, SNI, keys) are never emitted (see
+  /// effective_json.dart's contract).
+  @visibleForTesting
+  String redactedEffectiveConfig() {
+    final p = sessionProfile;
+    if (p == null) return '(no profile connected or selected)';
+    try {
+      return redactedEffectiveConfigText(buildTunnelConfig(p, settings));
+    } catch (_) {
+      return '(effective config unavailable)';
+    }
+  }
+
+  /// The one-tap Share bundle (F6): the session header
+  /// (F1), the log viewer text (journal + xray.log tail +
+  /// xray.log.old — the per-session evidence), and the
+  /// redacted effective config (F3). User-initiated only:
+  /// the logs page's Share action is the only caller, and
+  /// nothing here touches the network.
+  Future<String> diagnosticsBundle() async {
+    final logs = await readLogs();
+    final b = StringBuffer()
+      ..writeln(sessionHeaderText())
+      ..writeln()
+      ..writeln(logs.trimRight())
+      ..writeln()
+      ..writeln('—— effective config (redacted) ——')
+      ..writeln(redactedEffectiveConfig());
+    return b.toString().trimRight();
+  }
+
+  /// The live-tunnel per-domain probe (F2): a HEAD of '/'
+  /// per [liveTunnelProbeHosts] host through the LIVE
+  /// tunnel's SOCKS — the live tunnel is the question, so
+  /// the throwaway-core serviceCheck is never used here.
+  /// One journal line per domain, so the export carries
+  /// the per-domain evidence the 2026-12-11 export
+  /// lacked. Returns host → ms (-1 = no answer). A no-op
+  /// when nothing is running or a probe is already in
+  /// flight. [probe] is the per-host measurer, for tests.
+  Future<Map<String, int>> runLiveDomainProbe({
+    Future<int> Function(int port, String host)? probe,
+  }) async {
+    if (_liveProbeInFlight || !state.running) return const {};
+    _liveProbeInFlight = true;
+    final sinceMs = state.sinceMs;
+    final results = <String, int>{};
+    try {
+      final measure =
+          probe ??
+          (int port, String host) => socksDomainRequestMs(
+            port,
+            host: host,
+            path: '/',
+            acceptAnyStatus: true,
+            user: _lanUser,
+            pass: _lanPass,
+          );
+      for (final host in liveTunnelProbeHosts) {
+        if (!state.running || state.sinceMs != sinceMs) break;
+        final ms = await measure(settings.socksPort, host);
+        results[host] = ms;
+        diagnostics.add(
+          'check',
+          ms >= 0
+              ? 'Live tunnel probe — $host answered in $ms ms.'
+              : 'Live tunnel probe — $host did not answer.',
+          ok: ms >= 0,
+        );
+      }
+      // G5: partial failure is its own evidence — some
+      // services answer through the live tunnel while
+      // others do not. The total-proof path (the blocked
+      // alert) is untouched: this fires on divergence
+      // only, and records one problem event per session.
+      if (liveProbeHasDivergence(results)) {
+        final answered = results.entries
+            .where((e) => e.value >= 0)
+            .map((e) => e.key)
+            .join(', ');
+        diagnostics.add(
+          'connect',
+          'connected-but-partially-blocked — the live tunnel '
+              'answers some services but not others '
+              '($answered answered).',
+          ok: false,
+        );
+        if (_partialBlockRecordedFor != sinceMs) {
+          _partialBlockRecordedFor = sinceMs;
+          recordProblem(
+            type: ProblemTypes.proofUnverified,
+            profile: _profileById(_connectedProfileId),
+            stage: 'live domain probe',
+            reason: 'the live tunnel answers some services but not others',
+          );
+        }
+      }
+      return results;
+    } catch (_) {
+      return results;
+    } finally {
+      _liveProbeInFlight = false;
+    }
+  }
+
   // ---- logs ---------------------------------------------------------------
 
   /// The tails of the core logs, newest content last. The
@@ -15176,7 +15740,7 @@ class XrayController extends ChangeNotifier {
   // freshness cache. The viewer polls every 2.5 s; up to
   // 2124 every poll re-read and re-decoded every log file
   // (~700 KB) even when nothing had written a byte.
-  // readLogs now stats the eleven source files first and
+  // readLogs now stats the twelve source files first and
   // returns the previously composed text when no file's
   // length or mtime moved; any change re-composes exactly
   // as before (the output for a given file state is
@@ -15188,6 +15752,11 @@ class XrayController extends ChangeNotifier {
     final paths = <String>[
       '${dir.path}/diagnostics.log',
       '${dir.path}/xray.log',
+      // Build 2183 (diag bundle, per-session xray.log):
+      // the rotation archive — a failed session's evidence
+      // survives here after the >1 MB rotation moves it
+      // out of xray.log, so the export can still reach it.
+      '${dir.path}/xray.log.old',
       '${dir.path}/tunlink.log',
       '${dir.path}/awg.log',
       '${dir.path}/awg-stderr.log',
@@ -15248,8 +15817,11 @@ class XrayController extends ChangeNotifier {
         // widens from 120 to 400 lines — with rotation now
         // keeping the newest 256 KB, a 120-line export
         // would still cut the evidence the file retained.
+        // Build 2183 (diag bundle F8): 400 → 800 — the
+        // journal ring widened to 600 and the per-session
+        // markers must survive the export tail too.
         out.writeln(
-          lines.skip(lines.length > 400 ? lines.length - 400 : 0).join('\n'),
+          lines.skip(lines.length > 800 ? lines.length - 800 : 0).join('\n'),
         );
       } else {
         out.writeln('(none yet)');
@@ -15275,7 +15847,15 @@ class XrayController extends ChangeNotifier {
     // a diagnostics paste taken after the retry must still
     // show it. (Clear leaves .old alone, like crash.log.old:
     // rotation archives are evidence, not clutter.)
-    for (final name in ['xray.log', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log']) {
+    // Build 2183 (diag bundle, per-session xray.log):
+    // xray.log.old joins too — the >1 MB rotation moves a
+    // failed session's evidence here, and the export must
+    // still reach it. Clear leaves it alone, like the
+    // other .old archives.
+    // Build 2183 (diag bundle F8): the per-file tail widens
+    // 64 KB → 128 KB, so the export keeps the evidence the
+    // rotation now retains.
+    for (final name in ['xray.log', 'xray.log.old', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log']) {
       // Build 2068: crash.log is the native crash recorder's
       // file and lives in filesDir itself, one level above
       // this engine's workDir — surfaced here too because this
@@ -15287,8 +15867,8 @@ class XrayController extends ChangeNotifier {
       try {
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          final tail = bytes.length > 64 * 1024
-              ? bytes.sublist(bytes.length - 64 * 1024)
+          final tail = bytes.length > 128 * 1024
+              ? bytes.sublist(bytes.length - 128 * 1024)
               : bytes;
           out.writeln(utf8.decode(tail, allowMalformed: true));
         } else {
@@ -15316,8 +15896,8 @@ class XrayController extends ChangeNotifier {
       try {
         if (await file.exists()) {
           final bytes = await file.readAsBytes();
-          final tail = bytes.length > 64 * 1024
-              ? bytes.sublist(bytes.length - 64 * 1024)
+          final tail = bytes.length > 128 * 1024
+              ? bytes.sublist(bytes.length - 128 * 1024)
               : bytes;
           out.writeln(utf8.decode(tail, allowMalformed: true));
         } else {

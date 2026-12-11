@@ -189,7 +189,7 @@ else:
 # fails — the APK-side checks above already cover the
 # packaging there.
 EXPECTED_AARS = {
-    'core.aar': 'd5d64dae432cd69553c8139b5bb5e9b7c614296ee3d30e170172357cc29def79',
+    'core.aar': 'c85408d9e53fa8e6a9b41329aeb611cc2271a10697a06bc03bcf1d1dd441935e',
     'libbox.aar': '9a519f119768380794eb30c69bb084df946175867411b30e07030b8850330e1b',
 }
 

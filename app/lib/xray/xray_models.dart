@@ -11,6 +11,17 @@ import 'smart_groups.dart';
 import 'sni_spoof.dart';
 import 'zapret_args.dart';
 
+/// The bundled Xray core's version (build 2183, diag
+/// bundle F7): the vendored libxray.so is patterniha's
+/// XTLS build — the same pin vless_encryption.dart and
+/// tls_cert_pin.dart already record. A PINNED constant,
+/// not a query: the core exposes no version call, and the
+/// packaged arm64 libxray.so's strings carry no plain
+/// version number (checked 2026-12-11), so the
+/// diagnostics header prints this pin and a core swap
+/// must update it with the binary. Never guessed.
+const xrayCoreVersion = 'XTLS v26.11.1 (patterniha/xray-core @ 12fd84e)';
+
 enum Protocol {
   vless,
   vmess,
@@ -1747,6 +1758,13 @@ class Subscription {
   String bestPingName;
   int bestPingMs;
 
+  /// Build 2183 (feature #7): the subscription update
+  /// pipeline's last one-line report for this subscription
+  /// ('' = never ran). Written by the pipeline run, read by
+  /// the subscription card / journal; a plain string, never
+  /// a config URL or credential.
+  String lastPipelineReport = '';
+
   Subscription({
     required this.id,
     this.name = '',
@@ -1827,6 +1845,7 @@ class Subscription {
     'lastPingMs': lastPingMs,
     'bestPingName': bestPingName,
     'bestPingMs': bestPingMs,
+    'lastPipelineReport': lastPipelineReport,
     'profileCount': profileCount,
     'autoUpdate': autoUpdate,
     'certPin': certPin,
@@ -1896,7 +1915,10 @@ class Subscription {
                     .cast<String, dynamic>(),
           }
         : const {},
-  );
+  )
+    // Build 2183 (feature #7): the pipeline's last report;
+    // a pre-2183 record has no key and loads as never ran.
+    ..lastPipelineReport = _storedStr(j, 'lastPipelineReport', '');
 }
 
 /// Reads a stored string map tolerantly (build 2051): only
@@ -2039,6 +2061,22 @@ const tlsFingerprintRotationSet = <String>[
   'firefox',
   'safari',
   'ios',
+];
+
+/// Build 2183 (feature #8 — source: Karing 1.2.26.2928):
+/// the per-profile TLS/uTLS fingerprint choices the
+/// profile editor offers: Chrome / Firefox / Safari / Edge.
+/// '' is not a choice here — an empty fingerprint means
+/// "no explicit fingerprint" (rotation or the core's
+/// default). The core's uTLS accepts all four names; the
+/// link parser already preserves `fp` from share links
+/// (link_parser.dart), so a link carrying fp=edge lands
+/// here verbatim instead of being dropped.
+const tlsFingerprintChoices = <String>[
+  'chrome',
+  'firefox',
+  'safari',
+  'edge',
 ];
 
 /// The fingerprint a connect should use for [profile] under the
@@ -3177,6 +3215,16 @@ class XraySettings {
   bool autoMtu = false;
   int autoMtuFound = 0;
 
+  /// Build 2183 (feature #7 — source: v2rayNG 2.3.15):
+  /// the subscription update pipeline — after each
+  /// refresh, one background task auto-tests the refreshed
+  /// profiles, auto-deletes the dead, auto-sorts by delay,
+  /// and dedupes the fetch (keeps one copy, counts the
+  /// rest). DEFAULT OFF: off, a refresh behaves exactly as
+  /// before. The last run's one-line report rides on the
+  /// subscription ([Subscription.lastPipelineReport]).
+  bool subPipelineEnabled = false;
+
   /// Feature #3: the DPI Lab probes its top candidates
   /// concurrently instead of sequentially (inside the Lab's
   /// own dpiLabEnabled gate).
@@ -3461,6 +3509,7 @@ class XraySettings {
     'l3BridgeEnabled': l3BridgeEnabled,
     'autoMtu': autoMtu,
     'autoMtuFound': autoMtuFound,
+    'subPipelineEnabled': subPipelineEnabled,
     'dpiLabRacing': dpiLabRacing,
     'sniScanEnabled': sniScanEnabled,
     'dailyProblemReport': dailyProblemReport,
@@ -3972,6 +4021,11 @@ class XraySettings {
     s.l3BridgeEnabled = _storedBool(j, 'l3BridgeEnabled', false);
     s.autoMtu = _storedBool(j, 'autoMtu', s.autoMtu);
     s.autoMtuFound = _storedInt(j, 'autoMtuFound', s.autoMtuFound);
+    s.subPipelineEnabled = _storedBool(
+      j,
+      'subPipelineEnabled',
+      s.subPipelineEnabled,
+    );
     s.dpiLabRacing = _storedBool(j, 'dpiLabRacing', s.dpiLabRacing);
     s.sniScanEnabled = _storedBool(j, 'sniScanEnabled', s.sniScanEnabled);
     s.dailyProblemReport = _storedBool(

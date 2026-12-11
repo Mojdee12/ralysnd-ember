@@ -370,3 +370,69 @@ String summarizeChangeValue(Object? value, {int maxLength = 120}) {
   if (text.length <= maxLength) return text;
   return '${text.substring(0, maxLength)}…';
 }
+
+/// Build 2183 (diag bundle F3): the redacted effective
+/// config for the diagnostics bundle — the `dns` and
+/// `routing` sections plus each inbound's `sniffing`,
+/// pretty-printed. The outbounds (addresses, SNI, keys)
+/// are never emitted at all, and a denylist scrub runs
+/// over the emitted sections as defence in depth, so a
+/// builder change that moved a secret into `dns` or
+/// `routing` still cannot leak it. The scrub keeps
+/// resolver addresses: a DNS server's address is the
+/// remote-DNS diagnostic value the session header
+/// already prints, not an outbound endpoint.
+/// Unparseable input yields a one-line note, never a
+/// throw: a diagnostics surface must not break on the
+/// thing it is diagnosing.
+const redactedConfigSecretKeys = <String>{
+  'password',
+  'uuid',
+  'privateKey',
+  'publicKey',
+  'psk',
+  'serverName',
+  'sni',
+  'token',
+  'secret',
+};
+
+Object? _scrubRedacted(Object? value) {
+  if (value is Map) {
+    return {
+      for (final e in value.entries)
+        e.key.toString(): redactedConfigSecretKeys.contains(e.key.toString())
+            ? '(redacted)'
+            : _scrubRedacted(e.value),
+    };
+  }
+  if (value is List) return [for (final v in value) _scrubRedacted(v)];
+  return value;
+}
+
+/// The redacted effective config text for a generated
+/// config string (the compact JSON `buildTunnelConfig`
+/// returns): `dns` + `routing` + inbound `sniffing`
+/// only, secrets scrubbed. See the contract above.
+String redactedEffectiveConfigText(String configJson) {
+  final full = decodeEffectiveConfig(configJson);
+  if (full == null) return '(effective config unavailable)';
+  final out = <String, dynamic>{};
+  if (full['dns'] is Map) out['dns'] = _scrubRedacted(full['dns']);
+  if (full['routing'] is Map) {
+    out['routing'] = _scrubRedacted(full['routing']);
+  }
+  final inbounds = full['inbounds'];
+  if (inbounds is List) {
+    final sniffing = [
+      for (final i in inbounds)
+        if (i is Map && i['sniffing'] is Map)
+          {'sniffing': _scrubRedacted(i['sniffing'])},
+    ];
+    if (sniffing.isNotEmpty) out['inbounds'] = sniffing;
+  }
+  if (out.isEmpty) {
+    return '(effective config has no dns/routing/sniffing sections)';
+  }
+  return const JsonEncoder.withIndent('  ').convert(out);
+}

@@ -888,7 +888,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get verboseLogsWarning =>
-      'Detailed logs record every destination you connect to.';
+      'گزارش‌های دقیق، همهٔ مقصدهایی را که به آن‌ها متصل می‌شوید ثبت می‌کنند.';
 
   @override
   String get webDashboard => 'داشبورد وب';
@@ -5251,7 +5251,7 @@ class AppLocalizationsFa extends AppLocalizations {
 
   @override
   String get emberMozillaBootstrapSharedRelayNoHost =>
-      'Shared relay: no relay host configured — the pool has no nodes yet.';
+      'رلهٔ مشترک: هیچ میزبان رله‌ای پیکربندی نشده است — استخر هنوز گرهی ندارد.';
 
   @override
   String get emberMozillaBootstrapSharedRelayToggle => 'رلهٔ مشترک Guardian';
