@@ -196,6 +196,11 @@ const S = {
    * (bypass); fetchLog records vendor reads vs connect. */
   disconnectPosts: 0, disconnectFail: false,
   adapterStatsQueue: null, exitDirect: false, fetchLog: [],
+  /* BUILD 2066 fix LM-1: disconnectScript actions consumed per
+   * disconnect POST ('hold-ok' / 'hold-fail' park the POST
+   * until disconnectReleases.shift()() is called, modelling a
+   * user disconnect racing the proof-fail teardown). */
+  disconnectScript: null, disconnectReleases: [],
 };
 function resetLanternFake() {
   S.calls = []; S.daemonRunning = true; S.vpnWord = 'disconnected';
@@ -203,6 +208,7 @@ function resetLanternFake() {
   S.connectPosts = 0; S.connectFlips = true; S.disconnectFlips = true; S.selected = null;
   S.disconnectPosts = 0; S.disconnectFail = false;
   S.adapterStatsQueue = null; S.exitDirect = false; S.fetchLog = [];
+  S.disconnectScript = null; S.disconnectReleases = [];
 }
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
@@ -240,7 +246,15 @@ async function svcImpl(method, params) {
       }
       if (p === '/vpn/disconnect') {
         S.disconnectPosts++;
-        if (S.disconnectFail) return { status: 500, body: JSON.stringify('disconnect failed') };
+        const action = (Array.isArray(S.disconnectScript) &&
+          S.disconnectScript.length) ? S.disconnectScript.shift() : null;
+        if (action === 'hold-ok' || action === 'hold-fail') {
+          await new Promise((resolve) => { S.disconnectReleases.push(resolve); });
+          if (action === 'hold-fail') return { status: 500, body: JSON.stringify('disconnect failed') };
+          if (S.disconnectFlips) S.vpnWord = 'disconnected';
+          return { status: 200, body: JSON.stringify({ ok: true }) };
+        }
+        if (action === 'fail' || S.disconnectFail) return { status: 500, body: JSON.stringify('disconnect failed') };
         if (S.disconnectFlips) S.vpnWord = 'disconnected';
         return { status: 200, body: JSON.stringify({ ok: true }) };
       }
@@ -295,6 +309,8 @@ async function partB() {
       lan._vpnWord = '';
       lan.proofAttempts = 0;
       lan._statsBase = null;
+      lan.connectBudgetMs = 4000; lan.disconnectBudgetMs = 2000;
+      lan.pollPauseMs = 20;
       EC.engineState.set('lantern', 'Idle');
       delete EC.unprovenAdoptions.lantern;
       wordHistory = [];
@@ -478,6 +494,7 @@ async function partB() {
     S.exitDirect = true;
     S.disconnectFail = true;
     lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400; // LM-1: teardown polls to budget expiry
     S.statusScript = ['disconnected', 'connected', 'connected'];
     let err12 = '';
     try { await lan.connect(); } catch (e) { err12 = e.message; }
@@ -505,20 +522,26 @@ async function partB() {
       err12b);
     /* R12c — disconnect POST fails AND status cannot be
      * re-read: may-still-be-up, NOT confirmed disconnected,
-     * last known word kept. */
+     * last known word kept. BUILD 2066 fix LM-1: the paint
+     * is Connected (may-live, last known word), never the
+     * old Failed-over-may-live. */
     reset();
     S.exitDirect = true;
     S.disconnectFail = true;
     lan.proofAttempts = 1;
-    S.statusScript = ['disconnected', 'connected', 'FAIL'];
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected',
+      ...Array(100).fill('FAIL')];
     let err12c = '';
     try { await lan.connect(); } catch (e) { err12c = e.message; }
     ok(/Disconnecting it FAILED/.test(err12c) &&
+       /could not be re-read/.test(err12c) &&
        /may still be up/.test(err12c) &&
        /NOT confirmed disconnected/.test(err12c) &&
        !/session was disconnected/.test(err12c) &&
-       word('lantern') === 'Failed' && lan._vpnWord === 'connected',
-      'L2066-R12c (A-L2) disconnect failure + unreadable status: may-still-be-up, no disconnected claim',
+       word('lantern') === 'Connected' && lan._vpnWord === 'connected' &&
+       lan.running === true && !wordHistory.includes('Failed'),
+      'L2066-R12c (A-L2+LM-1) disconnect failure + unreadable status: may-still-be-up, Connected may-live paint, no disconnected claim',
       err12c);
 
     /* R13 — BUILD 2066 A-L3: already connected + fieldless
@@ -546,8 +569,9 @@ async function partB() {
     try { await lan.connect(); } catch (e) { err13b = e.message; }
     ok(/bypassing/.test(err13b) &&
        /session was disconnected/.test(err13b) &&
-       word('lantern') === 'Failed' && S.disconnectPosts === 1,
-      'L2066-R13b (A-L3 NEG) valid idle counters still bypass-fail + disconnect (claim true)',
+       word('lantern') === 'Failed' && S.disconnectPosts === 1 &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R13b (A-L3 NEG) valid idle counters still bypass-fail + disconnect (claim true, daemon-confirmed)',
       err13b);
     /* R13c — decreasing counters (reset/wrap) are unavailable
      * evidence, not idle: inconclusive keep. */
@@ -570,6 +594,187 @@ async function partB() {
     ok(r13d && r13d.ok === true && r13d.unproven === true &&
        S.disconnectPosts === 0,
       'L2066-R13d (A-L3) partial stats: inconclusive keep, not bypass-fail');
+
+    /* R14 — BUILD 2066 fix LM-1: proof fails, disconnect POST
+     * RESOLVES, but the daemon stays connected. The old
+     * success branch claimed "session was disconnected" and
+     * painted Failed over the live tunnel with no re-read.
+     * Now the teardown poll decides: still connected paints
+     * Connected, error names the resolved-but-ineffective
+     * disconnect, no disconnected claim. */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFlips = false;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected'];
+    let err14 = '';
+    try { await lan.connect(); } catch (e) { err14 = e.message; }
+    ok(/did not take effect/.test(err14) &&
+       /still reports connected/.test(err14) &&
+       /NOT verified/.test(err14) &&
+       !/session was disconnected/.test(err14) &&
+       word('lantern') === 'Connected' && lan.running === true &&
+       S.disconnectPosts === 1 && !wordHistory.includes('Failed'),
+      'L2066-R14 (LM-1) disconnect resolves but daemon stays connected: no disconnected claim, Connected-over-live',
+      err14);
+    /* R14b — NEGATIVE control (false-fail guard): disconnect
+     * resolves, daemon word lags 'connected' for one poll,
+     * then 'disconnected'. Polling (not a single re-read)
+     * confirms down: Failed + the disconnected claim, one
+     * disconnect POST only (no re-disconnect on a stable
+     * teardown). */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFlips = false;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected',
+      'connected', 'disconnected'];
+    let err14b = '';
+    try { await lan.connect(); } catch (e) { err14b = e.message; }
+    ok(/session was disconnected/.test(err14b) &&
+       word('lantern') === 'Failed' && lan.running === false &&
+       lan._vpnWord === 'disconnected' && S.disconnectPosts === 1,
+      'L2066-R14b (LM-1 NEG) lagging daemon word then disconnected: poll confirms, claim true, no false still-up',
+      err14b);
+
+    /* R15 — LM-1 floating connect re-up: the connect POST is
+     * still in flight when proof fails and disconnect flips
+     * the daemon down; the connect POST then settles and
+     * re-ups the tunnel. Teardown must not paint Failed
+     * before settlement, must see the re-up, disconnect
+     * again, and only then claim disconnected. */
+    reset();
+    S.exitDirect = true;
+    S.holdConnect = true;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 3000;
+    S.statusScript = ['disconnected', 'connected'];
+    const settled15 = lan.connect().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    await sleep(100); // teardown polling 'disconnected', connect floating
+    const mid15 = word('lantern');
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease(); // settles + re-ups
+    const err15 = await settled15;
+    ok(mid15 !== 'Failed' && !!err15 &&
+       /session was disconnected/.test(err15.message) &&
+       word('lantern') === 'Failed' && S.disconnectPosts === 2 &&
+       S.vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R15 (LM-1) floating connect re-up after disconnect: re-disconnected, Failed only after daemon-confirmed down',
+      (err15 && err15.message) + ' posts=' + S.disconnectPosts);
+    /* R16 — floating connect never settles inside the
+     * teardown budget, daemon down for now: NOT confirmed,
+     * may-come-back-up, paint Connecting (outer catch must
+     * not flatten it to Failed). */
+    reset();
+    S.exitDirect = true;
+    S.holdConnect = true;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected'];
+    let err16 = '';
+    try { await lan.connect(); } catch (e) { err16 = e.message; }
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    await sleep(50);
+    ok(/still in flight/.test(err16) &&
+       /may still come back up/.test(err16) &&
+       /NOT confirmed disconnected/.test(err16) &&
+       !/session was disconnected/.test(err16) &&
+       word('lantern') === 'Connecting' && S.disconnectPosts === 1,
+      'L2066-R16 (LM-1) connect call unsettled at budget expiry: unconfirmed Connecting paint, never Failed-over-may-re-up',
+      err16);
+
+    /* R17 — LM-1 gen guard, SUCCESS branch: user disconnect
+     * lands while the proof-fail disconnect POST is held;
+     * the held POST then resolves ok. The stale attempt
+     * settles cancelled and must not overwrite the user's
+     * Idle with Failed (nor the catch with Idle-over-newer
+     * paint — Idle here is the user disconnect's own). */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.disconnectScript = ['hold-ok'];
+    S.statusScript = ['disconnected', 'connected'];
+    const settled17 = lan.connect().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    const d17 = await lan.disconnect();
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const err17 = await settled17;
+    ok(!!err17 && err17.cancelled === true && d17 && d17.ok === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Failed'),
+      'L2066-R17 (LM-1) user disconnect during held proof-fail disconnect (success): cancelled, Idle preserved, no Failed overwrite',
+      err17 && err17.message);
+    /* R18 — LM-1 gen guard, FAILURE branch: same race, the
+     * held POST then fails. Still cancelled, Idle preserved,
+     * no Connected/Failed overwrite from the stale branch. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.disconnectScript = ['hold-fail'];
+    S.statusScript = ['disconnected', 'connected'];
+    const settled18 = lan.connect().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    const d18 = await lan.disconnect();
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const err18 = await settled18;
+    ok(!!err18 && err18.cancelled === true && d18 && d18.ok === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Failed') &&
+       !wordHistory.includes('Connected'),
+      'L2066-R18 (LM-1) user disconnect during held proof-fail disconnect (failure): cancelled, Idle preserved, no overwrite',
+      err18 && err18.message);
+
+    /* R19 — LM-1 unknown-branch paints: 'connecting' paints
+     * Connecting (keepLanternWord stops the catch flattening
+     * it to Failed); an unknown daemon word paints Connected
+     * may-live; only the daemon's own 'error' paints Failed.
+     * All three: may-still-be-up, NOT confirmed. */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFail = true;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected',
+      ...Array(100).fill('connecting')];
+    let err19 = '';
+    try { await lan.connect(); } catch (e) { err19 = e.message; }
+    ok(/daemon reports "connecting"/.test(err19) &&
+       /may still be up/.test(err19) &&
+       /NOT confirmed disconnected/.test(err19) &&
+       word('lantern') === 'Connecting',
+      'L2066-R19 (LM-1) teardown word connecting: Connecting paint kept, may-still-be-up',
+      err19);
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected',
+      ...Array(100).fill('weirdword')];
+    let err19b = '';
+    try { await lan.connect(); } catch (e) { err19b = e.message; }
+    ok(/could not be confirmed/.test(err19b) &&
+       /daemon reports "unknown"/.test(err19b) &&
+       /may still be up/.test(err19b) &&
+       !/session was disconnected/.test(err19b) &&
+       word('lantern') === 'Connected' &&
+       !wordHistory.includes('Failed'),
+      'L2066-R19b (LM-1) teardown word unknown: Connected may-live paint, never Failed-over-may-live',
+      err19b);
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected', 'connected',
+      ...Array(100).fill('error')];
+    let err19c = '';
+    try { await lan.connect(); } catch (e) { err19c = e.message; }
+    ok(/daemon reports "error"/.test(err19c) &&
+       /may still be up/.test(err19c) &&
+       /NOT confirmed disconnected/.test(err19c) &&
+       word('lantern') === 'Failed',
+      'L2066-R19c (LM-1 NEG) teardown word error: Failed is the daemon word paint, still NOT confirmed',
+      err19c);
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}

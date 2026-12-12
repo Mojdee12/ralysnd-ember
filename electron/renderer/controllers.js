@@ -1822,49 +1822,157 @@ class LanternEngine {
                * Failed-over-live) with the proof failure and
                * the disconnect failure both named; unknown
                * keeps the last known word and says the
-               * session may still be up. */
+               * session may still be up.
+               * BUILD 2066 fix LM-1 (adversarial): the SUCCESS
+               * branch had the same hole — a disconnect POST
+               * resolving set the word to disconnected and
+               * painted Failed with no re-read, while the
+               * daemon could stay connected or the still-
+               * floating connect POST could settle afterwards
+               * and re-up the tunnel under Failed. Both
+               * branches now share the daemon's own disconnect
+               * contract (_disconnectImpl: the poll decides,
+               * a call's fate does not): poll the daemon word
+               * within the disconnect budget and claim
+               * disconnected ONLY on an observed 'disconnected'
+               * read that STARTED after the floating connect
+               * call had settled (a read begun before
+               * settlement may predate its re-up). A re-up
+               * (connected/connecting/restarting after a
+               * disconnected read) is disconnected again
+               * (capped) and polling continues, so Failed is
+               * never painted over a session this attempt can
+               * still see coming back. Every await is
+               * gen-guarded in BOTH branches: a user
+               * disconnect (gen bump) during teardown owns
+               * the paint and this attempt settles cancelled
+               * without overwriting it. Unconfirmed outcomes
+               * paint the may-live truth (Connected for
+               * unreadable/unknown — the last known word was
+               * connected; Connecting/Disconnecting/
+               * Reconnecting for those daemon words; Failed
+               * only for the daemon's own 'error'), never
+               * Failed-over-may-live, and keepLanternWord
+               * stops the outer catch flattening that paint
+               * back to Failed. */
+              // The budget clock starts before the POST, as in
+              // _disconnectImpl — a slow disconnect call eats
+              // the same budget the poll then spends.
+              const teardownDeadline = Date.now() +
+                (this.disconnectBudgetMs || LANTERN_DISCONNECT_BUDGET_MS);
               let disconnectErr = null;
               await this.call('POST', '/vpn/disconnect', {})
                 .catch(e => { disconnectErr = e; });
-              if (!disconnectErr) {
-                this._vpnWord = 'disconnected';
-                engineState.set('lantern', 'Failed');
-                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
-                  proof.reason + '). The session was disconnected instead of showing Connected.');
+              if (disconnectErr) {
+                shellLogSvc('shell lantern proof-fail disconnect FAILED: ' +
+                  String((disconnectErr && disconnectErr.message) || disconnectErr));
               }
-              const disconnectMsg = String(
-                (disconnectErr && disconnectErr.message) || disconnectErr);
-              shellLogSvc('shell lantern proof-fail disconnect FAILED: ' +
-                disconnectMsg);
               let afterWord = '';
-              try { afterWord = await this._statusWord(); } catch { afterWord = ''; }
+              let sawDisconnected = false;
+              let redisconnects = 0;
+              let confirmedDown = false;
+              for (;;) {
+                if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
+                const settledAtReadStart = connectSettled;
+                try { afterWord = await this._statusWord(); } catch { afterWord = ''; }
+                if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
+                if (afterWord === 'disconnected') {
+                  sawDisconnected = true;
+                  if (settledAtReadStart) { confirmedDown = true; break; }
+                  // The floating connect call may still re-up
+                  // the tunnel: keep polling until it settles
+                  // (a fresh disconnected read then confirms)
+                  // or the budget expires unconfirmed.
+                } else if (sawDisconnected && redisconnects < 3 &&
+                    (afterWord === 'connected' || afterWord === 'connecting' ||
+                     afterWord === 'restarting')) {
+                  // Re-up after a disconnected read: disconnect
+                  // again rather than painting Failed over it.
+                  redisconnects++;
+                  sawDisconnected = false;
+                  shellLogSvc('shell lantern proof-fail teardown: daemon ' +
+                    're-upped to "' + afterWord + '" after a disconnected ' +
+                    'read — disconnecting again (' + redisconnects + ')');
+                  if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
+                  let reErr = null;
+                  await this.call('POST', '/vpn/disconnect', {})
+                    .catch(e => { reErr = e; });
+                  if (reErr) {
+                    shellLogSvc('shell lantern proof-fail re-disconnect FAILED: ' +
+                      String((reErr && reErr.message) || reErr));
+                    if (!disconnectErr) disconnectErr = reErr;
+                  }
+                  if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
+                }
+                if (Date.now() >= teardownDeadline) break;
+                await sleep(Math.min(pause,
+                  Math.max(0, teardownDeadline - Date.now())));
+              }
               if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
-              if (afterWord === 'disconnected') {
+              const disconnectMsg = disconnectErr ? String(
+                (disconnectErr && disconnectErr.message) || disconnectErr) : '';
+              const proofClause = 'Lantern reported connected, but traffic ' +
+                'was not proven through its tunnel (' + proof.reason + '). ';
+              if (confirmedDown) {
+                // Observed 'disconnected', connect call settled:
+                // the disconnected claim is daemon-sourced.
                 this._vpnWord = 'disconnected';
                 engineState.set('lantern', 'Failed');
-                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
-                  proof.reason + '). The disconnect call failed (' +
-                  disconnectMsg + '), but the daemon now reports ' +
-                  'disconnected, so the session is down.');
+                throw new Error(proofClause + (disconnectErr
+                  ? 'The disconnect call failed (' + disconnectMsg +
+                    '), but the daemon now reports disconnected, so ' +
+                    'the session is down.'
+                  : 'The session was disconnected instead of showing Connected.'));
               }
               if (afterWord === 'connected') {
                 engineState.set('lantern', 'Connected');
-                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
-                  proof.reason + '). Disconnecting it FAILED (' +
-                  disconnectMsg + ') and the daemon still reports ' +
-                  'connected — the session is still up and its traffic ' +
-                  'is NOT verified. Disconnect it before relying on it.');
+                throw new Error(proofClause + (disconnectErr
+                  ? 'Disconnecting it FAILED (' + disconnectMsg + ') and ' +
+                    'the daemon still reports connected'
+                  : 'Disconnecting it did not take effect: the disconnect ' +
+                    'call resolved, but the daemon still reports connected') +
+                  ' — the session is still up and its traffic is NOT ' +
+                  'verified. Disconnect it before relying on it.');
               }
-              engineState.set('lantern', 'Failed');
-              throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
-                proof.reason + '). Disconnecting it FAILED (' +
-                disconnectMsg + ') and ' + (afterWord
-                  ? 'the daemon reports "' +
-                    (['connecting', 'disconnecting', 'restarting', 'error']
-                      .includes(afterWord) ? afterWord : 'unknown') + '"'
-                  : 'its status could not be re-read') +
-                ', so the session may still be up — it was NOT ' +
-                'confirmed disconnected.');
+              // Unconfirmed: paint the may-live truth, never
+              // Failed-over-may-live (the daemon's own 'error'
+              // word excepted — Failed IS its paint).
+              let paint, stateClause, mayClause;
+              if (afterWord === 'disconnected') {
+                // Down for now, but the floating connect call
+                // never settled inside the budget.
+                paint = 'Connecting';
+                stateClause = 'the daemon reports disconnected, but the ' +
+                  'original connect call is still in flight';
+                mayClause = 'the session may still come back up';
+              } else if (afterWord === 'connecting' ||
+                  afterWord === 'disconnecting' || afterWord === 'restarting') {
+                paint = lanternPaintWord(afterWord);
+                stateClause = 'the daemon reports "' + afterWord + '"';
+                mayClause = 'the session may still be up';
+              } else if (afterWord === 'error') {
+                paint = 'Failed';
+                stateClause = 'the daemon reports "error"';
+                mayClause = 'the session may still be up';
+              } else {
+                // Unreadable / unknown word: the last known
+                // daemon word was 'connected', so Connected is
+                // the honest may-live paint (F-17).
+                paint = 'Connected';
+                stateClause = afterWord
+                  ? 'the daemon reports "unknown"'
+                  : 'its status could not be re-read';
+                mayClause = 'the session may still be up';
+              }
+              engineState.set('lantern', paint);
+              const unconfirmed = new Error(proofClause + (disconnectErr
+                ? 'Disconnecting it FAILED (' + disconnectMsg + ') and '
+                : 'Disconnecting it could not be confirmed: the ' +
+                  'disconnect call resolved, but ') +
+                stateClause + ', so ' + mayClause + ' — it was NOT ' +
+                'confirmed disconnected. Disconnect it before relying on it.');
+              unconfirmed.keepLanternWord = true;
+              throw unconfirmed;
             }
             shellLogSvc('shell lantern proof ok: ' + proof.reason);
             const proofStats = await svc('lantern.adapterStats', {}).catch(() => null);
@@ -1896,8 +2004,22 @@ class LanternEngine {
       throw new Error('Lantern did not connect within ' + Math.round(budget / 1000) +
         ' s (the daemon last reported "' + (lastWord || 'no status') + '").');
     } catch (e) {
-      if (e && e.cancelled) { engineState.set('lantern', 'Idle'); throw e; }
-      if (!isConnectedWord(engineState.get('lantern'))) engineState.set('lantern', 'Failed');
+      /* BUILD 2066 fix LM-1: a cancelled attempt is stale by
+       * construction (a user disconnect or a newer connect
+       * bumped the gen and owns the paint) — painting Idle
+       * here overwrote Stopping/Connecting/Connected with a
+       * word this generation no longer owns. Idle only if
+       * this generation is somehow still current. Likewise
+       * keepLanternWord (proof-fail teardown's honest
+       * may-live paint) must not be flattened to Failed. */
+      if (e && e.cancelled) {
+        if (!this._gen.stale(gen)) engineState.set('lantern', 'Idle');
+        throw e;
+      }
+      if (!(e && e.keepLanternWord) &&
+          !isConnectedWord(engineState.get('lantern'))) {
+        engineState.set('lantern', 'Failed');
+      }
       throw e;
     }
   }
