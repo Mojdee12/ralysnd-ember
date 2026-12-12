@@ -124,8 +124,15 @@ async function bridgeArgs(perApp) {
     (ctrl.match(/perApp:/g) || []).length >= 2);
   check('H-6 Lantern proof verdict: unchanged exit IP fails',
     ctrl.includes('the exit IP did not change'));
-  check('H-6 Connected stamped only after proof [2064 M-2R: dual-family baselineIps]',
-    /const proof = await this\._trafficProof\(baselineIps, gen\);[\s\S]{0,900}engineState\.set\('lantern', 'Connected'\)/.test(ctrl) &&
+  /* BUILD 2067 re-pin (sweep fail): A2-H1 inserted gen
+   * rechecks + rationale between the proof await and the
+   * first Connected stamp (distance 900 -> 1457 chars) —
+   * stale shape lock, not a regression. Re-pinned WITHOUT
+   * weakening: window widened AND a stale-gen recheck is
+   * now required between proof return and the stamp. */
+  check('H-6 Connected stamped only after proof [2064 M-2R: dual-family baselineIps; 2067 A2-H1 re-pin]',
+    /const proof = await this\._trafficProof\(baselineIps, gen\);[\s\S]{0,2000}engineState\.set\('lantern', 'Connected'\)/.test(ctrl) &&
+    /await this\._trafficProof\(baselineIps, gen\);[\s\S]{0,2000}if \(this\._gen\.stale\(gen\)\) throw connectCancelledError\('Lantern'\);[\s\S]{0,2000}engineState\.set\('lantern', 'Connected'\)/.test(ctrl) &&
     ctrl.indexOf("engineState.set('lantern', 'Connected')") > ctrl.indexOf('await this._trafficProof(baselineIps, gen)'));
   /* BUILD 2066 re-pin (sweep1 fail, HC): the old lock was a
    * bare substring ('traffic was not proven through its
