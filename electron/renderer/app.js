@@ -2400,23 +2400,58 @@ async function startV2rayDonorFace() {
    * user's session, borrowed, never owned/stopped by the
    * handoff; if it settles dead the spawn below proceeds;
    * if it is still in flight at the bound, refuse honestly
-   * instead of spawning a second core. */
-  const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);
-  if (activeFaces.length) {
-    const ops = [];
-    for (const face of activeFaces) {
-      if (face._unsettledOps) ops.push(...face._unsettledOps);
-    }
-    let timer = null;
-    await Promise.race([
-      Promise.all(ops.map(op => op.settledPromise)),
-      new Promise(resolve => { timer = setTimeout(resolve, v2rayDonorFaceWaitMs); }),
-    ]);
-    if (timer) clearTimeout(timer);
-    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
-    if (live) { live.borrowed = true; return live; }
-    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
-      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+   * instead of spawning a second core.
+   * ADV10-4: the toggle's PRE-CONTROLLER window is the same
+   * attempt with no face evidence yet — a user Xray toggle
+   * (lanSharing/byedpiHop on) paints Connecting and claims
+   * its token, then awaits lanPass/hop before any face
+   * registers a flight/op. Face-only checks spawned owned
+   * (borrowed=false) in that window; the toggle then
+   * resumed (its token still current) and its start()
+   * single-flight-JOINED the donor flight, so the handoff
+   * owned and stopped the user's joined session. An
+   * in-flight v2ray word is therefore attempt evidence
+   * too: the entry wait polls it (a pre-controller attempt
+   * has no op to await) until a face lands live (borrow),
+   * the attempt settles dead / the word leaves the
+   * in-flight family (spawn proceeds), or the bound
+   * expires (refuse). A stale in-flight word with no
+   * attempt behind it waits the bound and refuses honestly
+   * rather than spawning over a word that claims a connect
+   * is resolving. */
+  const v2rayAttemptPending = () =>
+    [CTRLS.v2ray, sb].some(v2rayFaceActive) ||
+    isInFlightWord(engineState.get('v2ray'));
+  if (v2rayAttemptPending()) {
+    const waitDeadline = Date.now() + v2rayDonorFaceWaitMs;
+    for (;;) {
+      const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+      if (live) { live.borrowed = true; return live; }
+      if (!v2rayAttemptPending()) break;
+      const remainingMs = waitDeadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+      }
+      const ops = [];
+      for (const face of [CTRLS.v2ray, sb].filter(v2rayFaceActive)) {
+        if (face._unsettledOps) ops.push(...face._unsettledOps);
+      }
+      let timer = null;
+      const waitStarted = Date.now();
+      await Promise.race([
+        Promise.all(ops.map(op => op.settledPromise)),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, Math.min(remainingMs, 250));
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      /* Spin guard: a flight-only face (no ops) or a
+       * pre-controller word resolves the race instantly —
+       * poll on a pause instead of busy-looping to the
+       * deadline. */
+      if (Date.now() - waitStarted < 25) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
     }
   }
   const sel = selectedProfile();
@@ -2458,11 +2493,21 @@ async function startV2rayDonorFace() {
    * not-live face refuses honestly instead of joining or
    * spawning beside it. The sing-box donor path needs no
    * recheck: entry-to-startWithConfig is synchronous and
-   * it registers its connect op in the same tick. */
+   * it registers its connect op in the same tick.
+   * ADV10-4: the recheck is not faces-only — a user toggle
+   * that entered its pre-controller window during either
+   * donor await has painted Connecting but registered no
+   * flight/op, so an in-flight word with no live/active
+   * face refuses here too; spawning owned would let the
+   * toggle join this flight and the handoff stop the
+   * user's session. Only synchronous config build sits
+   * between the final recheck and start() registering its
+   * flight, so no toggle can slip between them. */
   const recheckFacesAtIssue = () => {
     const live = [CTRLS.v2ray, sb].find(face => face && face.running);
     if (live) { live.borrowed = true; return live; }
-    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
+    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||
+        isInFlightWord(engineState.get('v2ray'))) {
       throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
     }
     return null;
@@ -2520,10 +2565,13 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
-  /* ADV8-1 + ADV9-3: freshly spawned by the handoff —
-   * owned. Truthful only because the issue recheck proved
-   * no live/active face and start() was issued
-   * synchronously after it, so this spawn joined nobody. */
+  /* ADV8-1 + ADV9-3 + ADV10-4: freshly spawned by the
+   * handoff — owned. Truthful only because the issue
+   * recheck proved no live/active face and no in-flight
+   * word (no pre-controller toggle attempt) and start()
+   * was issued synchronously after it, so this spawn
+   * joined nobody and nobody can join it as a user
+   * attempt that predates it. */
   CTRLS.v2ray.borrowed = false;
   return CTRLS.v2ray;
 }
@@ -8321,6 +8369,11 @@ function clearBlockedAlert() {
 
 const blockedWatcher = {
   timer: null, engine: null, since: 0, samples: [], dismissed: false, failedProbes: 0,
+  /* ADV10-3: generation bumps on every watcher start/stop
+   * (a session boundary); tickSeq orders overlapping ticks.
+   * A tick applies its verdict only while both still match
+   * what it captured before the probe await. */
+  generation: 0, tickSeq: 0,
   downlink(engine) {
     if (trafficSession && trafficSession.engine === engine) return trafficSession.down || 0;
     /* ADV9-2: the adopted-session fallback reads the
@@ -8336,6 +8389,7 @@ const blockedWatcher = {
     const eng = isConnectedWord(engineState.get('v2ray')) ? 'v2ray' : null;
     if (eng && this.timer && this.engine !== eng) this.stop();
     if (eng && !this.timer) {
+      this.generation++; // ADV10-3: a new session's watcher
       this.engine = eng;
       this.since = Date.now();
       this.samples = [{ t: this.since, down: this.downlink(eng) }];
@@ -8345,6 +8399,7 @@ const blockedWatcher = {
     } else if (!eng && this.timer) this.stop();
   },
   stop() {
+    this.generation++; // ADV10-3: invalidate any held tick
     if (this.timer) clearInterval(this.timer);
     this.timer = null; this.engine = null; this.samples = []; this.failedProbes = 0;
     clearBlockedAlert();
@@ -8353,6 +8408,19 @@ const blockedWatcher = {
   async tick() {
     const eng = this.engine;
     if (!eng || !isConnectedWord(engineState.get(eng))) { this.sync(); return; }
+    /* ADV10-3: capture the session this tick judges BEFORE
+     * the probe await (up to the host's 10 s timeout). A
+     * disconnect during the probe stops the watcher and
+     * clears the alert — the held tick then re-showed
+     * 'Connected but blocked' over Idle; a disconnect +
+     * reconnect landed the stale alert over the new healthy
+     * session and polluted its failedProbes. Generation
+     * (watcher start/stop), tick order, engine, word and
+     * trafficSession identity are all rechecked after the
+     * await; a moved session drops the verdict entirely. */
+    const generation = this.generation;
+    const tickSeq = ++this.tickSeq;
+    const sessionAtTick = trafficSession;
     const now = Date.now();
     const down = this.downlink(eng);
     this.samples.push({ t: now, down });
@@ -8392,6 +8460,14 @@ const blockedWatcher = {
         probeOk = !!(r && r.ok);
       }
     }
+    /* ADV10-3: recheck after the probe await, before ANY
+     * mutation or paint — failedProbes, dismissed and the
+     * alert all belong to the session captured above. A
+     * tick with no probe ran synchronously and cannot be
+     * stale; the recheck is a no-op for it. */
+    if (generation !== this.generation || tickSeq !== this.tickSeq ||
+        this.engine !== eng || trafficSession !== sessionAtTick ||
+        !isConnectedWord(engineState.get(eng))) return;
     const verdict = blockedVerdict({ toggleOn, connectedMs, downlinkGrowth: growth, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)

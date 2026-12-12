@@ -128,6 +128,15 @@ const makeDonor = (src, opts) => {
   };
   let v2rayHopActive = false;
   let trafficSession = null;
+  /* ADV10-4 (OB): the donor also reads the v2ray word —
+   * an in-flight word with no active face is a toggle in
+   * its pre-controller window. Stub word, Idle default so
+   * every NB shape keeps its pre-OB meaning. */
+  let word = o.word || 'Idle';
+  const engineState = { get: () => word, set: (e, w) => { word = w; } };
+  const isInFlightWord = (w) =>
+    ['starting', 'connecting', 'registering', 'reconnecting', 'stopping']
+      .includes(String(w || '').trim().toLowerCase());
   const region = slice('function v2rayFaceActive(face) {',
       'async function stopV2rayFaces()') +
     slice('let v2rayDonorFaceWaitMs', '/* The donor stop');
@@ -426,7 +435,8 @@ const makeDonor = (src, opts) => {
    * and stamps borrowed=false over their session. */
   {
     const mutated = appSrc.replace(
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {\n' +
+      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
       "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
       '    }\n' +
       '    return null;\n' +
@@ -461,13 +471,15 @@ const makeDonor = (src, opts) => {
   {
     const mutated = appSrc.replace(
       '    if (live) { live.borrowed = true; return live; }\n' +
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {\n' +
+      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
       "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
       '    }\n' +
       '    return null;\n' +
       '  };\n',
       '    if (live) { return live; }\n' +
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {\n' +
+      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
       "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
       '    }\n' +
       '    return null;\n' +

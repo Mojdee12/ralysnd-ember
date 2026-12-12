@@ -1541,8 +1541,13 @@ const firstIdxAfter = (method, idx) =>
     /* HA-10 Proc gate removed. */
     {
       const mutated = ctrlSrc.replace(
-        'await this._awaitPriorOps(gen,\n          [op, ...((opts && opts._gateExclude) || [])]);\n      } catch (e) {\n        if ((e && e.cancelled) || this._gen.stale(gen)) {\n          throw (e && e.cancelled) ? e : connectCancelledError(this.engine);\n        }\n        engineState.set(this.engine, \'Failed\');\n        throw e;\n      }\n      return await this._startAttempt(gen, extraArgs, configText, opts);',
-        'await Promise.resolve();\n      } catch (e) { throw e; }\n      return await this._startAttempt(gen, extraArgs, configText, opts);');
+        /* ADV10-4 audit (OB): Proc _startImpl now wraps
+         * _startAttempt in its own try/catch (stranded-
+         * Starting paint) — the gate mutation must name
+         * that shape or it silently mutates the Mozilla
+         * site instead and B gates for the full budget. */
+        'await this._awaitPriorOps(gen,\n          [op, ...((opts && opts._gateExclude) || [])]);\n      } catch (e) {\n        if ((e && e.cancelled) || this._gen.stale(gen)) {\n          throw (e && e.cancelled) ? e : connectCancelledError(this.engine);\n        }\n        engineState.set(this.engine, \'Failed\');\n        throw e;\n      }\n      try {\n        return await this._startAttempt(gen, extraArgs, configText, opts);',
+        'await Promise.resolve();\n      } catch (e) { throw e; }\n      try {\n        return await this._startAttempt(gen, extraArgs, configText, opts);');
       ok(mutated !== ctrlSrc, 'HA-10 harness: Proc gate mutation applied');
       const ECm = loadControllers(mutated);
       resetS();
@@ -2740,6 +2745,13 @@ const firstIdxAfter = (method, idx) =>
         const BYEDPI = { startForHop: async () => {}, stopForHop: async () => {}, socksPort: 20864 };
         let v2rayHopActive = false;
         let trafficSession = null;
+        /* ADV10-4 (OB): donor reads the v2ray word too
+         * (pre-controller toggle window) — Idle stub keeps
+         * MA-7 shapes at their pre-OB meaning. */
+        const engineState = { get: () => 'Idle' };
+        const isInFlightWord = (w) =>
+          ['starting', 'connecting', 'registering', 'reconnecting', 'stopping']
+            .includes(String(w || '').trim().toLowerCase());
         const region = slice('function v2rayFaceActive(face) {', 'async function stopV2rayFaces()') +
           slice('let v2rayDonorFaceWaitMs', '/* The donor stop');
         // eslint-disable-next-line no-eval
@@ -2929,11 +2941,16 @@ const firstIdxAfter = (method, idx) =>
        * now the second line — with the entry wait mutated
        * out the donor refuses at issue instead of spawning
        * beside the connecting sing-box, so MA-7a still
-       * bites (no wait, no borrow) via the refuse. */
+       * bites (no wait, no borrow) via the refuse.
+       * BUILD 2067 OB (ADV10-4) re-pin: the entry wait is
+       * the v2rayAttemptPending loop (faces + in-flight
+       * word); mutating the predicate to false removes it. */
       {
         const mutated = appSrc.replace(
-          'const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);',
-          'const activeFaces = [];');
+          '  const v2rayAttemptPending = () =>\n' +
+          '    [CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+          "    isInFlightWord(engineState.get('v2ray'));",
+          '  const v2rayAttemptPending = () => false;');
         ok(mutated !== appSrc, 'MA-14 harness: donor-wait mutation applied');
         const h = makeDonor(mutated);
         const hold = deferred();

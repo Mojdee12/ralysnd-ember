@@ -409,7 +409,10 @@ $stubSuites = @(
     # BUILD 2067 NA/NB: adversarial round-9 face-aware port
     # + donor spawn recheck locks.
     'build2067-na-stub-test.cjs',
-    'build2067-nb-stub-test.cjs'
+    'build2067-nb-stub-test.cjs',
+    # BUILD 2067 OB: adversarial round-10 blocked-watcher
+    # stale tick + donor pre-controller word locks.
+    'build2067-ob-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

@@ -1083,7 +1083,27 @@ class ProcEngine {
         engineState.set(this.engine, 'Failed');
         throw e;
       }
-      return await this._startAttempt(gen, extraArgs, configText, opts);
+      try {
+        return await this._startAttempt(gen, extraArgs, configText, opts);
+      } catch (e) {
+        /* ADV10-4 audit sibling: _startAttempt's proc.start
+         * and feedConfig awaits sit OUTSIDE its verification
+         * try, so a spawn refusal stranded the word at
+         * Starting with no attempt behind it — invisible
+         * before, but the donor now (correctly) treats an
+         * in-flight word as a pre-controller attempt and
+         * would wait the bound and refuse every prepare
+         * after one failed donor spawn. A current attempt's
+         * failure settles the word here (Failed, or Idle
+         * for a cancel); a stale attempt paints nothing —
+         * the newer session/stop owns the word. The
+         * verification catch's own paint is simply repeated
+         * with the same value. */
+        if (!this._gen.stale(gen)) {
+          engineState.set(this.engine, (e && e.cancelled) ? 'Idle' : 'Failed');
+        }
+        throw e;
+      }
     } finally { op.settle(); }
   }
   async _startAttempt(gen, extraArgs, configText, opts) {
@@ -1342,7 +1362,20 @@ class SingboxEngine extends ProcEngine {
         engineState.set(this.engine, 'Failed');
         throw e;
       }
-      return await this._startWithConfigBody(configText, opts, op, gen);
+      try {
+        return await this._startWithConfigBody(configText, opts, op, gen);
+      } catch (e) {
+        /* ADV10-4 audit sibling: the config-write await in
+         * _startWithConfigBody sits outside its try, so a
+         * write refusal stranded Starting with no attempt
+         * behind it (the donor's in-flight-word guard would
+         * then refuse every later prepare). Current attempt
+         * settles the word; stale paints nothing. */
+        if (!this._gen.stale(gen)) {
+          engineState.set(this.engine, (e && e.cancelled) ? 'Idle' : 'Failed');
+        }
+        throw e;
+      }
     } finally { op.settle(); }
   }
   async _startWithConfigBody(configText, opts, op, gen) {
