@@ -1079,6 +1079,7 @@ async function pingInFlight(src) {
       selectedProfileFor: () => null, connectedProfileFor: () => null, // ADV11-1
       ENGINE_LABEL: { mozilla: 'Mozilla' },
       mozillaSigningOut: false,
+      mozillaBootstrapAttempt: () => false, // SB re-pin (ADV14-3 prepare paint)
     };
     vm.createContext(sandbox);
     const paintRouteBar = vm.runInContext(src + '\n;paintRouteBar;', sandbox);

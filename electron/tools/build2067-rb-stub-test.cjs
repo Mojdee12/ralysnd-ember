@@ -34,6 +34,9 @@
  * derives only truly pre-connect, and the selected-
  * labelled card keeps the selection either way.
  *
+ * SB re-pin (ADV14-3): scaffolding identity is now
+ * the spawn token (v2rayDonorScaffolding), not the
+ * flight flag; shapes below set the token directly.
  * Method: REAL chunks verbatim from app.js under stub
  * DOM/store. Mutations resurrect each bug.
  * Run: node electron/tools/build2067-rb-stub-test.cjs */
@@ -81,7 +84,7 @@ const connectChunk = sliceOf(appSrc, 'function paintConnectStatus',
 const homeChunk = sliceOf(appSrc, 'function paintHome()',
   '/* paintGuardianPanel');
 const adoptChunk = sliceOf(appSrc,
-  '    /* ADV13-2: a donor-scaffolding Connected',
+  '    /* ADV13-2 + ADV14-3: a donor-scaffolding Connected',
   '    // BUILD 2044 (F5 fidelity): the Home corner SESSION clock');
 
 const X1 = { id: 'x1', name: 'Xray One', protocol: 'vless',
@@ -92,8 +95,10 @@ const S1 = { id: 's1', name: 'Sing Two', protocol: 'hysteria2',
   engine: 'singbox', address: 'nl.example.net', port: 8443,
   security: 'tls', ping: 77, upBytes: 3000, downBytes: 4000,
   group: 'G' };
-const SCAFFOLD = { donorScaffolding: true };
-const BORROWED = { donorScaffolding: false };
+/* SB re-pin (ADV14-3): scaffolding identity is the
+ * spawn token, not a flight flag; no token = the
+ * user's own (manual/borrowed) session. */
+const SCAFFOLD = { face: { running: true } };
 
 function fakeEl() {
   const classes = new Set();
@@ -134,7 +139,6 @@ function makeWorld(opts) {
     currentScreen: opts.screen || 'home',
     trafficSession: opts.trafficSession || null,
     v2rayAttemptProfile: opts.stamp || null,
-    mozillaConnectFlight: opts.flight || null,
     window: { __emberExitIp: '203.0.113.9' },
     engineState: {
       get: (e) => words[e] || 'Idle',
@@ -191,8 +195,10 @@ function makeWorld(opts) {
     '\nthis.__bootstrap = mozillaBootstrapAttempt;' +
     '\nthis.__refresh = refreshConnectBar;' +
     '\nthis.__rail = refreshRailStates;' +
-    '\nthis.__adoptSelect = __adoptSelect;',
+    '\nthis.__adoptSelect = __adoptSelect;' +
+    '\nthis.__setScaffold = (v) => { v2rayDonorScaffolding = v; };',
     ctx);
+  ctx.__setScaffold(opts.scaffold || null);
   W.ctx = ctx;
   return W;
 }
@@ -201,16 +207,15 @@ function makeWorld(opts) {
   /* ---- RB-0 source locks ---- */
   ok(appSrc.includes('function mozillaBootstrapAttempt()') &&
      appSrc.includes("if (mozillaBootstrapAttempt()) return 'mozilla'; // ADV13-2") &&
-     appSrc.includes('mozillaConnectFlight.donorScaffolding === true'),
-    'RB-0a bootstrap predicate + Home precedence present');
+     appSrc.includes('return !!(v2rayDonorScaffolding &&'),
+    'RB-0a bootstrap predicate (spawn token, SB re-pin) + Home precedence present');
   ok(appSrc.includes("!(eng === 'v2ray' && mozillaBootstrapAttempt())") &&
-     appSrc.includes('const v2rayWordAtEntry = engineState.get(\'v2ray\');') &&
-     appSrc.includes('donorScaffolding: !(isConnectedWord(v2rayWordAtEntry)') &&
-     appSrc.includes("String(v2rayWordAtEntry).trim().toLowerCase() !== 'stopping'"),
-    'RB-0b adoption guard + flight scaffolding capture present');
+     appSrc.includes('v2rayDonorScaffolding = donorScaffoldToken;') &&
+     !appSrc.includes('donorScaffolding: !('),
+    'RB-0b adoption guard + spawn-marked identity, no entry inference (SB re-pin)');
   ok(appSrc.includes('function paintBarCells(eng, connected, inFlight)') &&
-     appSrc.includes('paintBarCells(eng, connected, inFlight); // ADV13-3') &&
-     appSrc.includes('isInFlightWord(engineState.get(sel))); // ADV13-3') &&
+     appSrc.includes('paintBarCells(eng, connected, inFlight || bootstrapPreparing); // ADV13-3 + ADV14-3') &&
+     appSrc.includes("(sel === 'mozilla' && mozillaBootstrapAttempt())); // ADV13-3 + ADV14-3") &&
      appSrc.includes('const sessP = (homeConnected || homeInFlight)'),
     'RB-0c in-flight caption/counters derivation wired at both callers');
   ok(appSrc.includes('toggleConnect(engineOf(currentScreen) || homeWordEngine())') &&
@@ -223,7 +228,7 @@ function makeWorld(opts) {
     const W = makeWorld({
       words: { mozilla: 'Connecting', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     W.ctx.__refresh(); W.ctx.__rail();
     ok(W.ctx.__bootstrap() === true &&
@@ -267,7 +272,7 @@ function makeWorld(opts) {
     const W = makeWorld({
       words: { mozilla: 'Connecting', v2ray: 'Connected' },
       selectedEngine: 'lantern', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     W.ctx.__refresh(); W.ctx.__rail();
     ok(W.ctx.__homeWord() === 'mozilla' &&
@@ -278,7 +283,7 @@ function makeWorld(opts) {
     const S = makeWorld({
       words: { mozilla: 'Stopping', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     S.ctx.__refresh(); S.ctx.__rail();
     ok(S.ctx.__homeWord() === 'mozilla' &&
@@ -291,7 +296,7 @@ function makeWorld(opts) {
     const T = makeWorld({
       words: { mozilla: 'Connecting', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD, screen: 'servers',
+      scaffold: SCAFFOLD, screen: 'servers',
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     T.ctx.__refresh();
     ok(T.els['route-connect-word'].textContent === 'Connecting…' &&
@@ -303,14 +308,13 @@ function makeWorld(opts) {
   /* ---- RB-2 genuine NEGs: Connected tier preserved ---- */
   {
     const shapes = [
-      ['no flight (QA-3c switch transient)', null],
-      ['borrowed user session flight', BORROWED],
+      ['no token (QA-3c switch transient / manual / borrowed)', null],
     ];
-    for (const [name, flight] of shapes) {
+    for (const [name, scaffold] of shapes) {
       const W = makeWorld({
         words: { mozilla: 'Connecting', v2ray: 'Connected' },
         selectedEngine: 'mozilla', selectedId: 's1',
-        flight,
+        scaffold,
         trafficSession: { engine: 'v2ray', profileId: 'x1' } });
       W.ctx.__refresh(); W.ctx.__rail();
       ok(W.ctx.__bootstrap() === false &&
@@ -329,7 +333,7 @@ function makeWorld(opts) {
     const F = makeWorld({
       words: { mozilla: 'Failed', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     F.ctx.__refresh();
     ok(F.ctx.__homeWord() === 'v2ray' &&
@@ -338,17 +342,18 @@ function makeWorld(opts) {
     const D = makeWorld({
       words: { mozilla: 'Connected', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     D.ctx.__refresh(); D.ctx.__rail();
     ok(D.ctx.__homeWord() === 'mozilla' &&
        D.els['rail-status-word'].textContent === 'CONNECTED' &&
-       /^Mozilla · —/.test(D.els['rail-status-sub'].textContent),
-      'RB-2d NEG both Connected selected Mozilla (QA-3f) unchanged');
+       /^Mozilla · connected — Guardian pass preparing via V2Ray bootstrap donor$/
+         .test(D.els['rail-status-sub'].textContent),
+      'RB-2d NEG both Connected selected Mozilla (QA-3f), donor secondary (SB re-pin)');
     const B = makeWorld({
       words: { mozilla: 'Connecting', v2ray: 'Connecting' },
       selectedEngine: 'mozilla', selectedId: 's1',
-      flight: SCAFFOLD, stamp: { profileId: 's1', token: {} } });
+      scaffold: SCAFFOLD, stamp: { profileId: 's1', token: {} } });
     B.ctx.__refresh();
     ok(B.ctx.__homeWord() === 'mozilla' &&
        B.heroSub.textContent === 'Connecting… Mozilla',
@@ -477,7 +482,7 @@ function makeWorld(opts) {
     const W = makeWorld({ engineOfChunk: mutHome,
       words: { mozilla: 'Connecting', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 'x1',
-      flight: SCAFFOLD,
+      scaffold: SCAFFOLD,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     W.ctx.__refresh();
     ok(W.ctx.__homeWord() === 'v2ray' &&
@@ -499,18 +504,17 @@ function makeWorld(opts) {
       'RB-5c (MUTATION) donor steals selectedEngine again — RB-1e bites');
 
     const mutScaffold = engineOfChunk.replace(
-      '    mozillaConnectFlight.donorScaffolding === true &&\n', '');
+      '  return !!(v2rayDonorScaffolding &&\n', '  return !!(');
     ok(mutScaffold !== engineOfChunk,
       'RB-5d mutation applied (scaffolding identity removed)');
     const B = makeWorld({ engineOfChunk: mutScaffold,
       words: { mozilla: 'Connecting', v2ray: 'Connected' },
       selectedEngine: 'mozilla', selectedId: 's1',
-      flight: BORROWED,
       trafficSession: { engine: 'v2ray', profileId: 'x1' } });
     B.ctx.__refresh();
     ok(B.ctx.__homeWord() === 'mozilla' &&
        B.heroWord.textContent === 'Connecting',
-      'RB-5e (MUTATION) borrowed user session hidden by attempt — RB-2 bites');
+      'RB-5e (MUTATION) manual/borrowed user session hidden by attempt — RB-2 bites');
 
     const mutBar = barChunk
       .replace('const p = (connected || inFlight) ? connectedProfileFor(eng) : null;',

@@ -384,6 +384,8 @@ function extractFn(src, marker) {
     let trafficSession = null;
     let v2rayAttemptProfile = null;
     const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
+    let v2rayDonorScaffolding = null; // SB re-pin (ADV14-3 spawn token)
+    const clearV2rayDonorScaffolding = (t) => { if (!t || v2rayDonorScaffolding === t) v2rayDonorScaffolding = null; };
     let v2rayHopActive = false;
     let v2rayDonorFaceWaitMs = 65000; // BUILD 2067 MA donor-wait seam
     const engineState = EC.engineState; // ADV10-4 (OB) donor word read
@@ -565,6 +567,8 @@ function extractFn(src, marker) {
     const connectedProfileFor = () => null; // ADV11-1
     let v2rayAttemptProfile = null;
     const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
+    let v2rayDonorScaffolding = null; // SB re-pin (ADV14-3 spawn token)
+    const clearV2rayDonorScaffolding = (t) => { if (!t || v2rayDonorScaffolding === t) v2rayDonorScaffolding = null; };
     const settingGet = () => undefined;
     const EP = { buildXrayConfig: () => '' };
     const BYEDPI = { stopForHop: async () => {} };
