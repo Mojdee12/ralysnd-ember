@@ -24,6 +24,16 @@
  * config write overridden by fresh gen) exact shapes,
  * genuine paths, and mutation controls (IA-* below).
  *
+ * BUILD 2067 fix round JA extends it with round-5 ADV5-1
+ * (High: Mozilla prepare proceed verdict lands after user
+ * cancel, funnel connects anyway) — cancelled recheck
+ * after the prepare status await (donor-off + fresh-pass +
+ * forced variants), post-finally donor-stop verdict
+ * override, doomed-flight joiner queue, inner-connect
+ * epoch recheck, and the funnel token recheck immediately
+ * before c.toggle() (JA-* below, real inner controller +
+ * real funnel region, mutation per recheck).
+ *
  * Method: the REAL renderer/controllers.js under the stub
  * host (lantern2060 shape), scriptable proc/TUN state, held
  * spawns/proofs/inner-connect/pick. Exact probe shapes:
@@ -40,6 +50,9 @@ const rendererDir = path.join(__dirname, '..', 'renderer');
 const ctrlSrc = fs.readFileSync(path.join(rendererDir, 'controllers.js'), 'utf8')
   .replace(/\r\n/g, '\n');
 const appSrc = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8')
+  .replace(/\r\n/g, '\n');
+const armanSrc = fs.readFileSync(
+  path.join(rendererDir, 'mozilla-arman-controller.js'), 'utf8')
   .replace(/\r\n/g, '\n');
 
 let fails = 0, count = 0;
@@ -870,6 +883,312 @@ const firstIdxAfter = (method, idx) =>
         'IA-15c (ADV4-2 audit source) hop-start and LAN-pass awaits recheck the funnel token');
     }
 
+    /* ================= BUILD 2067 JA — ADV5-1 ================= */
+    const loadArman = (src) => {
+      const mod = { exports: {} };
+      // eslint-disable-next-line no-new-func
+      new Function('module', 'exports', 'window', src)(mod, mod.exports, {});
+      return mod.exports.MozillaArmanController;
+    };
+    const ArmanCls = loadArman(armanSrc);
+    ok(typeof ArmanCls === 'function', 'JA-R0 real inner Mozilla controller loads');
+    const FRESH_EXP = Math.floor(Date.now() / 1000) + 30 * 86400;
+    const makeInner = (Cls, opts) => {
+      const o = opts || {};
+      const I = { statusCalls: 0, ensureCalls: 0, setPower: [],
+        prepareBootstrapCalls: 0, donorStops: 0,
+        holdStatusAt: o.holdStatusAt || 0, holdStatus: o.holdStatus || null,
+        holdEnsureAt: o.holdEnsureAt || 0, holdEnsure: o.holdEnsure || null,
+        holdDonorStop: o.holdDonorStop || null };
+      const inner = new Cls({
+        api: {
+          status: async () => {
+            I.statusCalls++;
+            if (I.holdStatusAt === I.statusCalls && I.holdStatus) {
+              await I.holdStatus.promise;
+            }
+            return { pass_expires_at: o.passExpires || 0,
+              state: { phase: 'running' } };
+          },
+          accounts: async () => ({ accounts: [] }),
+          prepareBootstrap: async () => { I.prepareBootstrapCalls++; return { ok: true }; },
+          setPower: async (on) => { I.setPower.push(on); },
+        },
+        ensureCoreRunning: async () => {
+          I.ensureCalls++;
+          if (I.holdEnsureAt === I.ensureCalls && I.holdEnsure) {
+            await I.holdEnsure.promise;
+          }
+        },
+        getBootstrapChoice: () => o.donor || 'off',
+        donorStart: async () => ({ isUp: () => true }),
+        donorStop: async () => {
+          I.donorStops++;
+          if (I.holdDonorStop) await I.holdDonorStop.promise;
+        },
+        donorSocksAddress: () => '127.0.0.1:1080',
+        tcpProbe: async () => true,
+        trafficProof: async () => ({ ok: true }),
+      });
+      return { inner, I };
+    };
+    /* Status-call numbering: prepare's ensureCoreRunning
+     * refresh reads status (#1), then the prepare status
+     * read itself is #2 — the ADV5-1 held read. */
+    const heldStatusShape = async (Cls, opts, prepareOpts) => {
+      const hold = deferred();
+      const { inner, I } = makeInner(Cls,
+        { ...opts, holdStatusAt: 2, holdStatus: hold });
+      const p = inner.prepareIfNeeded(prepareOpts || {});
+      for (let i = 0; i < 200 && I.statusCalls < 2; i++) await sleep(10);
+      inner.cancelPrepare();
+      hold.resolve();
+      return { verdict: await p, I };
+    };
+
+    /* ---- JA-1 ADV5-1 exact (donor-off): status held ->
+     * cancelPrepare -> status lands -> cancelled, not
+     * proceed. */
+    {
+      const { verdict } = await heldStatusShape(ArmanCls, { donor: 'off' });
+      ok(verdict.status === 'cancelled',
+        'JA-1 (ADV5-1) donor-off proceed verdict landing after cancel settles cancelled',
+        'verdict=' + verdict.status);
+    }
+    /* ---- JA-2 ADV5-1 exact (fresh-pass, donor chosen). */
+    {
+      const { verdict } = await heldStatusShape(ArmanCls,
+        { donor: 'v2ray', passExpires: FRESH_EXP });
+      ok(verdict.status === 'cancelled',
+        'JA-2 (ADV5-1) fresh-pass proceed verdict landing after cancel settles cancelled',
+        'verdict=' + verdict.status);
+    }
+    /* ---- JA-3 forced donor-off fresh: same status door,
+     * neither proceed nor failed after cancel. */
+    {
+      const { verdict } = await heldStatusShape(ArmanCls,
+        { donor: 'off', passExpires: FRESH_EXP }, { force: true });
+      ok(verdict.status === 'cancelled',
+        'JA-3 (ADV5-1 audit) forced donor-off verdict landing after cancel settles cancelled',
+        'verdict=' + verdict.status);
+    }
+    /* ---- JA-4 genuine proceed still proceeds (both
+     * variants, no cancel). */
+    {
+      const a = makeInner(ArmanCls, { donor: 'off' });
+      const va = await a.inner.prepareIfNeeded();
+      const b = makeInner(ArmanCls, { donor: 'v2ray', passExpires: FRESH_EXP });
+      const vb = await b.inner.prepareIfNeeded();
+      ok(va.status === 'proceed' && vb.status === 'proceed',
+        'JA-4 (ADV5-1 NEG) genuine donor-off and fresh-pass prepares still proceed');
+    }
+    /* ---- JA-5 donor path: cancel during the owned-donor
+     * stop (finally await) overrides the computed proceed;
+     * genuine donor prepare proceeds and stops its donor. */
+    {
+      const hold = deferred();
+      const { inner, I } = makeInner(ArmanCls,
+        { donor: 'v2ray', passExpires: 0, holdDonorStop: hold });
+      const p = inner.prepareIfNeeded();
+      for (let i = 0; i < 200 && I.donorStops < 1; i++) await sleep(10);
+      ok(I.prepareBootstrapCalls === 1 && I.donorStops === 1,
+        'JA-5a donor prepared, owned-donor stop held in the finally');
+      inner.cancelPrepare();
+      hold.resolve();
+      const verdict = await p;
+      ok(verdict.status === 'cancelled',
+        'JA-5 (ADV5-1 audit) cancel during donor-stop finally overrides proceed to cancelled',
+        'verdict=' + verdict.status);
+      const g = makeInner(ArmanCls, { donor: 'v2ray', passExpires: 0 });
+      const vg = await g.inner.prepareIfNeeded();
+      ok(vg.status === 'proceed' && g.I.donorStops === 1,
+        'JA-5b (ADV5-1 NEG) genuine donor prepare proceeds, donor stopped');
+    }
+    /* ---- JA-9 doomed-flight joiner: B arriving after the
+     * cancel queues behind A's doomed flight and re-runs
+     * fresh (proceeds); a second cancel during the queue
+     * wait is B's own cancel. */
+    {
+      const hold = deferred();
+      const { inner, I } = makeInner(ArmanCls,
+        { donor: 'off', holdStatusAt: 2, holdStatus: hold });
+      const aP = inner.prepareIfNeeded();
+      for (let i = 0; i < 200 && I.statusCalls < 2; i++) await sleep(10);
+      inner.cancelPrepare();
+      const bP = inner.prepareIfNeeded();
+      hold.resolve();
+      const [va, vb] = await Promise.all([aP, bP]);
+      ok(va.status === 'cancelled' && vb.status === 'proceed',
+        'JA-9 (ADV5-1 audit) reconnect prepare joining a doomed flight re-runs fresh and proceeds',
+        'A=' + va.status + ' B=' + vb.status);
+      const hold2 = deferred();
+      const m2 = makeInner(ArmanCls,
+        { donor: 'off', holdStatusAt: 2, holdStatus: hold2 });
+      const a2P = m2.inner.prepareIfNeeded();
+      for (let i = 0; i < 200 && m2.I.statusCalls < 2; i++) await sleep(10);
+      m2.inner.cancelPrepare();
+      const b2P = m2.inner.prepareIfNeeded();
+      await sleep(30);
+      m2.inner.cancelPrepare(); // B's own cancel during the queue wait
+      hold2.resolve();
+      const [va2, vb2] = await Promise.all([a2P, b2P]);
+      ok(va2.status === 'cancelled' && vb2.status === 'cancelled',
+        'JA-9b (ADV5-1 audit) cancel during the doomed-flight queue wait cancels the joiner',
+        'A=' + va2.status + ' B=' + vb2.status);
+    }
+    /* ---- JA-10 inner connect: cancel during the
+     * ensureCoreRunning await after a proceed verdict never
+     * reaches setOn(true); genuine connect still powers on. */
+    {
+      const hold = deferred();
+      const { inner, I } = makeInner(ArmanCls,
+        { donor: 'off', holdEnsureAt: 2, holdEnsure: hold });
+      const p = settle(inner.connect());
+      for (let i = 0; i < 200 && I.ensureCalls < 2; i++) await sleep(10);
+      inner.cancelPrepare();
+      hold.resolve();
+      const r = await p;
+      ok(r.ok === true && I.setPower.length === 0,
+        'JA-10 (ADV5-1 audit) cancel during inner ensureCoreRunning never powers the proxy on',
+        'setPower=' + I.setPower.join(','));
+      const g = makeInner(ArmanCls, { donor: 'off' });
+      const rg = await g.inner.connect();
+      ok(rg.connected === true && g.I.setPower.join(',') === 'true',
+        'JA-10b (ADV5-1 NEG) genuine inner connect still powers on and proves');
+    }
+
+    /* Real funnel: token helpers + cancel region +
+     * toggleConnect extracted from app.js, stub neighbours.
+     * The prepare stub returns a proceed verdict landing
+     * whenever the test releases it — isolating the funnel
+     * door from the inner verdict door. */
+    const loadMozillaFunnel = (srcOverride) => {
+      const src = srcOverride || appSrc;
+      const slice = (a, b) => {
+        const s = src.indexOf(a); const e = src.indexOf(b, s);
+        if (s < 0 || e < 0) throw new Error('funnel slice not found: ' + a);
+        return src.slice(s, e);
+      };
+      const F = { toggleCalls: 0, prepareCalls: 0, proxyOn: false,
+        order: [], notes: [], prepareImpl: async () => ({ verdict: 'proceed' }) };
+      const engineState = new Map([['mozilla', 'Idle']]);
+      const CTRLS = { mozilla: { running: false,
+        stop: async () => {
+          F.order.push('stop'); F.proxyOn = false;
+          CTRLS.mozilla.running = false; engineState.set('mozilla', 'Idle');
+        },
+        toggle: async () => {
+          F.toggleCalls++; F.order.push('toggle'); F.proxyOn = true;
+          CTRLS.mozilla.running = true; engineState.set('mozilla', 'Connected');
+        } } };
+      const selectedProfileFor = () => null;
+      const selectedProfile = () => null;
+      const selectedProfileFromPicker = () => null;
+      const shellLog = () => {};
+      const isConnectedWord = (w) =>
+        String(w || '').trim().toLowerCase() === 'connected';
+      const isInFlightWord = (w) =>
+        ['connecting', 'starting', 'registering', 'stopping', 'reconnecting']
+          .includes(String(w || '').trim().toLowerCase());
+      const settingGet = () => undefined;
+      const showSvcNote = (m) => F.notes.push(m);
+      const showSvcError = () => {};
+      const ENGINE_LABEL = { mozilla: 'Mozilla', v2ray: 'V2Ray', lantern: 'Lantern' };
+      const autoReconnectState = { timer: null, attempts: 0, engine: null };
+      const userStoppedEngine = {};
+      let mozillaSigningOut = false;
+      let mozillaConnectFlight = null;
+      const mozillaPrepareTracked = async () => {
+        F.prepareCalls++; return F.prepareImpl();
+      };
+      const refreshRailStates = () => {};
+      const refreshConnectBar = () => {};
+      const perAppOpts = () => ({});
+      const killSwitchUserDisconnected = async () => {};
+      const resolveFromRealState = async () => null;
+      const store = {};
+      const EP = {};
+      const secretsGet = async () => null;
+      const BYEDPI = { stopForHop: async () => {}, startForHop: async () => {} };
+      let v2rayHopActive = false;
+      let trafficSession = null;
+      const endTrafficSession = async () => { trafficSession = null; };
+      const showEmergencyAlternatives = () => {};
+      const userFacingFailureText = () => '';
+      const newClashSecret = () => 'x';
+      const singboxConnectOpts = () => ({});
+      const v2rayProofOpts = () => ({});
+      const xrayConnectOpts = () => ({});
+      const customConnectPlan = () => null;
+      const noteCustomConnected = () => {};
+      const noteMetricsPortConnected = () => {};
+      const region = slice('let toggleAttemptSeq', '/* BUILD 2049 (Item 4, D-2)') +
+        slice('function v2rayFaceActive(face) {',
+          '/* BUILD 2062 (appearance/H-4): auto-reconnect policy') +
+        slice('async function toggleConnect(engine)',
+          '/* ---------- note/error bar');
+      // eslint-disable-next-line no-eval
+      const toggleConnect = eval(region + '\n;toggleConnect');
+      return { toggleConnect, F, engineState, CTRLS };
+    };
+
+    /* ---- JA-6 ADV5-1 funnel exact: prepare held ->
+     * cancel tap settles Idle -> proceed verdict lands ->
+     * toggle never issued, word stays Idle, proxy off. */
+    {
+      const h = loadMozillaFunnel();
+      const hold = deferred();
+      h.F.prepareImpl = async () => {
+        await hold.promise; return { verdict: 'proceed' };
+      };
+      const aP = settle(h.toggleConnect('mozilla'));
+      await sleep(50);
+      ok(h.engineState.get('mozilla') === 'Connecting' && h.F.prepareCalls === 1,
+        'JA-6a attempt A held in prepare under Connecting');
+      await h.toggleConnect('mozilla'); // deliberate cancel tap
+      ok(h.engineState.get('mozilla') === 'Idle' && h.F.proxyOn === false,
+        'JA-6b cancel settles Idle, proxy off');
+      hold.resolve();
+      await aP;
+      ok(h.F.toggleCalls === 0 && h.engineState.get('mozilla') === 'Idle' &&
+         h.F.proxyOn === false && h.CTRLS.mozilla.running === false,
+        'JA-6 (ADV5-1) proceed verdict landing after cancel issues no toggle, paints nothing, Idle/proxy-off',
+        'toggleCalls=' + h.F.toggleCalls + ' word=' + h.engineState.get('mozilla') +
+        ' order=' + h.F.order.join(','));
+    }
+    /* ---- JA-7 cancel + reconnect B Connected, then A's
+     * proceed lands: paints nothing over B, no second
+     * toggle. */
+    {
+      const h = loadMozillaFunnel();
+      const hold = deferred();
+      let calls = 0;
+      h.F.prepareImpl = async () => {
+        if (++calls === 1) await hold.promise;
+        return { verdict: 'proceed' };
+      };
+      const aP = settle(h.toggleConnect('mozilla'));
+      await sleep(50);
+      await h.toggleConnect('mozilla'); // cancel
+      await h.toggleConnect('mozilla'); // reconnect B
+      ok(h.engineState.get('mozilla') === 'Connected' && h.F.toggleCalls === 1,
+        'JA-7a reconnect B Connected with exactly one toggle');
+      hold.resolve();
+      await aP;
+      ok(h.F.toggleCalls === 1 && h.engineState.get('mozilla') === 'Connected' &&
+         h.F.proxyOn === true && h.CTRLS.mozilla.running === true,
+        'JA-7 (ADV5-1) stale proceed landing after reconnect paints nothing, B Connected untouched',
+        'toggleCalls=' + h.F.toggleCalls + ' word=' + h.engineState.get('mozilla'));
+    }
+    /* ---- JA-8 genuine funnel proceed still connects. */
+    {
+      const h = loadMozillaFunnel();
+      await h.toggleConnect('mozilla');
+      ok(h.F.prepareCalls === 1 && h.F.toggleCalls === 1 &&
+         h.engineState.get('mozilla') === 'Connected' && h.F.proxyOn === true,
+        'JA-8 (ADV5-1 NEG) genuine proceed verdict still toggles and connects');
+    }
+
     /* ---- Mutations: each guard removed resurrects its bug. */
     /* HA-10 Proc gate removed. */
     {
@@ -1136,6 +1455,108 @@ const firstIdxAfter = (method, idx) =>
       ok(!mut.b.ok && mut.word === 'Failed',
         'IA-21 (ADV4-2 MUTATION) seq gate removed: later op starves reconnect to gate expiry — proving IA-21a bites',
         'word=' + mut.word);
+    }
+    /* ---- JA-11 MUTATION: status recheck removed —
+     * donor-off proceed lands after cancel again. */
+    {
+      const mutated = armanSrc.replace(
+        "      if (cancelled()) return { status: 'cancelled' };\n      const donor = this.bootstrapDonor();",
+        '      const donor = this.bootstrapDonor();');
+      ok(mutated !== armanSrc, 'JA-11 harness: status-recheck mutation applied');
+      const { verdict } = await heldStatusShape(loadArman(mutated), { donor: 'off' });
+      ok(verdict.status === 'proceed',
+        'JA-11 (ADV5-1 MUTATION) status recheck removed: proceed after cancel — proving JA-1 bites',
+        'verdict=' + verdict.status);
+    }
+    /* ---- JA-12 MUTATION: post-finally override removed —
+     * cancel during donor stop delivers proceed again. */
+    {
+      const mutated = armanSrc.replace(
+        "    if (cancelled()) return { status: 'cancelled' };\n    return result;",
+        '    return result;');
+      ok(mutated !== armanSrc, 'JA-12 harness: post-finally mutation applied');
+      const hold = deferred();
+      const { inner, I } = makeInner(loadArman(mutated),
+        { donor: 'v2ray', passExpires: 0, holdDonorStop: hold });
+      const p = inner.prepareIfNeeded();
+      for (let i = 0; i < 200 && I.donorStops < 1; i++) await sleep(10);
+      inner.cancelPrepare();
+      hold.resolve();
+      const verdict = await p;
+      ok(verdict.status === 'proceed',
+        'JA-12 (ADV5-1 MUTATION) post-finally override removed: proceed after cancel — proving JA-5 bites',
+        'verdict=' + verdict.status);
+    }
+    /* ---- JA-13 MUTATION: funnel token recheck removed —
+     * proceed after cancel toggles and resurrects Connected. */
+    {
+      const mutatedApp = appSrc.replace(
+        '        if (!toggleAttemptCurrent(engine, attemptToken)) {\n' +
+        '          paintCancelledIdle(engine, attemptToken);\n' +
+        '          refreshRailStates(); refreshConnectBar();\n' +
+        '          return;\n        }\n        /* BUILD 2062 FIX',
+        '        if (false) {\n' +
+        '          paintCancelledIdle(engine, attemptToken);\n' +
+        '          refreshRailStates(); refreshConnectBar();\n' +
+        '          return;\n        }\n        /* BUILD 2062 FIX');
+      ok(mutatedApp !== appSrc, 'JA-13 harness: funnel-recheck mutation applied');
+      const h = loadMozillaFunnel(mutatedApp);
+      const hold = deferred();
+      h.F.prepareImpl = async () => {
+        await hold.promise; return { verdict: 'proceed' };
+      };
+      const aP = settle(h.toggleConnect('mozilla'));
+      await sleep(50);
+      await h.toggleConnect('mozilla'); // cancel settles Idle
+      const idleAfterCancel = h.engineState.get('mozilla') === 'Idle';
+      hold.resolve();
+      await aP;
+      ok(idleAfterCancel && h.F.toggleCalls === 1 &&
+         h.engineState.get('mozilla') === 'Connected' && h.F.proxyOn === true,
+        'JA-13 (ADV5-1 MUTATION) funnel recheck removed: Connected resurrects after cancel/Idle — proving JA-6 bites',
+        'toggleCalls=' + h.F.toggleCalls + ' word=' + h.engineState.get('mozilla'));
+    }
+    /* ---- JA-14 MUTATION: doomed-flight queue removed —
+     * reconnect joiner inherits the cancelled verdict. */
+    {
+      const mutated = armanSrc.replace(
+        'const doomed = flight.epoch !== this._bootstrapCancelEpoch;',
+        'const doomed = false;');
+      ok(mutated !== armanSrc, 'JA-14 harness: doomed-flight mutation applied');
+      const hold = deferred();
+      const { inner, I } = makeInner(loadArman(mutated),
+        { donor: 'off', holdStatusAt: 2, holdStatus: hold });
+      const aP = inner.prepareIfNeeded();
+      for (let i = 0; i < 200 && I.statusCalls < 2; i++) await sleep(10);
+      inner.cancelPrepare();
+      const bP = inner.prepareIfNeeded();
+      hold.resolve();
+      const [va, vb] = await Promise.all([aP, bP]);
+      ok(va.status === 'cancelled' && vb.status === 'cancelled',
+        'JA-14 (ADV5-1 MUTATION) doomed-flight queue removed: reconnect joiner cancelled — proving JA-9 bites',
+        'A=' + va.status + ' B=' + vb.status);
+    }
+    /* ---- JA-15 MUTATION: inner-connect epoch recheck
+     * removed — cancel during ensureCoreRunning powers on. */
+    {
+      const mutated = armanSrc.replace(
+        '    await this.ensureCoreRunning();\n' +
+        '    if (epoch !== this._bootstrapCancelEpoch) {\n' +
+        '      return { connected: false, cancelled: true };\n' +
+        '    }\n    await this.setOn(true);',
+        '    await this.ensureCoreRunning();\n    await this.setOn(true);');
+      ok(mutated !== armanSrc, 'JA-15 harness: inner-connect mutation applied');
+      const hold = deferred();
+      const { inner, I } = makeInner(loadArman(mutated),
+        { donor: 'off', holdEnsureAt: 2, holdEnsure: hold });
+      const p = settle(inner.connect());
+      for (let i = 0; i < 200 && I.ensureCalls < 2; i++) await sleep(10);
+      inner.cancelPrepare();
+      hold.resolve();
+      await p;
+      ok(I.setPower.join(',') === 'true',
+        'JA-15 (ADV5-1 MUTATION) epoch recheck removed: proxy powered on after cancel — proving JA-10 bites',
+        'setPower=' + I.setPower.join(','));
     }
   } finally {
     try { await host.stop(); } catch {}

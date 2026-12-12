@@ -9051,6 +9051,22 @@ async function toggleConnect(engine) {
           refreshRailStates(); refreshConnectBar();
           return;
         }
+        /* BUILD 2067 fix ADV5-1 (round-5 High): the prepare
+         * await is a pre-controller boundary like the V2Ray
+         * LAN-pass/hop awaits — a cancel tap during it claims
+         * the token and settles Idle, and a proceed verdict
+         * landing afterwards must not start the connect
+         * anyway (Connected after the user's cancel). Recheck
+         * the attempt token immediately before the toggle:
+         * superseded settles cancelled painting nothing
+         * (paintCancelledIdle refuses a stale token; the
+         * cancel or the reconnect owns the word), a genuine
+         * current proceed still connects. */
+        if (!toggleAttemptCurrent(engine, attemptToken)) {
+          paintCancelledIdle(engine, attemptToken);
+          refreshRailStates(); refreshConnectBar();
+          return;
+        }
         /* BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches
          * Mozilla too — toggle forwards opts to ProcEngine.start,
          * which forwards opts.mtu to tun.start. Without this the

@@ -387,14 +387,28 @@ class MozillaArmanController {
   // failed -> abort with the verdict sentence; cancelled -> quiet abort.
   // Connected is earned only on the traffic proof (2054 F2).
   async connect() {
+    /* BUILD 2067 fix ADV5-1 (audit sibling): the cancel epoch
+     * is captured before prepare and rechecked after every
+     * await before setOn(true) — a cancel landing during the
+     * ensureCoreRunning await after a proceed verdict used to
+     * turn the proxy on after the cancelling stop's
+     * disconnect (the outer stale teardown disconnected it
+     * again, but the proxy-on-after-cancel window was real).
+     * The epoch (not _bootstrapGen) is the predicate: prepare
+     * itself bumps the generation, only an explicit cancel /
+     * cascade bumps the epoch. */
+    const epoch = this._bootstrapCancelEpoch;
     const verdict = await this.prepareIfNeeded();
     if (verdict.status === 'failed') {
       throw new Error(verdict.message || 'Bootstrap failed.');
     }
-    if (verdict.status === 'cancelled') {
+    if (verdict.status === 'cancelled' || epoch !== this._bootstrapCancelEpoch) {
       return { connected: false, cancelled: true };
     }
     await this.ensureCoreRunning();
+    if (epoch !== this._bootstrapCancelEpoch) {
+      return { connected: false, cancelled: true };
+    }
     await this.setOn(true);
     const evidence = await this._trafficProof();
     return { connected: true, evidence };
@@ -462,14 +476,25 @@ class MozillaArmanController {
   async prepareIfNeeded({ force = false } = {}) {
     const flight = this._prepareFlight;
     if (flight) {
-      if (!force || flight.force) return flight.promise;
+      /* BUILD 2067 fix ADV5-1 (audit sibling): a flight that
+       * started BEFORE the latest cancel is doomed — its
+       * verdict is already cancelled whatever it returns, and
+       * a caller arriving after the cancel (the reconnect tap)
+       * joining it would inherit that cancelled verdict and
+       * silently never connect. Such a caller queues behind
+       * the doomed flight exactly like a force caller joining
+       * a non-force flight: wait for it to settle, re-check
+       * the epoch (a cancel during the wait is this caller's
+       * own cancel), then re-run fresh. */
+      const doomed = flight.epoch !== this._bootstrapCancelEpoch;
+      if (!doomed && (!force || flight.force)) return flight.promise;
       const epoch = this._bootstrapCancelEpoch;
       await flight.promise.catch(() => {});
       if (epoch !== this._bootstrapCancelEpoch) return { status: 'cancelled' };
-      return this.prepareIfNeeded({ force: true });
+      return this.prepareIfNeeded({ force });
     }
     const promise = this._prepareIfNeededInner({ force });
-    const mine = { force: !!force, promise };
+    const mine = { force: !!force, promise, epoch: this._bootstrapCancelEpoch };
     this._prepareFlight = mine;
     try { return await promise; }
     finally { if (this._prepareFlight === mine) this._prepareFlight = null; }
@@ -482,6 +507,16 @@ class MozillaArmanController {
       await this.ensureCoreRunning();
       if (cancelled()) return { status: 'cancelled' };
       const status = await this._requireApi().status();
+      /* BUILD 2067 fix ADV5-1 (round-5 High): the status read
+       * is an await boundary too — without this recheck a
+       * cancel landing during it still returned 'proceed'
+       * from the donor-off and fresh-pass returns below (and
+       * the forced donor-off proceed/failed pair), and the
+       * funnel started the connect after the user's cancel
+       * and its Idle paint. Every return reachable from here
+       * without another await is covered by this one check;
+       * the relay/donor paths recheck after their own awaits. */
+      if (cancelled()) return { status: 'cancelled' };
       const donor = this.bootstrapDonor();
       if (!force && donor === 'off') return { status: 'proceed' };
       if (!force && this.passFreshEnough(status.pass_expires_at)) {
@@ -520,25 +555,42 @@ class MozillaArmanController {
     const cancelled = () => gen !== this._bootstrapGen;
     let face = null;
     let owned = false;
+    let result;
     try {
       const started = await this._startDonor(donor);
       face = started.face;
       owned = started.owned;
-      if (cancelled()) return { status: 'cancelled' };
-      const socks = typeof this.deps.donorSocksAddress === 'function'
-        ? this.deps.donorSocksAddress(donor)
-        : null;
-      if (!socks) return { status: 'failed', message: `Bootstrap via ${donor} failed.` };
-      await this._waitForDonor(donor, face, socks);
-      if (cancelled()) return { status: 'cancelled' };
-      await this._prepare({ socks });
-      if (cancelled()) return { status: 'cancelled' };
-      return { status: 'proceed' };
+      if (cancelled()) result = { status: 'cancelled' };
+      else {
+        const socks = typeof this.deps.donorSocksAddress === 'function'
+          ? this.deps.donorSocksAddress(donor)
+          : null;
+        if (!socks) result = { status: 'failed', message: `Bootstrap via ${donor} failed.` };
+        else {
+          await this._waitForDonor(donor, face, socks);
+          if (cancelled()) result = { status: 'cancelled' };
+          else {
+            await this._prepare({ socks });
+            result = cancelled() ? { status: 'cancelled' } : { status: 'proceed' };
+          }
+        }
+      }
     } finally {
       if (face && owned) {
         await this._stopDonor(donor, face).catch(() => {});
       }
     }
+    /* BUILD 2067 fix ADV5-1 (audit: every await in prepare):
+     * the owned-donor stop in the finally is itself an await
+     * boundary — a verdict computed before it (proceed, or
+     * the no-socks failed) used to be delivered after a
+     * cancel landing during the donor stop. The verdict is
+     * only final once the finally has settled; a cancel by
+     * then overrides it, exactly as the catch path does.
+     * (Throws still propagate through the finally to the
+     * caller's catch, which rechecks cancelled there.) */
+    if (cancelled()) return { status: 'cancelled' };
+    return result;
   }
 
   async _startDonor(donor) {
