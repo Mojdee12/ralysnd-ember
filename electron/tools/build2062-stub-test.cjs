@@ -1884,7 +1884,10 @@ function loadSubs(stub) {
       return { classList: { toggle: (c, v) => { if (v === undefined) { if (cls.has(c)) cls.delete(c); else cls.add(c); } else if (v) cls.add(c); else cls.delete(c); }, contains: (c) => cls.has(c) }, closest: () => row, __cls: cls };
     };
     const t1 = mkTgl('Kill switch'); const t2 = mkTgl('Block outside the tunnel');
-    const m5ctx = { console, Set, document: { querySelectorAll: () => [t1, t2] }, currentScreen: 'settings', store: { selectedEngine: 'mozilla' } };
+    /* BUILD 2067 OA (ADV10-1): syncTogglesForKey reads the
+     * selection via selectedWordEngine — stub the mapping. */
+    const m5ctx = { console, Set, document: { querySelectorAll: () => [t1, t2] }, currentScreen: 'settings', store: { selectedEngine: 'mozilla' },
+      selectedWordEngine: () => 'mozilla' };
     vm.createContext(m5ctx);
     vm.runInContext(tbSrc, m5ctx);
     vm.runInContext(syncSrc, m5ctx);

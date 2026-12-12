@@ -274,7 +274,9 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
 
 /* ================= W-5 — wiring ================= */
 {
-  ok(/const routeBtn = document\.getElementById\('route-connect'\);[\s\S]{0,400}routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\) \|\| store\.selectedEngine \|\| 'mozilla'\)/.test(appSrc),
+  /* BUILD 2067 OA (ADV10-1): fallback reads the selection
+   * through selectedWordEngine (face->word), never raw. */
+  ok(/const routeBtn = document\.getElementById\('route-connect'\);[\s\S]{0,400}routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\) \|\| selectedWordEngine\(\)\)/.test(appSrc),
     'W-5: wireControls binds #route-connect to toggleConnect (screen engine, else selected)');
   const railSrc = extractFn(appSrc, 'railHTML');
   ok(railSrc.includes('class="rail"') && railSrc.includes('class="brand"') &&
