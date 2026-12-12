@@ -834,7 +834,11 @@ function loadSubs(stub) {
   const h6src = ['lanternSessions', 'lanternSessionMinutes', 'fmtDurationMin', 'paintLanternSessions'].map(h6fn);
   check('H-6 session helpers extractable for the functional check', h6src.every(Boolean));
   if (h6src.every(Boolean)) {
-    const now = Date.now();
+    // BUILD 2064 CI repair: anchor sessions to local noon today —
+    // now-30m crosses midnight in a 00:07 UTC CI run and "today"
+    // legitimately reads 0. Same durations, date-boundary-proof.
+    const anchorDate = new Date(); anchorDate.setHours(12, 0, 0, 0);
+    const now = anchorDate.getTime();
     const iso = (ms) => new Date(ms).toISOString();
     const els = {};
     const mkEl = () => ({ textContent: '', innerHTML: '' });
@@ -959,18 +963,32 @@ function loadSubs(stub) {
   const KH = require(path.join(ROOT, 'host', 'killswitch-helper.js'));
   const h3tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-ks-'));
   try {
+    // BUILD 2064 CI repair: shebang .js fakes spawn EFTYPE on
+    // Windows. Fake = copy of node itself + NODE_OPTIONS preload
+    // that prints the body and exits (args like 'disarm' ignored).
+    const preload = path.join(h3tmp, 'fake-preload.cjs');
+    fs.writeFileSync(preload, 'eval(process.env.EMBER_FAKE_BODY || ""); process.exit(process.exitCode || 0);\n');
     const mkFake = (name, body) => {
-      const f = path.join(h3tmp, name);
-      fs.writeFileSync(f, '#!/usr/bin/env node\n' + body + '\n');
-      fs.chmodSync(f, 0o755);
-      return f;
+      const f = path.join(h3tmp, name.replace(/\.js$/, '') + (process.platform === 'win32' ? '.exe' : ''));
+      fs.copyFileSync(process.execPath, f);
+      try { fs.chmodSync(f, 0o755); } catch {}
+      return { path: f, body };
+    };
+    const withFake = (exe, fn) => {
+      const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
+      process.env.NODE_OPTIONS = '--require "' + preload + '"';
+      process.env.EMBER_FAKE_BODY = (exe && exe.body) || '';
+      try { return fn(); } finally {
+        if (prevOpts === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = prevOpts;
+        if (prevBody === undefined) delete process.env.EMBER_FAKE_BODY; else process.env.EMBER_FAKE_BODY = prevBody;
+      }
     };
     const okExe = mkFake('ks-ok.js', "console.log(JSON.stringify({armed:false,interfaceIndex:7}));");
     const armedExe = mkFake('ks-armed.js', "console.log(JSON.stringify({armed:true,interfaceIndex:7}));");
     const badExe = mkFake('ks-bad.js', "console.log('not json');");
-    check('H-3 disarmSync true when the helper reports armed:false', KH.killswitchDisarmSync(okExe) === true);
-    check('H-3 disarmSync false when the helper still reports armed', KH.killswitchDisarmSync(armedExe) === false);
-    check('H-3 disarmSync false on unreadable helper output', KH.killswitchDisarmSync(badExe) === false);
+    check('H-3 disarmSync true when the helper reports armed:false', withFake(okExe, () => KH.killswitchDisarmSync(okExe.path)) === true);
+    check('H-3 disarmSync false when the helper still reports armed', withFake(armedExe, () => KH.killswitchDisarmSync(armedExe.path)) === false);
+    check('H-3 disarmSync false on unreadable helper output', withFake(badExe, () => KH.killswitchDisarmSync(badExe.path)) === false);
     check('H-3 disarmSync false on a missing exe (never throws)', KH.killswitchDisarmSync(path.join(h3tmp, 'nope')) === false);
     check('H-3 disarmSync false on a null exe (never throws)', KH.killswitchDisarmSync(null) === false);
   } finally { fs.rmSync(h3tmp, { recursive: true, force: true }); }
@@ -1010,28 +1028,41 @@ function loadSubs(stub) {
   const SP = require(path.join(ROOT, 'host', 'sysproxy.js'));
   const h7tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ember2062-sp-'));
   try {
+    const preload = path.join(h7tmp, 'fake-preload.cjs');
+    fs.writeFileSync(preload, 'eval(process.env.EMBER_FAKE_BODY || ""); process.exit(process.exitCode || 0);\n');
     const mkFake = (name, body) => {
-      const f = path.join(h7tmp, name);
-      fs.writeFileSync(f, '#!/usr/bin/env node\n' + body + '\n');
-      fs.chmodSync(f, 0o755);
-      return f;
+      const f = path.join(h7tmp, name.replace(/\.js$/, '') + (process.platform === 'win32' ? '.exe' : ''));
+      fs.copyFileSync(process.execPath, f);
+      try { fs.chmodSync(f, 0o755); } catch {}
+      return { path: f, body };
+    };
+    const withFake = (exe, fn) => {
+      const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
+      process.env.NODE_OPTIONS = '--require "' + preload + '"';
+      process.env.EMBER_FAKE_BODY = (exe && exe.body) || '';
+      const restore = () => {
+        if (prevOpts === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = prevOpts;
+        if (prevBody === undefined) delete process.env.EMBER_FAKE_BODY; else process.env.EMBER_FAKE_BODY = prevBody;
+      };
+      try { const r = fn(); if (r && typeof r.finally === 'function') return r.finally(restore); restore(); return r; }
+      catch (e) { restore(); throw e; }
     };
     const okExe = mkFake('sp-ok.js', "console.log(JSON.stringify({enabled:false,server:'',ours:false,taken:false,takenBy:''}));");
     const oursExe = mkFake('sp-ours.js', "console.log(JSON.stringify({enabled:true,server:'socks=127.0.0.1:10808',ours:true,taken:false,takenBy:''}));");
     const badExe = mkFake('sp-bad.js', "console.log('not json');");
-    check('H-7 restoreSync true when the helper reports ours:false', SP.sysproxyRestoreSync(okExe, 'socks=127.0.0.1:10808') === true);
-    check('H-7 restoreSync false when our setting is still in place', SP.sysproxyRestoreSync(oursExe, 'socks=127.0.0.1:10808') === false);
-    check('H-7 restoreSync false on unreadable helper output', SP.sysproxyRestoreSync(badExe, 'socks=127.0.0.1:10808') === false);
+    check('H-7 restoreSync true when the helper reports ours:false', withFake(okExe, () => SP.sysproxyRestoreSync(okExe.path, 'socks=127.0.0.1:10808')) === true);
+    check('H-7 restoreSync false when our setting is still in place', withFake(oursExe, () => SP.sysproxyRestoreSync(oursExe.path, 'socks=127.0.0.1:10808')) === false);
+    check('H-7 restoreSync false on unreadable helper output', withFake(badExe, () => SP.sysproxyRestoreSync(badExe.path, 'socks=127.0.0.1:10808')) === false);
     check('H-7 restoreSync false on a missing exe (never throws)', SP.sysproxyRestoreSync(path.join(h7tmp, 'nope'), 'socks=127.0.0.1:10808') === false);
-    check('H-7 restoreSync false on a null server (never throws)', SP.sysproxyRestoreSync(okExe, null) === false);
+    check('H-7 restoreSync false on a null server (never throws)', SP.sysproxyRestoreSync(okExe.path, null) === false);
     // createSysproxyRun functional: argv shape + verbatim JSON + verbatim stderr
-    const run = SP.createSysproxyRun({ exePath: okExe });
-    const r = await run('state', { server: 'socks=127.0.0.1:10808' });
+    const run = SP.createSysproxyRun({ exePath: okExe.path });
+    const r = await withFake(okExe, () => run('state', { server: 'socks=127.0.0.1:10808' }));
     check('H-7 run resolves the helper JSON verbatim', r && r.enabled === false && r.ours === false);
     const errExe = mkFake('sp-err.js', "console.error('ember-sysproxy: set needs --server <proxy>'); process.exit(1);");
-    const runErr = SP.createSysproxyRun({ exePath: errExe });
+    const runErr = SP.createSysproxyRun({ exePath: errExe.path });
     let errText = '';
-    try { await runErr('set', { server: 'socks=127.0.0.1:10808' }); } catch (e) { errText = String((e && e.message) || e); }
+    try { await withFake(errExe, () => runErr('set', { server: 'socks=127.0.0.1:10808' })); } catch (e) { errText = String((e && e.message) || e); }
     check('H-7 run rejects with the helper stderr verbatim', /needs --server/.test(errText), errText);
     let noServerErr = '';
     try { await run('set', {}); } catch (e) { noServerErr = String((e && e.message) || e); }
