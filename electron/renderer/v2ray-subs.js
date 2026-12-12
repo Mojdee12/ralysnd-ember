@@ -449,6 +449,54 @@
     return removed;
   }
 
+  /* ADV17-1: forget by identity too. Hydrate adopts
+   * id-less legacy profiles as members (same object
+   * ref), but forgetProfile(id) is a no-op for them —
+   * Delete removed store+disk+credential while the
+   * member ref survived, so the next failed Update-all
+   * sync pushed it back and re-vaulted it: undeletable
+   * while fetches kept failing. Exact ref only:
+   * distinct id-less profiles are never touched, and
+   * a same-id member copy of a surviving duplicate
+   * stays (id-based forgetProfile runs separately,
+   * only when the last same-id copy is deleted). */
+  function forgetProfileRef(profile) {
+    if (!profile) return 0;
+    var removed = 0;
+    Object.keys(members).forEach(function (k) {
+      var m = members[k];
+      if (!m || !Array.isArray(m.profiles)) return;
+      var before = m.profiles.length;
+      m.profiles = m.profiles.filter(function (p) {
+        return !p || p !== profile;
+      });
+      removed += before - m.profiles.length;
+    });
+    return removed;
+  }
+
+  /* ADV17-1 sibling: the profile editor replaces the
+   * store object with an edited copy; a member entry
+   * still referencing the original would paint/ping
+   * its stale fields. Swap the member ref in place —
+   * forgetting instead would open a window where a
+   * sync before the next paint drops the edited
+   * registry member from the store. */
+  function swapProfileRef(oldProfile, newProfile) {
+    if (!oldProfile || !newProfile || oldProfile === newProfile) return 0;
+    var swapped = 0;
+    Object.keys(members).forEach(function (k) {
+      var m = members[k];
+      if (!m || !Array.isArray(m.profiles)) return;
+      m.profiles = m.profiles.map(function (p) {
+        if (p !== oldProfile) return p;
+        swapped++;
+        return newProfile;
+      });
+    });
+    return swapped;
+  }
+
   function scratchPort() {
     var port = SCRATCH_PORT_BASE + (scratchCounter % 40);
     scratchCounter++;
@@ -1164,6 +1212,8 @@
     profilesOf: profilesOf,
     hydrateFromStore: hydrateFromStore,
     forgetProfile: forgetProfile,
+    forgetProfileRef: forgetProfileRef,
+    swapProfileRef: swapProfileRef,
     pingProfile: pingProfile,
     pingSubscription: pingSubscription,
     requestStop: requestStop,

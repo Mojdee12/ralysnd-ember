@@ -436,7 +436,10 @@ $stubSuites = @(
     'build2067-tb-stub-test.cjs',
     # BUILD 2067 UA: adversarial round-16 group-only
     # adopted-profile duplication locks.
-    'build2067-ua-stub-test.cjs'
+    'build2067-ua-stub-test.cjs',
+    # BUILD 2067 VA: adversarial round-17 id-less
+    # delete resurrection + same-name paint/ping locks.
+    'build2067-va-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
