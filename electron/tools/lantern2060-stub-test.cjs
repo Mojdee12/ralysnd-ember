@@ -201,6 +201,12 @@ const S = {
    * until disconnectReleases.shift()() is called, modelling a
    * user disconnect racing the proof-fail teardown). */
   disconnectScript: null, disconnectReleases: [],
+  /* BUILD 2066 fix L-3R: statusScript entry 'hold:<word>'
+   * parks that status read until statusReleases.shift()()
+   * is called, then answers the held snapshot word (the
+   * daemon state at read start) without touching S.vpnWord —
+   * modelling a stale read resolving after a newer one. */
+  statusReleases: [],
 };
 function resetLanternFake() {
   S.calls = []; S.daemonRunning = true; S.vpnWord = 'disconnected';
@@ -209,6 +215,7 @@ function resetLanternFake() {
   S.disconnectPosts = 0; S.disconnectFail = false;
   S.adapterStatsQueue = null; S.exitDirect = false; S.fetchLog = [];
   S.disconnectScript = null; S.disconnectReleases = [];
+  S.statusReleases = [];
 }
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
@@ -233,6 +240,11 @@ async function svcImpl(method, params) {
         let w = S.vpnWord;
         if (Array.isArray(S.statusScript) && S.statusScript.length) w = S.statusScript.shift();
         if (w === 'FAIL') return { status: 500, body: JSON.stringify('status read failed') };
+        if (typeof w === 'string' && w.startsWith('hold:')) {
+          const held = w.slice(5);
+          await new Promise((resolve) => { S.statusReleases.push(resolve); });
+          return { status: 200, body: JSON.stringify(held) };
+        }
         S.vpnWord = w;
         return { status: 200, body: JSON.stringify(w) };
       }
@@ -775,6 +787,101 @@ async function partB() {
        word('lantern') === 'Failed',
       'L2066-R19c (LM-1 NEG) teardown word error: Failed is the daemon word paint, still NOT confirmed',
       err19c);
+
+    /* R20 — BUILD 2066 fix L-3R (adversarial round 2): the
+     * proof-fail teardown status read is HELD; a user
+     * disconnect lands meanwhile and its own read notes
+     * 'disconnected' under Idle; the held teardown read then
+     * resolves its stale 'connected' snapshot. The note into
+     * _vpnWord is gen/sequence-checked, so running must stay
+     * false under Idle (pre-fix the unconditional note left
+     * _vpnWord='connected'/running=true), and the stale
+     * attempt still settles cancelled. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected', 'hold:connected'];
+    const settled20 = lan.connect().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    const d20 = await lan.disconnect();
+    const idle20 = word('lantern') === 'Idle' && lan.running === false;
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const err20 = await settled20;
+    ok(!!err20 && err20.cancelled === true && d20 && d20.ok === true &&
+       idle20 && word('lantern') === 'Idle' &&
+       lan._vpnWord === 'disconnected' && lan.running === false &&
+       !wordHistory.includes('Failed'),
+      'L2066-R20 (L-3R) stale teardown read resolving connected after user disconnect does not poison _vpnWord/running under Idle',
+      (err20 && err20.message) + ' vpnWord=' + lan._vpnWord);
+    /* R20b — NEGATIVE control (guard must not over-block): a
+     * current-generation, newest read still notes its word. */
+    reset();
+    S.statusScript = ['connected'];
+    const w20b = await lan._statusWord();
+    ok(w20b === 'connected' && lan._vpnWord === 'connected' &&
+       lan.running === true,
+      'L2066-R20b (L-3R NEG) current-gen newest status read still notes connected; running follows');
+    /* R20c — same-generation out-of-order pair: read A starts
+     * first and resolves last with 'connected'; read B starts
+     * second and notes 'disconnected'. A must not overwrite
+     * B's note, but A still RETURNS its own word to its
+     * caller (only the shared cache is protected). */
+    reset();
+    S.statusScript = ['hold:connected', 'disconnected'];
+    const p20c = lan._statusWord();
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    const w20cB = await lan._statusWord();
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const w20cA = await p20c;
+    ok(w20cB === 'disconnected' && w20cA === 'connected' &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R20c (L-3R) same-gen older-started read resolving last returns its word but does not note over the newer read');
+    /* R20d — external read started AFTER the disconnect's
+     * gen bump (so generation alone would pass it) whose
+     * snapshot predates the disconnect: it resolves
+     * 'connected' after the disconnect's own disconnected
+     * read/direct set. The sequence barrier must keep
+     * _vpnWord/running disconnected under Idle, while the
+     * external caller still receives its word. */
+    reset();
+    S.vpnWord = 'connected';
+    lan._vpnWord = 'connected';
+    S.disconnectScript = ['hold-ok'];
+    const d20dP = lan.disconnect();
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    S.statusScript = ['hold:connected'];
+    const p20d = lan._statusWord();
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const d20d = await d20dP;
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const w20d = await p20d;
+    ok(d20d && d20d.ok === true && w20d === 'connected' &&
+       word('lantern') === 'Idle' &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R20d (L-3R) post-bump external stale-snapshot read does not note over the disconnect barrier');
+    /* R20e — the gen half on its own: a held read resolves
+     * after the disconnect's gen bump but BEFORE any newer
+     * read/direct set advances the sequence (disconnect POST
+     * held). Sequence alone would still note it; the stale
+     * generation must refuse the note. */
+    reset();
+    S.vpnWord = 'connected';
+    lan._vpnWord = 'disconnected';
+    S.statusScript = ['hold:connected'];
+    const p20e = lan._statusWord();
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    S.disconnectScript = ['hold-ok'];
+    const d20eP = lan.disconnect();
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const w20e = await p20e;
+    const mid20e = lan._vpnWord !== 'connected' && lan.running === false;
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const d20e = await d20eP;
+    ok(w20e === 'connected' && mid20e && d20e && d20e.ok === true &&
+       word('lantern') === 'Idle' && lan.running === false,
+      'L2066-R20e (L-3R) stale-gen read resolving before any newer read does not note (gen half locked)');
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}

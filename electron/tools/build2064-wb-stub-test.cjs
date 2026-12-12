@@ -1236,6 +1236,172 @@ const echDialer = (cfg, tag) => {
       .config.routing.rules[0].ip[0] === '!!geoip:cn' &&
     buildCustom(['regexp::example\\.com$'])
       .config.routing.rules[0].domain[0] === 'regexp::example\\.com$');
+
+  /* BUILD 2066 GB (round-2 L-1R): the FA invisible/
+   * homoglyph set was finite. Kind split by any Cf
+   * format char / Mn-Me combining mark / blank filler,
+   * Cyrillic/Greek homoglyph kind letters, colon
+   * lookalikes U+FE55/U+02F8, ext-* minus variants and
+   * mandatory invisible regexp atoms all judge like
+   * their plain spellings; narrow same-spelling builds
+   * beside every refusal, tokens verbatim. */
+  for (const [name, tok] of [
+      ['U+2063 in regexp', 'reg\u2063exp:\\.[a-z]{2}$'],
+      ['U+180E in geosite', 'geo\u180esite:geolocation-!cn'],
+      ['U+2063 in keyword', 'key\u2063word:.'],
+      ['U+034F in regexp', 'reg\u034fexp:\\.[a-z]{2}$'],
+      ['U+FE0F in regexp', 'reg\ufe0fexp:\\.[a-z]{2}$'],
+      ['Cf tag in regexp', 'reg\u{e0061}exp:\\.[a-z]{2}$'],
+      ['bidi control in regexp', 'reg\u202eexp:\\.[a-z]{2}$'],
+      ['combining accent in regexp', 'reg\u0301exp:\\.[a-z]{2}$'],
+      ['enclosing mark in regexp', 'reg\u20ddexp:\\.[a-z]{2}$'],
+      ['Hangul filler in regexp', 'reg\u3164exp:\\.[a-z]{2}$'],
+      ['braille blank in regexp', 'reg\u2800exp:\\.[a-z]{2}$'],
+      ['Cyrillic e in regexp', 'r\u0435gexp:\\.[a-z]{2}$'],
+      ['Cyrillic e in geosite', 'g\u0435osit\u0435:geolocation-!cn'],
+      ['Cyrillic e in keyword', 'k\u0435yword:.'],
+      ['Greek epsilon in regexp', 'r\u03b5gexp:\\.[a-z]{2}$'],
+      ['small colon U+FE55', 'regexp\ufe55\\.[a-z]{2}$'],
+      ['raised colon U+02F8', 'regexp\u02f8\\.[a-z]{2}$'],
+      ['Armenian colon U+0589', 'regexp\u0589\\.[a-z]{2}$'],
+      ['two-dot U+205A', 'regexp\u205a\\.[a-z]{2}$'],
+      ['mixed small+plain colon', 'regexp\ufe55:\\.[a-z]{2}$'],
+      ['ext U+2212 domain inverse',
+        'ext\u2212domain:geosite.dat:geolocation-!cn'],
+      ['ext U+FE63 domain inverse',
+        'ext\ufe63domain:geosite.dat:geolocation-!cn'],
+      ['ext U+2043 site inverse',
+        'ext\u2043site:geosite.dat:geolocation-!cn'],
+      ['small bang inverse geosite', 'geosite:geolocation\ufe57cn'],
+      ['keyword dot invisible pad', 'keyword:.\u2063'],
+      ['keyword invisible pad single', 'keyword:\u2063a'],
+      ['quantified pad in regexp kind', 'reg\u2063+exp:\\.[a-z]{2}$'],
+      ['keyword dot quantified pad', 'keyword:.\u2063+']]) {
+    check('2066 GB L-1R invisible/homoglyph sole-direct refused ' +
+      'custom: ' + name,
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['ext U+2212 ip inverse code', 'ext\u2212ip:geoip.dat:!cn'],
+      ['ext U+FE63 ip inverse code', 'ext\ufe63ip:geoip.dat:!cn'],
+      ['Cyrillic e in geoip', 'g\u0435oip:!cn'],
+      ['U+2063 in geoip', 'geo\u2063ip:!cn'],
+      ['small colon geoip', 'geoip\ufe55!cn'],
+      ['invisible pad after bang', '!\u2063geoip:cn']]) {
+    check('2066 GB L-1R invisible/homoglyph reverse-IP refused ' +
+      'custom: ' + name,
+      throws(() => buildCustomIp([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['U+2063 regexp specific', 'reg\u2063exp:example\\.com$'],
+      ['U+180E geosite cn', 'geo\u180esite:cn'],
+      ['U+FE0F regexp specific', 'reg\ufe0fexp:example\\.com$'],
+      ['Cf tag regexp specific', 'reg\u{e0061}exp:example\\.com$'],
+      ['Cyrillic regexp specific', 'r\u0435gexp:example\\.com$'],
+      ['Greek regexp specific', 'r\u03b5gexp:example\\.com$'],
+      ['Cyrillic geosite cn', 'g\u0435osite:cn'],
+      ['small colon specific', 'regexp\ufe55example\\.com$'],
+      ['raised colon specific', 'regexp\u02f8example\\.com$'],
+      ['ext minus cn', 'ext\u2212domain:geosite.dat:cn'],
+      ['ext minus cn@ads', 'ext\u2212domain:geosite.dat:cn@ads'],
+      ['small-at attr narrows', 'geosite:cn\ufe6b!cn'],
+      ['keyword invisible pad specific', 'keyword:exam\u2063ple'],
+      ['domain invisible pad specific', 'domain:example\u2063.com'],
+      ['domain Cyrillic single TLD', 'domain:d\u0435'],
+      ['quantified pad regexp specific', 'reg\u2063+exp:example\\.com$']]) {
+    check('2066 GB L-1R legit narrow same spelling builds custom: ' +
+      name, buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['ext minus ip cn', 'ext\u2212ip:geoip.dat:cn'],
+      ['Cyrillic geoip cn', 'g\u0435oip:cn'],
+      ['small colon geoip cn', 'geoip\ufe55cn'],
+      ['bang parity invisible pad', '!\u2063!geoip:cn']]) {
+    check('2066 GB L-1R legit narrow IP same spelling builds ' +
+      'custom: ' + name,
+      buildCustomIp([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 GB L-1R pooled Cyrillic/padded ccTLD enumeration ' +
+    'refused, 11 narrow build',
+    throws(() => buildCustom(cc58.slice(0, 12).map(c =>
+      'domain:' + c[0] + (c[1] === 'e' ? '\u0435' : c[1]))),
+      CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      cc58.slice(0, 12).map(c => c + '\u2063')), CUSTOM_NAMED) &&
+    buildCustom(cc58.slice(0, 11).map(c => 'domain:' + c))
+      .config.routing.rules.length === 2);
+  for (const [name, tok] of [
+      ['U+180E atom', 'regexp:\u180e\\.[a-z]{2}$'],
+      ['U+2063 atom', 'regexp:\u2063\\.[a-z]{2}$'],
+      ['U+034F atom', 'regexp:\u034f\\.[a-z]{2}$'],
+      ['U+FE0F atom', 'regexp:\ufe0f\\.[a-z]{2}$'],
+      ['invisible class', 'regexp:[\u2063\u180e]\\.[a-z]{2}$'],
+      ['variation-selector range', 'regexp:[\ufe00-\ufe0f]\\.[a-z]{2}$'],
+      ['invisible alternation group',
+        'regexp:(?:\u2063|\ufe0f)\\.[a-z]{2}$'],
+      ['invisible plus', 'regexp:\u2063+\\.[a-z]{2}$'],
+      ['invisible exact count', 'regexp:\u2063{2}\\.[a-z]{2}$'],
+      ['hex invisible', 'regexp:\\x{2063}\\.[a-z]{2}$'],
+      ['hex invisible class', 'regexp:[\\x{2063}]\\.[a-z]{2}$'],
+      ['internal invisible class', 'regexp:\\.[\u2063][a-z]{2}$'],
+      ['trailing invisible', 'regexp:\\.[a-z]{2}\u2063$']]) {
+    check('2066 GB L-1R mandatory invisible atom refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  check('2066 GB L-1R pooled invisible halves + enumeration ' +
+    'refused editor+custom',
+    throws(() => P.compileRoutingRules([
+      { domain: ['regexp:\u2063\\.[a-m]{2}$'], outboundTag: 'direct' },
+      { domain: ['regexp:\ufe0f\\.[n-z]{2}$'], outboundTag: 'direct' }]),
+      /catch-all across rules/) &&
+    throws(() => buildCustomRules([
+      { type: 'field', domain: ['regexp:\u2063\\.[a-m]{2}$'],
+        outboundTag: 'direct' },
+      { type: 'field', domain: ['regexp:\u034f\\.[n-z]{2}$'],
+        outboundTag: 'direct' }]), /together match all traffic/) &&
+    throws(() => P.compileRoutingRules([{ domain: ['regexp:\u2063\\.(' +
+      alt12 + ')$'], outboundTag: 'direct' }]), NAMED));
+  for (const [name, tok] of [
+      ['invisible specific', 'regexp:\u2063example\\.com$'],
+      ['combining cafe specific', 'regexp:cafe\u0301\\.example\\.com$'],
+      ['combining e ccTLD narrow', 'regexp:e\u0301\\.[a-z]{2}$'],
+      ['mixed invisible class', 'regexp:[a\u2063]\\.[a-z]{2}$'],
+      ['optional invisible specific', 'regexp:\u2063*example\\.com$']]) {
+    check('2066 GB L-1R legit narrow invisible atom builds ' +
+      'editor+custom: ' + name, editorOk([tok]) &&
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 GB L-1R negated invisible class stays live (refused), ' +
+    'port-443 invisible ccTLD builds',
+    throws(() => P.compileRoutingRules(
+      [{ domain: ['regexp:[^\u2063]\\.[a-z]{2}$'],
+        outboundTag: 'direct' }]), NAMED) &&
+    P.compileRoutingRules([{ domain: ['regexp:\u2063\\.[a-z]{2}$'],
+      port: '443', outboundTag: 'direct' }]).rules.length === 1);
+  /* Judging-only: invisible/homoglyph tokens verbatim. */
+  check('2066 GB compiled tokens verbatim (judging only)',
+    buildCustom(['reg\u2063exp:example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        'reg\u2063exp:example\\.com$' &&
+    buildCustom(['r\u0435gexp:example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        'r\u0435gexp:example\\.com$' &&
+    buildCustom(['regexp\ufe55example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        'regexp\ufe55example\\.com$' &&
+    buildCustom(['ext\u2212domain:geosite.dat:cn'])
+      .config.routing.rules[0].domain[0] ===
+        'ext\u2212domain:geosite.dat:cn' &&
+    P.compileRoutingRules(
+      [{ domain: ['regexp:\u2063example\\.com$'],
+        outboundTag: 'direct' }]).rules[0].domain[0] ===
+        'regexp:\u2063example\\.com$');
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
