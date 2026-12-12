@@ -222,6 +222,8 @@ const S = {
    * daemon start (hold-ok / hold-fail) — the cancel-during-
    * proof / terminal / start shapes. */
   holdProofExit: false, exitReleases: [],
+  /* ADV-1 sibling: held /server/selected POST. */
+  holdSelected: false, selectedReleases: [],
   adapterStatsCalls: 0, holdAdapterStatsAfter: -1, adapterStatsReleases: [],
   startScript: null, startReleases: [],
 };
@@ -234,6 +236,7 @@ function resetLanternFake() {
   S.disconnectScript = null; S.disconnectReleases = [];
   S.statusReleases = [];
   S.holdProofExit = false; S.exitReleases = [];
+  S.holdSelected = false; S.selectedReleases = [];
   S.adapterStatsCalls = 0; S.holdAdapterStatsAfter = -1;
   S.adapterStatsReleases = [];
   S.startScript = null; S.startReleases = [];
@@ -287,6 +290,14 @@ async function svcImpl(method, params) {
           await new Promise((resolve) => { S.statusReleases.push(resolve); });
           return { status: 500, body: JSON.stringify('status read failed') };
         }
+        /* BUILD 2067 fix ADV-2: 'hold-live' parks the read,
+         * then answers the LIVE daemon word at release —
+         * a slow status read whose snapshot is taken after
+         * a held POST lands during it. */
+        if (w === 'hold-live') {
+          await new Promise((resolve) => { S.statusReleases.push(resolve); });
+          return { status: 200, body: JSON.stringify(S.vpnWord) };
+        }
         S.vpnWord = w;
         return { status: 200, body: JSON.stringify(w) };
       }
@@ -314,7 +325,10 @@ async function svcImpl(method, params) {
       }
       if (p === '/servers') return { status: 200, body: JSON.stringify([{ id: 'srv-a' }, { id: 'srv-b' }]) };
       if (p === '/server/selected' && params.method === 'GET') return { status: 200, body: JSON.stringify({ id: S.selected || 'srv-a' }) };
-      if (p === '/server/selected' && params.method === 'POST') { S.selected = params.body && params.body.id; return { status: 200, body: JSON.stringify({ ok: true }) }; }
+      if (p === '/server/selected' && params.method === 'POST') {
+        if (S.holdSelected) await new Promise((resolve) => { S.selectedReleases.push(resolve); });
+        S.selected = params.body && params.body.id; return { status: 200, body: JSON.stringify({ ok: true }) };
+      }
       return { status: 200, body: JSON.stringify({}) };
     }
     default: return { ok: true };
@@ -370,6 +384,11 @@ async function partB() {
       lan._vpnWord = '';
       lan._statusPending = null;
       lan._statusInFlight.clear();
+      /* ADV-1/ADV-2: each case models a fresh app — no
+       * tracked daemon POST carries across cases (cases
+       * still release their held POSTs in-case; the locks
+       * assert settlement behaviour before reset). */
+      if (lan._daemonPosts) lan._daemonPosts.clear();
       lan.proofAttempts = 0;
       lan._statsBase = null;
       lan.connectBudgetMs = 4000; lan.disconnectBudgetMs = 2000;
@@ -465,20 +484,33 @@ async function partB() {
       'L2060-R7 single-flight: two concurrent connect() calls share one POST /vpn/connect', 'posts=' + S.connectPosts);
 
     /* R8 — cancel: disconnect() during an in-flight connect
-     * supersedes it (generation) — Idle, no dialog, no Failed. */
+     * supersedes it (generation) — Idle, no dialog, no Failed.
+     * BUILD 2067 fix ADV-2 re-pin (stronger, not weaker): this
+     * shape IS the ADV-2 probe — the connect POST is held, so
+     * the disconnect must NOT settle Idle on its disconnected
+     * reads while that POST floats (2066 settled Idle here and
+     * the held POST then re-upped the tunnel under Idle). Now
+     * it holds Stopping, the released connect re-ups, the
+     * disconnect re-disconnects, and only then Idle. */
     reset();
     S.holdConnect = true;
     S.statusScript = ['connecting', 'connecting', 'connecting', 'disconnected', 'disconnected'];
     const p8 = lan.connect();
     await sleep(100);
-    const d8 = await lan.disconnect();
-    let err8 = null;
-    try { await p8; } catch (e) { err8 = e; }
+    const d8P = lan.disconnect();
+    await sleep(150);
+    const mid8 = word('lantern');
     S.holdConnect = false;
     if (S.connectRelease) S.connectRelease();
-    ok(!!err8 && err8.cancelled === true && d8 && d8.ok === true && word('lantern') === 'Idle' &&
-       !wordHistory.includes('Failed'),
-      'L2060-R8 cancel: disconnect during connect supersedes it (Idle, cancelled, never Failed)', err8 && err8.message);
+    const d8 = await d8P;
+    let err8 = null;
+    try { await p8; } catch (e) { err8 = e; }
+    ok(mid8 === 'Stopping' && !!err8 && err8.cancelled === true &&
+       d8 && d8.ok === true && word('lantern') === 'Idle' &&
+       S.vpnWord === 'disconnected' && S.disconnectPosts === 2 &&
+       lan.running === false && !wordHistory.includes('Failed'),
+      'L2060-R8 (ADV-2 re-pin) cancel during held connect: Stopping until the POST settles, re-up re-disconnected, then Idle; cancelled, never Failed',
+      (err8 && err8.message) + ' mid=' + mid8 + ' posts=' + S.disconnectPosts);
 
     /* R9 — server cycle order (keep lock): the pick posts BEFORE
      * /vpn/connect. BUILD 2065 re-pin: one entry GET /vpn/status
@@ -1297,6 +1329,239 @@ async function partB() {
        !wordHistory.includes('Failed') && !wordHistory.includes('Connected'),
       'L2067-R32 (A2-H1) cancel during proof-fail proof: no stale teardown disconnect, cancelled, Idle preserved',
       'disconnectPosts=' + S.disconnectPosts + ' ' + JSON.stringify(wordHistory));
+
+    /* R33 — BUILD 2067 fix ADV-1 (adversarial High): the
+     * proof-fail teardown disconnect POST is HELD in flight;
+     * user cancel settles Idle; reconnect must NOT reach
+     * Connected while that POST is unsettled (pre-fix it
+     * did, and the held POST then disconnected the daemon
+     * under the Connected word). The reconnect gates under
+     * Connecting, issuing no connect POST, until the held
+     * teardown lands; then it connects for real and the
+     * final word matches the daemon. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.disconnectScript = ['hold-ok'];
+    S.statusScript = ['disconnected', 'connected'];
+    const settled33 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    const d33 = await lan.disconnect();
+    const idle33 = word('lantern') === 'Idle' && S.vpnWord === 'disconnected';
+    S.exitDirect = false;
+    lan.proofAttempts = 0;
+    S.connectPosts = 0; // stub exit-IP model keys on posts; fresh baseline is direct
+    const reconnect33 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    await sleep(200);
+    const gated33 = word('lantern') === 'Connecting' && S.connectPosts === 0;
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const out33 = await reconnect33;
+    const first33 = await settled33;
+    ok(d33 && d33.ok === true && idle33 && gated33 &&
+       !!out33.r && out33.r.ok === true &&
+       word('lantern') === 'Connected' && S.vpnWord === 'connected' &&
+       lan.running === true && !!first33.e && first33.e.cancelled === true,
+      'L2067-R33 (ADV-1) held teardown POST + cancel + reconnect: reconnect gates under Connecting, no Connected until it lands, final word matches daemon',
+      'gated=' + gated33 + ' word=' + word('lantern') + ' daemon=' + S.vpnWord);
+    /* R33b — NEGATIVE control: normal reconnect after a
+     * SETTLED proof-fail teardown, and normal
+     * disconnect/reconnect, are unaffected by the gate. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected'];
+    let err33b = '';
+    try { await lan.connect(); } catch (e) { err33b = e.message; }
+    const failed33b = word('lantern') === 'Failed' && S.vpnWord === 'disconnected';
+    S.exitDirect = false;
+    lan.proofAttempts = 0;
+    S.connectPosts = 0;
+    const r33b = await lan.connect();
+    const d33b = await lan.disconnect();
+    S.connectPosts = 0;
+    const r33c = await lan.connect();
+    ok(/session was disconnected/.test(err33b) && failed33b &&
+       r33b && r33b.ok === true && d33b && d33b.ok === true &&
+       r33c && r33c.ok === true && word('lantern') === 'Connected' &&
+       S.vpnWord === 'connected',
+      'L2067-R33b (ADV-1 NEG) reconnect after settled teardown and normal disconnect/reconnect work ungated',
+      err33b);
+
+    /* R34 — BUILD 2067 fix ADV-2 (adversarial High): the
+     * floating connect POST is HELD; user cancel must not
+     * settle Idle on disconnected reads that began before
+     * that POST settled (pre-fix Idle, then the POST landed
+     * and the daemon was connected under Idle). Stopping
+     * holds, the released POST re-ups, the disconnect
+     * re-disconnects, and only then Idle — final word
+     * matches the daemon, Idle painted exactly once. */
+    reset();
+    S.holdConnect = true;
+    S.statusScript = ['disconnected'];
+    const settled34 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.connectPosts < 1; i++) await sleep(20);
+    await sleep(50);
+    const d34P = lan.disconnect();
+    await sleep(150);
+    const mid34 = word('lantern');
+    const midPosts34 = S.disconnectPosts;
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    const d34 = await d34P;
+    const out34 = await settled34;
+    ok(mid34 === 'Stopping' && midPosts34 === 1 &&
+       d34 && d34.ok === true && word('lantern') === 'Idle' &&
+       S.vpnWord === 'disconnected' && S.disconnectPosts === 2 &&
+       lan.running === false && !!out34.e && out34.e.cancelled === true &&
+       wordHistory.filter(w => w === 'Idle').length === 1,
+      'L2067-R34 (ADV-2) held connect POST + cancel: no Idle before settlement, re-up re-disconnected, final Idle matches daemon',
+      'mid=' + mid34 + ' word=' + word('lantern') + ' daemon=' + S.vpnWord +
+      ' posts=' + S.disconnectPosts);
+    /* R35 — ADV-2 budget expiry: the connect POST never
+     * settles inside the disconnect budget. Bounded honest
+     * paint: Failed may-come-back-up, never Idle; when the
+     * POST finally lands the daemon is connected under
+     * Failed (may-live), not under a false Idle. A fresh
+     * disconnect then settles Idle normally. */
+    reset();
+    S.holdConnect = true;
+    lan.disconnectBudgetMs = 400;
+    S.statusScript = ['disconnected'];
+    const settled35 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.connectPosts < 1; i++) await sleep(20);
+    let err35 = '';
+    try { await lan.disconnect(); } catch (e) { err35 = e.message; }
+    const failed35 = word('lantern') === 'Failed' &&
+      !wordHistory.includes('Idle');
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    await sleep(80);
+    const landed35 = word('lantern') === 'Failed' && S.vpnWord === 'connected';
+    const out35 = await settled35;
+    lan.disconnectBudgetMs = 2000;
+    const d35 = await lan.disconnect();
+    ok(/still in flight/.test(err35) &&
+       /may still come back up/.test(err35) && failed35 && landed35 &&
+       !!out35.e && out35.e.cancelled === true &&
+       d35 && d35.ok === true && word('lantern') === 'Idle' &&
+       S.vpnWord === 'disconnected',
+      'L2067-R35 (ADV-2) connect POST unsettled at disconnect budget expiry: Failed may-live, never Idle; later disconnect settles Idle',
+      err35);
+    /* R36 — ADV-1 gate timeout: the held teardown POST
+     * outlasts the reconnect's gate budget. Bounded honest
+     * paint: Failed may-live, NO connect POST issued; after
+     * the teardown lands a retry connects normally. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.disconnectScript = ['hold-ok'];
+    S.statusScript = ['disconnected', 'connected'];
+    const settled36 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    const d36 = await lan.disconnect();
+    S.exitDirect = false;
+    lan.proofAttempts = 0;
+    S.connectPosts = 0;
+    lan.connectBudgetMs = 400;
+    let err36 = '';
+    try { await lan.connect(); } catch (e) { err36 = e.message; }
+    const gated36 = word('lantern') === 'Failed' && S.connectPosts === 0 &&
+      S.vpnWord === 'disconnected' && !wordHistory.includes('Connected');
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    await sleep(50);
+    lan.connectBudgetMs = 4000;
+    const r36 = await lan.connect();
+    const first36 = await settled36;
+    ok(d36 && d36.ok === true && /still in flight/.test(err36) &&
+       /may still be up or come up/.test(err36) && gated36 &&
+       r36 && r36.ok === true && word('lantern') === 'Connected' &&
+       S.vpnWord === 'connected' && !!first36.e &&
+       first36.e.cancelled === true,
+      'L2067-R36 (ADV-1) gate budget expiry: Failed may-live, no connect issued; retry after settlement connects',
+      err36);
+    /* R37 — ADV-2 variant: the floating connect lands
+     * after our disconnect POST but before any disconnected
+     * read observes the gap (the disconnect's status read
+     * is slow and answers the live 'connected'). The
+     * settlement ordering (connect settled after our
+     * disconnect POST) triggers the re-disconnect; final
+     * Idle matches the daemon. */
+    reset();
+    S.holdConnect = true;
+    S.statusScript = ['disconnected', 'hold:disconnected'];
+    const settled37 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    S.statusScript = ['hold-live'];
+    const d37P = lan.disconnect();
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    const mid37 = word('lantern') === 'Stopping' && S.disconnectPosts === 1;
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    await sleep(30);
+    while (S.statusReleases.length) S.statusReleases.shift()();
+    const d37 = await d37P;
+    const out37 = await settled37;
+    ok(mid37 && d37 && d37.ok === true && word('lantern') === 'Idle' &&
+       S.vpnWord === 'disconnected' && S.disconnectPosts === 2 &&
+       lan.running === false && !!out37.e && out37.e.cancelled === true,
+      'L2067-R37 (ADV-2) connect lands during slow disconnect read: settlement ordering re-disconnects, final Idle matches daemon',
+      'word=' + word('lantern') + ' daemon=' + S.vpnWord +
+      ' posts=' + S.disconnectPosts);
+    /* R38 — cancel DURING the ADV-1 gate wait: the gated
+     * reconnect settles cancelled, the disconnect settles
+     * Idle, no connect POST is ever issued, and the held
+     * teardown landing afterwards changes nothing. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.disconnectScript = ['hold-ok'];
+    S.statusScript = ['disconnected', 'connected'];
+    const settled38 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    const d38a = await lan.disconnect();
+    S.exitDirect = false;
+    lan.proofAttempts = 0;
+    S.connectPosts = 0;
+    const reconnect38 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    await sleep(150);
+    const gated38 = word('lantern') === 'Connecting' && S.connectPosts === 0;
+    const d38 = await lan.disconnect();
+    const out38 = await reconnect38;
+    if (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    await sleep(80);
+    const first38 = await settled38;
+    ok(d38a && d38a.ok === true && gated38 &&
+       d38 && d38.ok === true && !!out38.e && out38.e.cancelled === true &&
+       word('lantern') === 'Idle' && S.vpnWord === 'disconnected' &&
+       S.connectPosts === 0 && !!first38.e && first38.e.cancelled === true,
+      'L2067-R38 (ADV-1) cancel during gate wait: reconnect cancelled, Idle owns the word, held teardown lands harmlessly',
+      'word=' + word('lantern') + ' daemon=' + S.vpnWord +
+      ' posts=' + S.connectPosts);
+    /* R39 — ADV-1 sibling: a /server/selected POST held
+     * across a cancel must not land under a newer session
+     * and switch its server. The reconnect gates on its
+     * settlement (Connecting, no connect POST) until the
+     * pick lands, then connects. */
+    reset();
+    S.holdSelected = true;
+    const settled39 = lan.connect('srv-b').then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.selectedReleases.length < 1; i++) await sleep(20);
+    const d39 = await lan.disconnect();
+    const reconnect39 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    await sleep(150);
+    const gated39 = word('lantern') === 'Connecting' && S.connectPosts === 0 &&
+      S.selected === null;
+    S.holdSelected = false;
+    while (S.selectedReleases.length) S.selectedReleases.shift()();
+    const out39 = await reconnect39;
+    const first39 = await settled39;
+    ok(d39 && d39.ok === true && gated39 &&
+       !!out39.r && out39.r.ok === true &&
+       word('lantern') === 'Connected' && S.vpnWord === 'connected' &&
+       S.selected === 'srv-b' && !!first39.e && first39.e.cancelled === true,
+      'L2067-R39 (ADV-1 sibling) held server-pick POST + cancel + reconnect: reconnect gates until the pick lands, then connects',
+      'gated=' + gated39 + ' word=' + word('lantern') +
+      ' selected=' + S.selected);
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}

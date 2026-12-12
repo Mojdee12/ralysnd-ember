@@ -269,14 +269,14 @@ check('L-3b inconclusive caller: no disconnect, unverified record after Connecte
     const i = ctrl.indexOf('if (!proof.ok && proof.inconclusive) {');
     const j = ctrl.indexOf("engineState.set('lantern', 'Connected');", i);
     const k = ctrl.indexOf("recordUnprovenAdoption('lantern', 'lantern', proof.reason);", i);
-    const d = ctrl.indexOf("await this.call('POST', '/vpn/disconnect', {})", i);
+    const d = ctrl.indexOf("await this._trackedDaemonPost('disconnect', '/vpn/disconnect').promise", i); // ADV-1/2 re-pin: tracked POST
     return i >= 0 && j > i && k > j && d > k &&
       ctrl.includes('return { ok: true, word, proof, unproven: true };');
   })());
 check('Connected still stamped only after proof; proof failure still disconnects',
   ctrl.indexOf("engineState.set('lantern', 'Connected')") >
     ctrl.indexOf('await this._trafficProof(baselineIps, gen)') &&
-  ctrl.includes("await this.call('POST', '/vpn/disconnect', {})"));
+  ctrl.includes("await this._trackedDaemonPost('disconnect', '/vpn/disconnect').promise")); // ADV-1/2 re-pin
 check('A-L2 disconnect failure captured + status re-read; swallowed-disconnect shape is gone',
   ctrl.includes('.catch(e => { disconnectErr = e; });') &&
   ctrl.includes('let afterWord = \'\';') &&

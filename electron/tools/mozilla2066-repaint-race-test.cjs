@@ -1530,6 +1530,66 @@ async function pingInFlight(src) {
     ok(h.els['acct-moz-pill-txt'].textContent === 'Not signed in' && h.getState() === 'not-signed-in',
       'A2-L1 sibling: normal Account-page paint still lands');
   }
+  { // BUILD 2067 FB ADV-4: held paint resolving after navigating away writes no hero suffix under the new screen
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const paint = h.paintMozillaAccount(); // started on mozilla
+    await flush();
+    h.sandbox.currentScreen = 'home'; // navigated away mid-read
+    held.resolve(signedInStatus);
+    await paint;
+    await flush();
+    ok(h.st.heroes.length === 0,
+      'ADV-4: held Mozilla paint writes no hero suffix under the navigated-to screen');
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'ADV-4: card/state paint unchanged after navigating away (global truth)');
+    // Same-screen paint still writes its suffix.
+    h.sandbox.currentScreen = 'mozilla';
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount();
+    ok(h.st.heroes.length === 1 &&
+       h.st.heroes[0].includes('not signed in'),
+      'ADV-4: same-screen paint still writes the hero suffix');
+    // Held failure after navigating away: no hero write either.
+    const heldFail = deferred();
+    h.st.guardianQueue.push(() => heldFail.promise);
+    const failPaint = h.paintMozillaAccount();
+    await flush();
+    h.sandbox.currentScreen = 'v2ray';
+    heldFail.reject(new Error('core went away'));
+    await failPaint;
+    await flush();
+    ok(h.st.heroes.length === 1 && lastCard(h).head === 'Unknown',
+      'ADV-4: held failed paint writes no hero suffix under the new screen, card still Unknown');
+    // Away and back to Mozilla: the suffix is that screen's own.
+    h.sandbox.currentScreen = 'mozilla';
+    const heldBack = deferred();
+    h.st.guardianQueue.push(() => heldBack.promise);
+    const backPaint = h.paintMozillaAccount();
+    await flush();
+    h.sandbox.currentScreen = 'home';
+    h.sandbox.currentScreen = 'mozilla';
+    heldBack.resolve(signedInStatus);
+    await backPaint;
+    ok(h.st.heroes[h.st.heroes.length - 1].includes('signed in as'),
+      'ADV-4: away-and-back paint writes the Mozilla suffix on Mozilla');
+    // Account sibling: no hero write ever; card/state land after navigating away.
+    const h2 = makeAccountHarness();
+    h2.sandbox.currentScreen = 'account';
+    const heldAcct = deferred();
+    h2.st.guardianQueue.push(() => heldAcct.promise);
+    const acctPaint = h2.paintAccountMozilla();
+    await flush();
+    h2.sandbox.currentScreen = 'home';
+    heldAcct.resolve(signedInStatus);
+    await acctPaint;
+    await flush();
+    ok(h2.st.heroes.length === 0 &&
+       h2.els['acct-moz-pill-txt'].textContent === 'Signed in' &&
+       h2.getState() === 'signed-in',
+      'ADV-4 sibling: held Account paint writes no hero suffix, card/state unchanged');
+  }
   { // sign-out integration: start bump + fromSignOut repaint; failure repaints account
     const h = await freshList();
     h.state.locationsQueue.push(listOf([]));
@@ -1997,6 +2057,23 @@ async function pingInFlight(src) {
     await flush();
     ok(h.getState() === 'signed-in' && h.els['acct-moz-pill-txt'].textContent === 'Signed in',
       'NEGATIVE CONTROL A2-L1 sibling: without the shared guard, held Account paint resurrects signed-in (lock detects it)');
+  }
+  { // ADV-4 screen gate removed -> held paint writes hero under new screen
+    const mut = mutate(acctPaintSrc,
+      'if (currentScreen === paintScreen) setHeroSub(suffix);',
+      'setHeroSub(suffix);', 'ADV-4 hero screen gate');
+    const h = makeAccountHarness(mut);
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const paint = h.paintMozillaAccount();
+    await flush();
+    h.sandbox.currentScreen = 'home';
+    held.resolve(signedInStatus);
+    await paint;
+    await flush();
+    ok(h.st.heroes.length === 1 &&
+       h.st.heroes[0].includes('signed in as'),
+      'NEGATIVE CONTROL ADV-4: without the screen gate, held paint writes the Mozilla suffix under Home (lock detects it)');
   }
   { // A2-L1 sign-out start bump removed -> epoch never moves at delete start
     const mut = mutate(region,

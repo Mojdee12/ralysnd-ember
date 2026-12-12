@@ -2037,28 +2037,47 @@ function ipTokenInterval(tok) {
  * with the Lm gap); dash lookalikes beyond Pd and
  * the minus list (symbol dashes U+2296/U+207B/
  * U+208B, box-drawing U+2500…).
- * BUILD 2067 (2066 strict Low B-1): empty/malformed
- * rests are NOT in that bound — they refuse by name
- * in judging (assertGuardRestNotEmpty, thrown from
+ * BUILD 2067 (2066 strict Low B-1): empty rests are
+ * NOT in that bound — they refuse by name in judging
+ * (assertGuardRestNotEmpty, thrown from
  * domainTokensCoverAll/ipTokensCoverAll, so editor,
  * raw and custom paths all name the token, narrowed
  * or not: a load-error/dead rest is malformed, not
  * coverage, unlike the valid inverse/untranslatable
  * tokens a port-443 group still narrows) and in the
- * editor geosite/geoip validators. The closed class,
- * exactly, after the same fullwidth/homoglyph fold +
- * gap strip the judge already applies (folded kind
- * spellings included): domain:/full: rest with no
- * letter/digit (empty, gap-only — space/ZWSP/
- * non-foldable modifier — or dots/punct-only);
+ * editor geosite/geoip validators. BUILD 2067 FB
+ * (adversarial Low ADV-3): a ':' inside a code/attr
+ * segment joins that class (ext:geosite.dat::cn,
+ * ext:geosite.dat:cn:extra, geosite:cn@:ads,
+ * geosite:cn@ads:extra, geoip:cn@:ads,
+ * ext-ip:geoip.dat::cn built in custom while the
+ * editor refused the geosite/geoip spellings) — the
+ * editor validators already refuse a colon there
+ * and the ext family as bad domain/IP, so editor
+ * and custom now agree refuse, named. The closed
+ * class, exactly, after the same fullwidth/
+ * homoglyph fold + gap strip the judge already
+ * applies (folded kind spellings included, and a
+ * folded colon lookalike — fullwidth, U+2236,
+ * U+02D0 and the rest of the folded set — reaches
+ * the segment check as ':' and refuses likewise;
+ * colon lookalikes beyond the folded set stay in
+ * the residual bound above): domain:/full: rest
+ * with no letter/digit (empty, gap-only — space/
+ * ZWSP/non-foldable modifier — or dots/punct-only);
  * geosite: code or any '@' attribute segment with
- * no letter/digit (geosite:, geosite:@ads,
- * geosite:@, geosite:cn@, geosite:cn@@ads);
+ * no letter/digit or carrying a ':' (geosite:,
+ * geosite:@ads, geosite:@, geosite:cn@,
+ * geosite:cn@@ads, geosite:cn@:ads);
  * ext:/ext-domain:/ext-site: rest with no file:code
  * split, a file with no letter/digit (ext::cn), or
- * a code/attr segment as geosite (ext:geosite.dat:);
- * geoip: code segment as geosite after bang toggles
- * (geoip:, geoip:!!), ext-ip:/ext: ip rest as ext.
+ * a code/attr segment as geosite (ext:geosite.dat:,
+ * ext:geosite.dat::cn); geoip: code segment as
+ * geosite after bang toggles (geoip:, geoip:!!,
+ * geoip:cn@:ads), ext-ip:/ext: ip rest as ext. The
+ * file:code separator itself and repeated kind
+ * separators (geosite::cn, ext:geosite.dat:cn) are
+ * not segment colons.
  * Untouched: dotless: / dotless:<substr> (empty is
  * the legit single-label rule), keyword:/regexp:
  * (empty already universal; gap-only regexp is the
@@ -2274,19 +2293,29 @@ function guardFoldStripGap(s) {
  * gap-only (space/ZWSP/non-foldable modifier), or
  * dots/punct-only (domain:.., geosite:cn@!). A real
  * IDN/custom-file code keeps its letters and builds.
- * The checks are plain scans over the already-folded
+ * BUILD 2067 FB (ADV-3): a code/attr segment is also
+ * malformed when it carries a ':' after the fold —
+ * the folded colon lookalikes arrive here as ':'
+ * (guardFoldFullwidth ran first), so geosite:cn@:ads
+ * and its fullwidth/U+2236 spellings refuse alike.
+ * Host rests and the ext file segment keep the
+ * empty-only bar (the file:code cut is the first
+ * ':', so a file segment cannot carry one). The
+ * checks are plain scans over the already-folded
  * rest (no new quantified pattern), so repeated gap
  * chars stay linear. Class bound at GUARD_GAP. */
 function guardSegmentIsEmpty(seg) {
   return !/[\p{L}\p{N}]/u.test(seg);
 }
-function guardCodeAttrsIsEmpty(codeAttrs) {
-  return codeAttrs.split('@').some(guardSegmentIsEmpty);
+function guardCodeAttrsMalformed(codeAttrs) {
+  return codeAttrs.split('@').some(seg =>
+    guardSegmentIsEmpty(seg) || seg.includes(':'));
 }
 function assertGuardRestNotEmpty(tok, empty) {
   if (!empty) return;
   throw new Error('Routing token "' + tok + '" has an empty or ' +
-    'malformed rest (empty code, attribute or file) — name a real ' +
+    'malformed rest (empty code, attribute or file, or a \':\' ' +
+    'inside a code/attribute segment) — name a real ' +
     'host/code, for example domain:example.com, geosite:cn, ' +
     'geosite:cn@ads, ext:geosite.dat:cn or geoip:cn');
 }
@@ -2306,12 +2335,12 @@ function assertGuardDomainRestNotEmpty(tok) {
       guardSegmentIsEmpty(guardFoldStripGap(m.rest)));
   } else if (m.kind === 'geosite') {
     assertGuardRestNotEmpty(tok,
-      guardCodeAttrsIsEmpty(guardFoldStripGap(m.rest)));
+      guardCodeAttrsMalformed(guardFoldStripGap(m.rest)));
   } else if (m.kind.startsWith('ext')) {
     const cut = m.rest.indexOf(':');
     assertGuardRestNotEmpty(tok, cut < 0 ||
       guardSegmentIsEmpty(guardFoldStripGap(m.rest.slice(0, cut))) ||
-      guardCodeAttrsIsEmpty(guardFoldStripGap(m.rest.slice(cut + 1))));
+      guardCodeAttrsMalformed(guardFoldStripGap(m.rest.slice(cut + 1))));
   }
 }
 /* BUILD 2066 FA (adversarial H-2): one IP token judged by
@@ -2363,11 +2392,13 @@ function parseIpTokenForGuard(tok) {
       code = code.slice(m[0].length);
     }
     code = guardFoldStripGap(code).toUpperCase();
-    /* BUILD 2067 (B-1): geoip: / gap-only / bang-only
-     * (geoip:!!) / empty '@' segment code is malformed,
-     * whatever the bang parity — ipTokensCoverAll throws
-     * the named refusal. */
-    if (guardCodeAttrsIsEmpty(code)) malformed = true;
+    /* BUILD 2067 (B-1) + FB (ADV-3): geoip: / gap-only /
+     * bang-only (geoip:!!) / empty '@' segment code, or a
+     * ':' inside a code/attr segment (geoip:cn@:ads,
+     * ext-ip:geoip.dat::cn; folded colon lookalikes are
+     * ':' by now), is malformed whatever the bang parity
+     * — ipTokensCoverAll throws the named refusal. */
+    if (guardCodeAttrsMalformed(code)) malformed = true;
     return { geo: true, malformed, tok: String(tok),
       reverse: reverse !== codeReverse,
       inverse: code.includes('!'), key: file + ':' + code };
