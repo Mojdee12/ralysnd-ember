@@ -128,6 +128,10 @@ const makeDonor = (src, opts) => {
   };
   let v2rayHopActive = false;
   let trafficSession = null;
+  let v2rayAttemptProfile = null; // ADV11-1 stamp
+  const clearV2rayAttemptProfile = (t) => {
+    if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+  };
   /* ADV10-4 (OB): the donor also reads the v2ray word —
    * an in-flight word with no active face is a toggle in
    * its pre-controller window. Stub word, Idle default so
@@ -437,6 +441,7 @@ const makeDonor = (src, opts) => {
     const mutated = appSrc.replace(
       '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
       "        isInFlightWord(engineState.get('v2ray'))) {\n" +
+      '      clearV2rayAttemptProfile(donorStampToken);\n' +
       "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
       '    }\n' +
       '    return null;\n' +
@@ -470,9 +475,10 @@ const makeDonor = (src, opts) => {
    * handoff would own and stop it. */
   {
     const mutated = appSrc.replace(
-      '    if (live) { live.borrowed = true; return live; }\n' +
+      '    if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }\n' +
       '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
       "        isInFlightWord(engineState.get('v2ray'))) {\n" +
+      '      clearV2rayAttemptProfile(donorStampToken);\n' +
       "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
       '    }\n' +
       '    return null;\n' +

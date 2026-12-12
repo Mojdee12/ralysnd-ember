@@ -212,6 +212,7 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   const isConnectedWord = w => String(w || '').trim() === 'Connected';
   const isInFlightWord = w => ['starting', 'connecting', 'registering', 'reconnecting', 'stopping'].includes(String(w || '').trim().toLowerCase());
   const selectedProfileFor = () => ({ name: 'DE · Frankfurt — Reality 01' });
+  const connectedProfileFor = selectedProfileFor; // ADV11-1 session=selected here
   const ENGINE_LABEL = { v2ray: 'V2Ray' };
   const paintRouteBar = eval('(' + src + ')');
   const btn = () => els['route-connect'];
@@ -262,6 +263,7 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
   const liveProfileOf = () => null;
   const selProfile = { name: 'DE · Frankfurt — Reality 01', upBytes: 0, downBytes: 0, ping: 42 };
   const selectedProfileFor = () => selProfile;
+  const connectedProfileFor = selectedProfileFor; // ADV11-1
   const ENGINE_LABEL = { v2ray: 'V2Ray' };
   const paintBarCells = eval('(' + src + ')');
   paintBarCells('v2ray', true);

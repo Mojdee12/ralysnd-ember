@@ -181,6 +181,10 @@ const makeDonor = (src, opts) => {
   };
   let v2rayHopActive = false;
   let trafficSession = null;
+  let v2rayAttemptProfile = null; // ADV11-1 stamp
+  const clearV2rayAttemptProfile = (t) => {
+    if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+  };
   let word = o.word || 'Idle';
   const engineState = { get: () => word, set: (e, w) => { word = w; } };
   const isInFlightWord = (w) =>

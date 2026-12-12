@@ -729,6 +729,60 @@ function selectedProfileFor(engine) {
   if (sel && faces.includes(sel.engine)) return sel;
   return (store.profiles || []).find(p => faces.includes(p.engine)) || null;
 }
+/* BUILD 2067 fix ADV11-1 (adversarial round-11 Medium):
+ * connected paint derives from the SESSION, never the
+ * selection. Every connected surface (EXIT/session/map,
+ * rail sub, route connect sub, Home proof/session panel)
+ * used selectedProfileFor, so connect A then click row B
+ * (selection only, no reconnect) renamed the live exit to
+ * B while the tunnel and trafficSession stayed A — exit
+ * identity is the trust surface of a VPN. The picker-best
+ * connect (selectedProfileFromPicker) had the same shape
+ * with no reselect at all. connectedProfileFor is the one
+ * session derivation for paint (and liveProfileSession /
+ * v2raySessionProfile identity):
+ *  - non-v2ray engines have no profile session (Mozilla's
+ *    location pick restarts+reproves the core on the pick;
+ *    Lantern's exit is the daemon's selected()) — null, so
+ *    painters name the engine only, never a stray profile;
+ *  - the attempt stamp (v2rayAttemptProfile, set by the
+ *    toggle/donor after the connect profile is resolved,
+ *    BEFORE the core start) wins while it stands: the
+ *    Connected word paints inside start(), before the
+ *    funnel assigns trafficSession, and a stale
+ *    trafficSession from a dropped session must not shadow
+ *    the reconnect attempt. The stamp is cleared
+ *    token-guarded once trafficSession is assigned, on
+ *    failure/cancel, and when the word leaves
+ *    Connected+in-flight (boot listener);
+ *  - else trafficSession's profile — or null when that
+ *    profile was deleted: the session identity is known,
+ *    so paint degrades to the engine label, never to the
+ *    selected B;
+ *  - else a boot-adopted session (no stamp, no
+ *    trafficSession): the SELECTED profile, face-checked
+ *    only — never selectedProfileFor's first-profile
+ *    fallback, which would invent an exit. The boot
+ *    listener stamps that identity at the Connected
+ *    transition, so a later reselect cannot rename it.
+ * Selected-profile derivation remains for pre-connect
+ * surfaces only (selected-config cards, Ping chip,
+ * disconnected footer, idle route sub). trafficSession /
+ * v2rayAttemptProfile are declared with the traffic
+ * accounting below; this only runs after boot. */
+function connectedProfileFor(engine) {
+  if (engine !== 'v2ray') return null;
+  const byId = (id) => {
+    const p = (store.profiles || []).find(x => x.id === id);
+    return (p && (p.engine === 'v2ray' || p.engine === 'singbox')) ? p : null;
+  };
+  if (v2rayAttemptProfile) return byId(v2rayAttemptProfile.profileId);
+  if (trafficSession && trafficSession.engine === 'v2ray') {
+    return byId(trafficSession.profileId);
+  }
+  const sel = selectedProfile();
+  return (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : null;
+}
 async function addProfiles(list) {
   store.profiles = [...(store.profiles || []), ...list];
   if (!store.selectedProfileId && list.length) {
@@ -1000,6 +1054,10 @@ async function refreshSubscriptionsOnBoot() {
   const intervalMs = Math.max(1, Number(settingGet('subRefreshHours') || 24)) * 3600 * 1000;
   const now = Date.now();
   for (const s of (store.subscriptions || []).map(normalizeSubscription)) {
+    /* ADV11-2 audit sibling: re-read the toggle between
+     * awaited fetches — turning subscriptionAutoUpdate
+     * off mid-loop stops the remaining boot refresh. */
+    if (settingGet('subscriptionAutoUpdate') !== true) break;
     if (now - (s.lastFetchedAt || 0) < intervalMs) continue;
     try { await importSubscription(await subscriptionUrl(s), s); }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
@@ -1068,6 +1126,16 @@ async function subAutoTick() {
   subAutoRunning = true;
   try {
     for (const rec of due) {
+      /* ADV11-2 audit sibling: the due list is captured
+       * before sequential awaited fetches — a subscription
+       * whose autoUpdate was turned off (or which was
+       * deleted) while an earlier fetch ran must not be
+       * fetched on the stale capture. normalizeSubscription
+       * mutates the live record, so the flag read here is
+       * current; the skipped sub stays due for a later
+       * tick if re-enabled. */
+      if (rec.autoUpdate !== true ||
+          !(store.subscriptions || []).includes(rec)) continue;
       const at = Date.now();
       try {
         await autoUpdateOneSubscription(rec);
@@ -1635,8 +1703,13 @@ function refreshRailStates() {
     el.textContent = word;
     el.style.color = word === 'Connected' ? 'var(--orange)' : (word === 'Failed' ? 'var(--red)' : 'var(--green)');
   });
-  const selEng = engineOf(currentScreen) || selectedWordEngine();
-  const live = engineState.anyLive();
+  /* ADV11-1: the rail is global status — its sub-line names
+   * the LIVE engine's session, not the screen/selected
+   * engine (navigating to another engine page while a
+   * tunnel is up renamed CONNECTED's sub-line to that
+   * engine + the selected profile). */
+  const liveEng = ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;
+  const live = !!liveEng;
   const wEl = document.getElementById('rail-status-word');
   if (wEl) {
     wEl.textContent = live ? 'CONNECTED' : 'DISCONNECTED';
@@ -1645,11 +1718,11 @@ function refreshRailStates() {
   }
   const sEl = document.getElementById('rail-status-sub');
   if (sEl) {
-    const pr = live ? selectedProfileFor(selEng) : null;
+    const pr = live ? connectedProfileFor(liveEng) : null;
     const prLive = pr ? liveProfileOf(pr) : null;
     const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
     sEl.textContent = live
-      ? (ENGINE_LABEL[selEng] || selEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
+      ? (ENGINE_LABEL[liveEng] || liveEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
       : disconnectedFooter();
   }
   apiPost('/api/protection', { word: live ? 'Protected' : 'Not protected' }).catch(() => {}); // P-6: fire-and-forget, never depends on a reply
@@ -1730,7 +1803,8 @@ function setHeroSub(suffix) {
  * its label is the real profile name — never the template's
  * baked sample place. */
 function paintBarCells(eng, connected) {
-  const p = connected ? selectedProfileFor(eng) : null;
+  /* ADV11-1: EXIT/session/map name the session profile. */
+  const p = connected ? connectedProfileFor(eng) : null;
   const sessText = 'UP ' + (p ? fmtBytes(p.upBytes || 0) : '—') +
     ' · DOWN ' + (p ? fmtBytes(p.downBytes || 0) : '—');
   const sess = document.getElementById('cs-session');
@@ -1754,7 +1828,9 @@ function paintBarCells(eng, connected) {
    * fetchThroughSocksProof's cdn-cgi/trace fetch). No proof yet, or
    * the probe failed — the slot stays '—', never an invented IP. */
   let exitIp = null;
-  try { exitIp = (typeof window !== 'undefined' && window.__emberExitIp) || (typeof window !== 'undefined' && window.__emberV2rayProof && window.__emberV2rayProof.exitIp) || null; } catch {}
+  /* ADV11-1 audit: the exit IP is the V2Ray proof's — never
+   * paint it under a Mozilla/Lantern exit name. */
+  try { exitIp = eng === 'v2ray' ? ((typeof window !== 'undefined' && window.__emberExitIp) || (typeof window !== 'undefined' && window.__emberV2rayProof && window.__emberV2rayProof.exitIp) || null) : null; } catch {}
   const exitText = connected
     ? (p ? p.name : (ENGINE_LABEL[eng] || eng)) + ' · ' + (exitIp || '—') + ' · ' +
       (p && p.ping != null ? p.ping + ' ms' : '—')
@@ -1771,7 +1847,10 @@ function paintBarCells(eng, connected) {
    * on Home. Its caption carries the route text and the card lights
    * (.lit) only on the same proof-earned Connected word that lights
    * the connect controls. Nothing paints connected that isn't proven. */
-  const sel = selectedProfileFor(eng);
+  /* ADV11-1: the selected profile captions only the
+   * disconnected (not-lit) route; connected, the caption
+   * is the session's or the engine's, never the selection's. */
+  const sel = connected ? null : selectedProfileFor(eng);
   const cap = document.getElementById('map-cap');
   const mapCard = cap ? cap.closest('.mapcard') : document.querySelector('.mapcard');
   if (mapCard) mapCard.classList.toggle('lit', connected);
@@ -2500,6 +2579,14 @@ async function startV2rayDonorFace() {
   const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor('v2ray');
   if (!p) throw new Error('No V2Ray config selected — import one on the Servers page first.');
   if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined — restore it on the Servers page first.');
+  /* ADV11-1: stamp the attempt profile before either face
+   * starts, so Connected paint inside start() names this
+   * profile, not a reselected row. Cleared token-guarded
+   * below once trafficSession carries the identity; a
+   * failed spawn leaves it for the word listener (the word
+   * leaves Connected+in-flight) / next attempt overwrite. */
+  const donorStampToken = {};
+  v2rayAttemptProfile = { profileId: p.id, token: donorStampToken };
   const proxyMode = settingGet('tunMode') === false;
   if (p.engine === 'singbox') {
     /* BUILD 2062 (M-3): the per-session clash API secret — 32
@@ -2512,11 +2599,13 @@ async function startV2rayDonorFace() {
     CTRLS.singbox.clashSecret = clashSecret;
     await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+    clearV2rayAttemptProfile(donorStampToken); // ADV11-1
     sb.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
     return sb;
   }
   if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
     EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
+    clearV2rayAttemptProfile(donorStampToken); // ADV11-1: no spawn, no stamp
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
   /* ADV9-3: the entry check above is check-to-issue stale
@@ -2547,9 +2636,14 @@ async function startV2rayDonorFace() {
    * flight, so no toggle can slip between them. */
   const recheckFacesAtIssue = () => {
     const live = [CTRLS.v2ray, sb].find(face => face && face.running);
-    if (live) { live.borrowed = true; return live; }
+    /* ADV11-1: borrow/refuse spawns nothing — the donor
+     * stamp must not shadow the user's session paint.
+     * Token-guarded: a user attempt that stamped during
+     * the donor awaits keeps its stamp. */
+    if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }
     if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||
         isInFlightWord(engineState.get('v2ray'))) {
+      clearV2rayAttemptProfile(donorStampToken);
       throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
     }
     return null;
@@ -2607,6 +2701,7 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+  clearV2rayAttemptProfile(donorStampToken); // ADV11-1
   /* ADV8-1 + ADV9-3 + ADV10-4: freshly spawned by the
    * handoff — owned. Truthful only because the issue
    * recheck proved no live/active face and no in-flight
@@ -2871,7 +2966,10 @@ function paintRouteBar(barEng) {
   if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : (barEng === 'lantern' ? 'Connect with Lantern' : 'Connect'));
   const s = document.getElementById('route-connect-sub');
   if (s) {
-    const p = selectedProfileFor(barEng);
+    /* ADV11-1: connected/in-flight the sub-line names the
+     * session/attempt profile; selected only pre-connect. */
+    const p = (connected || inFlight)
+      ? connectedProfileFor(barEng) : selectedProfileFor(barEng);
     /* BUILD 2060 win-fresh (P21): the approved Lantern sample has no
      * sub-line under its button — a bare engine label reads as a
      * stray word, so Lantern with no profile shows nothing there. */
@@ -7777,8 +7875,12 @@ function liveProfileSession(p) {
   if (!isConnectedWord(engineState.get(face))) return null;
   const ctrl = p.engine === 'singbox' ? CTRLS.singbox : CTRLS[face];
   if (!ctrl || !ctrl.running) return null;
-  const sel = p.engine === 'singbox' ? selectedProfile() : selectedProfileFor(face);
-  if (!sel || sel.id !== p.id) return null;
+  /* ADV11-1: adopted/stamp identity is the SESSION
+   * profile — reselecting B while A carries the tunnel
+   * must not make B the live session (DNS-ping/speed-test
+   * shortcut) nor strip A of it. */
+  const sess = connectedProfileFor(face);
+  if (!sess || sess.id !== p.id) return null;
   return { ctrl };
 }
 /* BUILD 2067 fix ADV9-1 + ADV9-2 (adversarial round-9
@@ -7824,14 +7926,11 @@ function v2rayFaceSocksPort(key, face) {
   return Number(settingGet('socksPort')) || 10808;
 }
 function v2raySessionProfile() {
-  try {
-    if (trafficSession && trafficSession.engine === 'v2ray') {
-      const p = (store.profiles || []).find(x => x.id === trafficSession.profileId);
-      if (p && (p.engine === 'v2ray' || p.engine === 'singbox')) return p;
-    }
-    const sel = selectedProfile();
-    if (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) return sel;
-  } catch {}
+  /* ADV11-1: one session derivation (connectedProfileFor)
+   * for paint, sysproxy port pref and watcher downlink —
+   * a deleted session profile or a reselect must not move
+   * any of them to the selected profile. */
+  try { return connectedProfileFor('v2ray'); } catch {}
   return null;
 }
 function v2rayLiveSocksPort() {
@@ -7974,6 +8073,12 @@ function verifiedAgoText(at, eng) {
 function paintHome() {
   const eng = engineOf('home');
   const p = selectedProfileFor(eng);
+  /* ADV11-1: the Selected-config card keeps naming the
+   * selection (its label says so, and it hides while
+   * connected); the Session panel + Proof card name the
+   * SESSION profile while connected. */
+  const homeConnected = isConnectedWord(engineState.get(eng));
+  const sessP = homeConnected ? connectedProfileFor(eng) : p;
   const profiles = store.profiles || [];
   const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   const engPill = document.getElementById('home-sel-engine');
@@ -7993,18 +8098,22 @@ function paintHome() {
      * page's selected-config card). */
     const subGrp = (live && live.group) || p.group;
     set('home-sel-sub', subGrp ? (((live && live.builtin) || String(p.subId || '').indexOf('builtin-') === 0 ? 'Built-in · ' : '') + subGrp) : '—');
-    set('home-up', fmtBytes(p.upBytes || 0));
-    set('home-down', fmtBytes(p.downBytes || 0));
-    set('home-lat', (isConnectedWord(engineState.get(eng)) && pingMs != null) ? pingMs + ' ms' : '—');
   } else {
     set('home-sel-name', 'No config selected');
     set('home-sel-meta', 'Import a config on the Servers page.');
     set('home-sel-ping', '—');
     set('home-sel-sub', '—');
-    set('home-up', '0 MB');
-    set('home-down', '0 MB');
-    set('home-lat', '—');
   }
+  /* ADV11-1: Session counters/latency follow sessP (the
+   * session while connected, the selection pre-connect);
+   * a connected session with no profile (Mozilla/Lantern,
+   * deleted session profile) paints honest dashes, never
+   * the selection's counters. */
+  set('home-up', sessP ? fmtBytes(sessP.upBytes || 0) : (homeConnected ? '—' : '0 MB'));
+  set('home-down', sessP ? fmtBytes(sessP.downBytes || 0) : (homeConnected ? '—' : '0 MB'));
+  const sessLive = sessP ? liveProfileOf(sessP) : null;
+  const sessPing = sessP ? ((sessLive && sessLive.ms != null) ? sessLive.ms : sessP.ping) : null;
+  set('home-lat', (homeConnected && sessPing != null) ? sessPing + ' ms' : '—');
   const host = document.getElementById('home-fastest');
   if (host) {
     /* BUILD 2060 win-fresh (P21): the approved sample's Fastest list is
@@ -8041,7 +8150,7 @@ function paintHome() {
       return '<div class="srow"><span class="flag">' + esc(profileFlag(r)) + '</span><div><div class="nm">' + esc(r.name) + '</div><div class="mt">' + esc((PROTO_LABEL[r.protocol] || r.protocol) + (r.security ? ' · ' + secLabel(r.security) : '') + sub) + '</div></div><div class="ping"><div class="p ' + (fast ? 'h-ok' : 'h-slow') + '">' + r.ms + ' ms</div><div class="h ' + (fast ? 'h-ok' : 'h-slow') + '">' + (fast ? 'Fast' : 'Slow') + '</div></div></div>';
     }).join('') : '<div class="note" style="margin-top:6px">No measured configs yet — ping a subscription on the V2Ray page.</div>';
   }
-  const connected = isConnectedWord(engineState.get(eng));
+  const connected = homeConnected;
   const proof = document.getElementById('home-proof');
   if (proof) proof.style.display = connected ? '' : 'none';
   /* BUILD 2060 win-fresh (P21): the approved connected sample shows
@@ -8062,15 +8171,16 @@ function paintHome() {
   set('home-proof-verified', connected ? verifiedAgoText(proofAt, eng) : '—');
   const swBtn = document.getElementById('home-switch-server');
   if (swBtn) swBtn.style.display = connected ? '' : 'none';
-  if (connected && p) {
-    const liveC = liveProfileOf(p);
-    const pingC = (liveC && liveC.ms != null) ? liveC.ms : p.ping;
-    set('home-proof-exit', cityCountryOf(p) + (pingC != null ? ' · ' + pingC + ' ms' : ''));
-    set('home-proof-engine', (ENGINE_LABEL[eng] || eng) + ' · ' + (countryCodeOf(p) ? countryCodeOf(p) + ' ' : '') + p.name);
-    set('home-proof-traffic', fmtBytes(p.upBytes || 0) + ' up · ' + fmtBytes(p.downBytes || 0) + ' down');
+  if (connected) {
+    /* ADV11-1: proof rows name the session profile; with
+     * none (Mozilla/Lantern/deleted) they name the engine
+     * and dash the rest instead of leaving template copy. */
+    set('home-proof-exit', sessP ? cityCountryOf(sessP) + (sessPing != null ? ' · ' + sessPing + ' ms' : '') : '—');
+    set('home-proof-engine', (ENGINE_LABEL[eng] || eng) + (sessP ? ' · ' + (countryCodeOf(sessP) ? countryCodeOf(sessP) + ' ' : '') + sessP.name : ''));
+    set('home-proof-traffic', sessP ? fmtBytes(sessP.upBytes || 0) + ' up · ' + fmtBytes(sessP.downBytes || 0) + ' down' : '—');
     const t = document.querySelector('#app .cs-sess-time');
     set('home-proof-time', t ? t.textContent : '00:00:00');
-    set('home-proof-route', 'Tehran → ' + cityCountryOf(p));
+    set('home-proof-route', 'Tehran → ' + (sessP ? cityCountryOf(sessP) : (ENGINE_LABEL[eng] || eng)));
     set('home-proof-kill', (settingGet('killSwitch') ? 'On · reboot clears any block' : 'Off · reboot clears any block'));
   }
 }
@@ -8291,6 +8401,17 @@ function wireControls() {
  * session total the data budget (settings.sessionBudgetMb) is
  * checked against. */
 let trafficSession = null; // {engine, profileId, bytes, lastPersist}
+/* ADV11-1: paint-only attempt stamp {profileId, token} —
+ * see connectedProfileFor. Cleared only by its owner
+ * (token match) or by the boot word listener when the
+ * v2ray word leaves Connected+in-flight, so a stale
+ * attempt can never clear a newer attempt's stamp. */
+let v2rayAttemptProfile = null;
+function clearV2rayAttemptProfile(token) {
+  if (v2rayAttemptProfile && v2rayAttemptProfile.token === token) {
+    v2rayAttemptProfile = null;
+  }
+}
 let v2rayHopActive = false;
 async function onTrafficDelta(d) {
   if (!trafficSession || !d) return;
@@ -8492,6 +8613,7 @@ const blockedWatcher = {
     // as a failure (the old hard-coded 8.8.8.8 fallback could
     // false-alarm a healthy DoH tunnel).
     let probeOk = true;
+    let probedDnsServer = null;
     if (toggleOn && connectedMs >= BLOCKED_MIN_CONNECTED_MS && growth <= BLOCKED_DOWNLINK_EPSILON) {
       const chain = EP.resolveDnsServers({
         dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
@@ -8499,6 +8621,7 @@ const blockedWatcher = {
       });
       const dnsServer = chain.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServer) {
+        probedDnsServer = dnsServer;
         /* ADV9-2: probe the ACTIVE FACE's SOCKS (sing-box
          * 20862), never CTRLS[eng] — eng is the word
          * 'v2ray', whose controller is the Xray face, so a
@@ -8519,7 +8642,32 @@ const blockedWatcher = {
     if (generation !== this.generation || tickSeq !== this.tickSeq ||
         this.engine !== eng || trafficSession !== sessionAtTick ||
         !isConnectedWord(engineState.get(eng))) return;
-    const verdict = blockedVerdict({ toggleOn, connectedMs, downlinkGrowth: growth, probeOk });
+    /* ADV11-2: the toggle was captured before the probe
+     * await (up to 10 s) — turning connectedButBlocked off
+     * during the probe still applied the blocked verdict
+     * and showed the alert until the next tick. Re-read it
+     * here: the verdict judges the CURRENT toggle, so an
+     * off-flip drops the verdict and the cleared-verdict
+     * path below resets the count and clears any alert
+     * already up. Audit siblings captured pre-await: the
+     * DNS settings that picked the probe target — if the
+     * current chain's plain server is no longer the one
+     * probed, the probe evidence is about an abandoned
+     * target, so the verdict drops untouched (next tick
+     * re-probes the new target; a same-server settings
+     * change keeps the verdict). The live SOCKS port is
+     * face-derived, and a face switch moves the word/
+     * session the recheck above already guards. */
+    const toggleOnNow = settingGet('connectedButBlocked') !== false;
+    if (toggleOnNow && probedDnsServer) {
+      const chainNow = EP.resolveDnsServers({
+        dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
+        remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
+      });
+      const dnsServerNow = chainNow.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
+      if (dnsServerNow !== probedDnsServer) return;
+    }
+    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs, downlinkGrowth: growth, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)
     // needs TWO consecutive failed probes before the alert; a
@@ -8880,6 +9028,12 @@ async function cancelInFlightConnect(engine, c) {
     }
     await endTrafficSession(sessionAtCancel).catch(() => {});
   }
+  /* ADV11-1: the cancelled attempt's stamp dies here —
+   * only while this cancel is still current (a reconnect
+   * during teardown owns its own stamp and the token). */
+  if (engine === 'v2ray' && toggleAttemptCurrent(engine, attemptToken)) {
+    v2rayAttemptProfile = null;
+  }
   if (paintCancelledIdle(engine, attemptToken)) {
     showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
   }
@@ -8934,6 +9088,13 @@ function autoReconnectOnWord(eng, word) {
     autoReconnectState.timer = null;
     if (isConnectedWord(engineState.get(eng))) return; // connected meanwhile — never disconnect a live session
     if (userStoppedEngine[eng]) return;
+    /* ADV11-2 audit sibling: the autoReconnect toggle was
+     * read at schedule time — turning it off during the
+     * delay still re-dialled. Re-read it at fire time and
+     * drop the re-dial without consuming an attempt
+     * (reconnectAttempts/reconnectDelaySec stay schedule-
+     * time rate parameters). */
+    if (!settingGet('autoReconnect')) return;
     /* BUILD 2066 GA (M-1R): sign-out began after this retry
      * was scheduled — the re-dial must not fire into the
      * delete. Dropped without consuming an attempt and
@@ -9233,7 +9394,12 @@ async function toggleConnect(engine) {
   const c = CTRLS[engine];
   // BUILD 2047 (item 9): entry instrumentation — engine, the
   // state word at entry, and whether a profile is selected.
-  const entryProfile = selectedProfileFor(engine) || selectedProfile();
+  /* ADV11-1: the entry log names the session while
+   * connected/in-flight, the selection pre-connect — never
+   * another engine's selected profile. */
+  const entryProfile = (isConnectedWord(engineState.get(engine)) ||
+      isInFlightWord(engineState.get(engine)))
+    ? connectedProfileFor(engine) : selectedProfileFor(engine);
   shellLog('shell toggleConnect engine=' + engine + ' state=' + engineState.get(engine) +
     ' running=' + !!c.running + ' profile=' + (entryProfile ? entryProfile.name : 'none'));
   // BUILD 2049 (Item 4, D-3): a second tap during Connecting
@@ -9382,6 +9548,11 @@ async function toggleConnect(engine) {
         const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor(engine);
         if (!p) throw new Error('No ' + ENGINE_LABEL[engine] + ' config selected — import one on the Servers page first.');
         if (p.quarantined) throw new Error('Profile "' + p.name + '" is quarantined — restore it on the Servers page first.');
+        /* ADV11-1: stamp the attempt profile (picker-best
+         * included) before either face starts; cleared
+         * token-guarded on trafficSession assignment and in
+         * the funnel catch. */
+        v2rayAttemptProfile = { profileId: p.id, token: attemptToken };
         if (p.engine === 'singbox') {
           // sing-box path: Xray cannot speak these protocols. The
           // config is built by profiles.js buildSingboxConfig and
@@ -9395,6 +9566,7 @@ async function toggleConnect(engine) {
           CTRLS.singbox.clashSecret = clashSecret;
           await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
           trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+          clearV2rayAttemptProfile(attemptToken); // ADV11-1
           refreshRailStates(); refreshConnectBar();
           return;
         }
@@ -9474,6 +9646,7 @@ async function toggleConnect(engine) {
           throw e;
         }
         trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+        clearV2rayAttemptProfile(attemptToken); // ADV11-1
       }
     } else if (engine === 'mozilla' && !wasConnected) {
       /* BUILD 2066 GA (M-1R): the whole connect branch is a
@@ -9551,6 +9724,11 @@ async function toggleConnect(engine) {
       if (ksWasConnected) await killSwitchUserDisconnected(engine);
     }
   } catch (e) {
+    /* ADV11-1: this attempt's stamp dies with it —
+     * token-guarded, so a stale attempt settling after a
+     * reconnect cannot clear the newer stamp. A disconnect
+     * attempt never stamped; its token matches nothing. */
+    if (engine === 'v2ray') clearV2rayAttemptProfile(attemptToken);
     // BUILD 2047 (item 9): the failure, with its message, goes to
     // service.log too — "attempted and died in the shell" must be
     // provable from the log alone.
@@ -9812,6 +9990,28 @@ async function boot() {
         try { delete window.__emberV2rayProof; } catch {}
         try { delete window.__emberExitIp; } catch {}
         try { if (window.EmberControllers && typeof window.EmberControllers.bumpSocksProofGeneration === 'function') window.EmberControllers.bumpSocksProofGeneration(); } catch {}
+      }
+    }
+    /* ADV11-1: stamp an adopted session's identity at the
+     * Connected transition (no attempt stamp, no
+     * trafficSession — boot adoption is the only such path;
+     * toggle/donor stamp before start), so a later reselect
+     * cannot rename it; clear the stamp when the v2ray
+     * word leaves Connected+in-flight (Idle/Failed), so a
+     * failed attempt's stamp never names a later session.
+     * Stopping keeps it: the route sub still names the
+     * session being stopped. */
+    if (eng === 'v2ray') {
+      if (isConnectedWord(word)) {
+        if (!v2rayAttemptProfile &&
+            !(trafficSession && trafficSession.engine === 'v2ray')) {
+          const sel = selectedProfile();
+          if (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) {
+            v2rayAttemptProfile = { profileId: sel.id, token: {} };
+          }
+        }
+      } else if (!isInFlightWord(word)) {
+        v2rayAttemptProfile = null;
       }
     }
     refreshRailStates(); refreshConnectBar();

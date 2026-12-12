@@ -140,6 +140,8 @@ function makeWorld(opts) {
     settingGet: () => false,
     mozillaAccountState: 'unknown',
     mozillaSigningOut: false,
+    trafficSession: null, // ADV11-1 session derivation globals
+    v2rayAttemptProfile: null,
     heroSubSuffixByScreen: {},
     setHeroSub: (t) => { W.heroSubs.push(t); },
     cardByHead: () => fakeEl(),

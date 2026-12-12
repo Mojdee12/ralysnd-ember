@@ -58,8 +58,10 @@ const sliceOf = (src, from, to) => {
   return src.slice(a, b);
 };
 
-const deriveChunk = sliceOf(appSrc, 'function v2rayFaceSocksPort',
-  'function wireServersPage');
+const deriveChunk = sliceOf(appSrc, 'function connectedProfileFor',
+    'async function addProfiles') +
+  sliceOf(appSrc, 'function v2rayFaceSocksPort',
+  'function wireServersPage'); // ADV11-1 session derivation
 const watcherChunk =
   appSrc.match(/const BLOCKED_(MIN_CONNECTED_MS|WINDOW_MS|TICK_MS|DOWNLINK_EPSILON) = \d+;/g).join('\n') +
   '\n' + sliceOf(appSrc, 'function blockedVerdict',
@@ -95,6 +97,7 @@ function makeWorld(opts) {
       selectedProfileId: opts.selectedId || 's1',
     },
     trafficSession: opts.trafficSession || null,
+    v2rayAttemptProfile: null, // ADV11-1
     engineState: { get: () => opts.word || 'Connected' },
     isConnectedWord: (w) => String(w || '').trim().toLowerCase() === 'connected',
     settingGet: (k) => W.settings[k],

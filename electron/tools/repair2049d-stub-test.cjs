@@ -216,6 +216,9 @@ const notices = { notes: [], errors: [], dialogs: [] };
   const showEmergencyAlternatives = (engine, err) => notices.dialogs.push(String((err && err.message) || err));
   const refreshRailStates = () => {}; const refreshConnectBar = () => {};
   const selectedProfileFor = () => ({ id: 'p1', configPath: 'C:\\fixture.json', configText: '{}' });
+  const connectedProfileFor = selectedProfileFor; // ADV11-1
+  let v2rayAttemptProfile = null;
+  const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
   const selectedLanternServerId = () => null;
   const settingGet = () => undefined;
   const EP = { buildXrayConfig: async () => '' };

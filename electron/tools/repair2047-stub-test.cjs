@@ -104,6 +104,9 @@ const R2 = {};
   const engineOf = () => 'v2ray';
   const ENGINE_LABEL = { v2ray: 'V2Ray' };
   const selectedProfileFor = () => null;
+  const connectedProfileFor = () => null; // ADV11-1
+  let v2rayAttemptProfile = null;
+  const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
   const paintBarCells = () => {};
   const driver = `
     // A connect call that has NOT resolved: the word sits at
