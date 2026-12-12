@@ -506,7 +506,7 @@ function createV2rayManager(deps) {
     const fallbackPin = normalizePin(p && p.fallbackPin);
     if (p && p.fallbackPin && !/^[0-9a-f]{64}$/.test(fallbackPin)) throw new Error('subscription fallback certificate pin is not a SHA-256 fingerprint (64 hex chars)');
     const hwid = String((p && p.hwid) || '');
-    const headers = { 'User-Agent': 'Ralysnd-Ember/2064' }; // BUILD 2064: build stamp
+    const headers = { 'User-Agent': 'Ralysnd-Ember/2065' }; // BUILD 2065: build stamp
     if (hwid) headers['x-hwid'] = hwid;
     /* BUILD 2062 FIX (review W-3): one pin for BOTH URLs was
      * wrong — the fallback is a different host with a different
