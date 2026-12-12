@@ -1074,7 +1074,9 @@ group('M9 — a busy picker is a benign no-op', () {
       // The genuine stop paths keep their direct cancel():
       // the chip switch and the mode-0 disconnect.
       expect(shell, contains('if (m != 0) _bootstrap.cancel();'));
-      final dm = shell.indexOf('Future<void> _disconnectMode(int m)');
+      final dm = shell.indexOf(
+        'Future<void> _disconnectMode(int m, {bool automatic = false})',
+      );
       final dmBody = shell.substring(dm, shell.indexOf('case 1:', dm));
       expect(dmBody, contains('_bootstrap.cancel();'));
     });
@@ -1130,13 +1132,24 @@ group('M9 — a busy picker is a benign no-op', () {
       );
       // Iteration 2: the WireGuard peer walk's internal
       // reset stop must not spend the deferral.
-      expect(xray, contains('disconnect(consumeChainExit: false)'));
+      // PIN UPDATED by build 2190: the walk's internal stop
+      // also carries the Lab internal-stop token now, split
+      // across lines; consumeChainExit: false stands.
+      expect(
+        xray,
+        contains(
+          'await disconnect(\n'
+          '        consumeChainExit: false,\n'
+          '        labInternalStopToken: labInternalStopToken,\n'
+          '      );',
+        ),
+      );
       expect(xray, contains('if (consumeChainExit) _consumePendingChainExit();'));
     });
 
     test('I2-A1: a mid-rotate disconnect aborts the switch', () {
       final xray = read('lib/xray/xray_controller.dart');
-      final sw = xray.indexOf('Future<bool> switchServer(Profile next)');
+      final sw = xray.indexOf('Future<bool> switchServer(Profile next, {bool automatic = false})');
       expect(sw, greaterThan(0));
       // PIN UPDATED by build 2149 (audit A43-04): the
       // rollback snapshot + closure lengthened switchServer

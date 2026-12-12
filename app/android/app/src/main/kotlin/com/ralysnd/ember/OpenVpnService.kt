@@ -395,6 +395,16 @@ class OpenVpnService : VpnService() {
         underlyingWatch.start()
         when (intent?.action) {
             ACTION_STOP -> {
+                // Build 2190 (LC3-2): a shade Disconnect
+                // (no origin extra) during a DPI Lab run
+                // advances the shared stop sequence Dart
+                // watches — the stop lands, and the run
+                // cancels honestly instead of recording
+                // the post-stop network as verdicts. App
+                // and claim stops carry the origin extra.
+                if (intent.getStringExtra(EXTRA_STOP_ORIGIN) == null) {
+                    ConnectWidget.noteLabNotificationStop(this)
+                }
                 stopTunnel()
                 // Build 2116 (B7-1): the claim is released.
                 EngineClaim.release(this, EngineClaim.OPENVPN)
@@ -1595,6 +1605,7 @@ class OpenVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.ralysnd.ember.OPENVPN_START"
+        private const val EXTRA_STOP_ORIGIN = "stopOrigin"
         const val ACTION_STOP = "com.ralysnd.ember.OPENVPN_STOP"
         private const val EXTRA_PROFILE_ID = "profileId"
         private const val EXTRA_NAME = "name"
@@ -1691,7 +1702,12 @@ class OpenVpnService : VpnService() {
 
         fun stop(context: Context) {
             context.startService(
-                Intent(context, OpenVpnService::class.java).apply { action = ACTION_STOP },
+                Intent(context, OpenVpnService::class.java).apply {
+                    action = ACTION_STOP
+                    // Build 2190 (LC3-2): an app stop never
+                    // advances the Lab shade-stop sequence.
+                    putExtra(EXTRA_STOP_ORIGIN, "app")
+                },
             )
         }
     }

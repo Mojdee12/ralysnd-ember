@@ -353,7 +353,11 @@ void main() {
       // and the export must still reach it.
       expect(
         xray.contains(
-          "'xray.log', 'xray.log.old', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log'",
+          // PIN UPDATED by build 2190: formatter split the
+          // list one-per-line; same entries, same order.
+          "'xray.log',\n      'xray.log.old',\n      'tunlink.log',\n"
+          "      'awg.log',\n      'awg-stderr.log',\n"
+          "      'awg-stderr.log.old',\n      'crash.log',",
         ),
         isTrue,
       );

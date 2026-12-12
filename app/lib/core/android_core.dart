@@ -312,6 +312,20 @@ class AndroidCore {
     }
   }
 
+  /// Build 2190 (LC2-1): keeps the native DPI Lab marker
+  /// in step with a Lab run — the widget, QS tile and
+  /// notification Resume read it and stand down instead
+  /// of landing a connect/stop mid-run (they never reach
+  /// Dart). Best-effort like the widget lock marker.
+  static Future<void> setDpiLabRunning(bool on) async {
+    try {
+      await _channel.invokeMethod<void>('setDpiLabRunning', {'on': on});
+    } catch (_) {
+      // The native entries fall back to their last marker;
+      // the Dart gates still cover every in-app path.
+    }
+  }
+
   static Future<void> setShowSpeed(bool on) async {
     await _channel.invokeMethod<void>('setShowSpeed', {'on': on});
     showSpeed.value = on;

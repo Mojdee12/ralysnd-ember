@@ -539,7 +539,14 @@ void main() {
 
     test('A25-16: hostname sidecar connects journal the DNS exposure', () {
       expect(xc, contains('sidecar DNS note'));
-      expect(xc, contains('compactJson(buildSingBoxConfig'));
+      // PIN UPDATED by build 2190: formatter split the
+      // compactJson call; same sing-box config argument.
+      expect(
+        xc,
+        contains(
+          'compactJson(\n        buildSingBoxConfig(\n          p,',
+        ),
+      );
     });
 
     test('A25-54: an empty feed parse never uninstalls the installed set', () {

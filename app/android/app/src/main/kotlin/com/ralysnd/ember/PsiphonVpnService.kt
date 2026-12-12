@@ -449,6 +449,19 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                     CrashLog.breadcrumb(this, "psiphon:stale-reap-ignored")
                     return START_NOT_STICKY
                 }
+                // Build 2190 (LC3-2): a shade Disconnect
+                // (no origin extra) during a DPI Lab run
+                // advances the shared stop sequence Dart
+                // watches — the stop lands, and the run
+                // cancels honestly instead of recording
+                // the post-stop network as verdicts. App
+                // and claim stops carry the origin extra.
+                if (intent.getStringExtra(
+                        PsiphonStopGuard.EXTRA_ORIGIN,
+                    ) == null
+                ) {
+                    ConnectWidget.noteLabNotificationStop(this)
+                }
                 stopTunnel()
                 // Build 2116 (B7-1): the claim is released.
                 // Build 2123 (plan §5): only when this instance
@@ -3088,7 +3101,11 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
         }
 
         fun stop(context: Context, expectedSinceMs: Long = 0L) {
-            val intent = Intent(context, PsiphonVpnService::class.java).setAction(ACTION_STOP)
+            val intent = Intent(context, PsiphonVpnService::class.java)
+                .setAction(ACTION_STOP)
+                // Build 2190 (LC3-2): an app stop never
+                // advances the Lab shade-stop sequence.
+                .putExtra(PsiphonStopGuard.EXTRA_ORIGIN, "app")
             // Build 2163: a scoped stop names the underlay
             // generation it reaps; the live instance refuses
             // it when it belongs to a later generation (see

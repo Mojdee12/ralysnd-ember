@@ -189,7 +189,9 @@ void main() {
         // ember_shell.dart; it still carries no force argument
         // (the negative pin below stands).
         contains(
-            'final verdict = await _bootstrap.prepareIfNeeded(l: AppLocalizations.of(context));'),
+            'final verdict = await _bootstrap.prepareIfNeeded(\n'
+            '          l: AppLocalizations.of(context),\n'
+            '        );'),
       );
       expect(shell, isNot(contains('_bootstrap.prepareIfNeeded(force')));
     });
@@ -202,8 +204,7 @@ void main() {
       expect(
         shell,
         contains(
-          "final floorRefresh =\n"
-          "            _bootstrap.donor != 'off' && !_bootstrap.passReady;",
+          "final floorRefresh = _bootstrap.donor != 'off' && !_bootstrap.passReady;",
         ),
       );
       // …and a proceed after it journals exactly one line,

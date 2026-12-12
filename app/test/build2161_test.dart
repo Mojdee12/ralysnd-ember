@@ -104,6 +104,20 @@ const _dispositions = <String, (String, List<String>)>{
   'engine_claim': ('file', []),
   'engine_claim.lock': ('file', []),
   '\$FILE_NAME.lock': ('allow', []),
+  // Build 2190 (Lab self-connect fix, LC4-1): the DPI Lab
+  // marker and the shared shade-stop sequence are files in
+  // filesDir (ConnectWidget LAB_MARKER_FILE /
+  // LAB_STOP_SEQ_FILE) plus the sequence's lock file — live
+  // operational state like engine_claim; a restored marker
+  // could gate the widget/tile and a restored sequence is
+  // stale arbitration data, so all three are excluded
+  // outright. The scan sees the lock's name in interpolated
+  // form; that spelling is allowlisted because the literal
+  // lab_user_stop_seq.lock exclusion covers it.
+  'dpi_lab_running': ('file', []),
+  'lab_user_stop_seq': ('file', []),
+  'lab_user_stop_seq.lock': ('file', []),
+  '\$LAB_STOP_SEQ_FILE.lock': ('allow', []),
   // UrVpnService's log file name const: the file itself lives
   // INSIDE the excluded urnetwork/ dir (File(dir, FILE_NAME)),
   // so the whole-dir exclusion covers it; the scan only sees

@@ -524,15 +524,20 @@ void main() {
       expect(
         shell,
         contains(
-          'value: p?.displayName ?? '
-          '(on ? AppLocalizations.of(context).emberLabelRunning',
+          // PIN UPDATED by build 2190: the Lab rounds ran the
+          // formatter over ember_shell.dart; the value chain
+          // is split across lines, same displayName feed.
+          'value:\n                  p?.displayName ??\n'
+          '                  (on ? AppLocalizations.of(context)'
+          '.emberLabelRunning',
         ),
       );
       expect(
         shell,
         contains(
-          'value: wg?.displayName ?? '
-          '(on ? AppLocalizations.of(context).emberLabelRunning',
+          'value:\n                  wg?.displayName ??\n'
+          '                  (on ? AppLocalizations.of(context)'
+          '.emberLabelRunning',
         ),
       );
     });

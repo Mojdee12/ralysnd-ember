@@ -118,7 +118,15 @@ void main() {
       // is localized now — ARB key emberShellLastTestMs (en
       // preserved: 'LAST TEST {latDigits}ms • {value}'),
       // still fed latDigits(p.delayMs).
-      expect(shell, contains('emberShellLastTestMs((latDigits(p.delayMs))'));
+      expect(
+        shell,
+        contains(
+          // PIN UPDATED by build 2190: formatter split the
+          // call; still fed latDigits(p.delayMs).
+          'emberShellLastTestMs(\n'
+          '                  (latDigits(p.delayMs)).toString(),',
+        ),
+      );
       expect(shell, isNot(contains('LATENCY')));
     });
 

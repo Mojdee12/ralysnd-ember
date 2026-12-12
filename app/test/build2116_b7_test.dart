@@ -174,7 +174,13 @@ void main() {
       // Adoption is gated on the controllers' own liveness
       // view, and a dead marker is cleared.
       final at = shell.indexOf('Future<void> _reArbitrateFromClaim() async');
-      final body = shell.substring(at, at + 2200);
+      // PIN UPDATED by build 2190: the Bridge-claim branch
+      // (LC6-1) lengthened the method past the old 2200-char
+      // window; the window now runs to the next member.
+      final body = shell.substring(
+        at,
+        shell.indexOf('String? get _liveClaimName', at),
+      );
       expect(body, contains('final running = _runningMode;'));
       expect(body, contains('setState(() => mode = running);'));
       expect(body, contains('await EngineClaimChannel.clear();'));

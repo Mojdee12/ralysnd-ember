@@ -122,7 +122,12 @@ void main() {
       // rotation archives are evidence, like crash.log.old.
       expect(
         controller,
-        contains("'awg-stderr.log', 'awg-stderr.log.old', 'crash.log'"),
+        contains(
+          // PIN UPDATED by build 2190: formatter split the
+          // readLogs list one-per-line; same entries/order.
+          "'awg-stderr.log',\n      'awg-stderr.log.old',\n"
+          "      'crash.log',",
+        ),
         reason: 'readLogs exports the .old rotation archive',
       );
       final clearFn = controller.substring(

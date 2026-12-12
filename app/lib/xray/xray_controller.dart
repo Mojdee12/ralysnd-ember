@@ -199,9 +199,7 @@ FastestPrunePlan planFastestPrune(
   // Build 2171 (L-2): normalize BOTH sides — imported
   // settings may carry lowercase entries that must still
   // match the (uppercased) profile country.
-  final excludedUpper = {
-    for (final c in excludedCountries) c.toUpperCase(),
-  };
+  final excludedUpper = {for (final c in excludedCountries) c.toUpperCase()};
   bool countryExcluded(Profile p) =>
       p.exitCountryCode.isNotEmpty &&
       excludedUpper.contains(p.exitCountryCode.toUpperCase());
@@ -386,9 +384,7 @@ String vaultKeyForSettingsSecret(String settingsKey) =>
 /// blanked (build 2149, A43-03/A43-10). Pure, so the
 /// persisted and exported shapes are unit-testable
 /// without a platform channel.
-Map<String, Object?> scrubSettingsSecrets(
-  Map<String, Object?> settingsJson,
-) {
+Map<String, Object?> scrubSettingsSecrets(Map<String, Object?> settingsJson) {
   final out = Map<String, Object?>.of(settingsJson);
   for (final key in vaultSettingsSecretKeys) {
     if (out.containsKey(key)) out[key] = '';
@@ -569,8 +565,8 @@ class XrayController extends ChangeNotifier {
   /// account flows without a network. The factory takes
   /// the account's vault key — the key exists only for
   /// the client's life and is never stored here.
-  UrNetworkClient Function(String apiKey) urNetworkClientFactory =
-      (key) => UrNetworkClient(apiKey: key);
+  UrNetworkClient Function(String apiKey) urNetworkClientFactory = (key) =>
+      UrNetworkClient(apiKey: key);
 
   static int _urAccountCounter = 0;
 
@@ -788,6 +784,7 @@ class XrayController extends ChangeNotifier {
     _reconnectTimer?.cancel();
     super.dispose();
   }
+
   XrayState? _lastSample;
   DateTime? _lastSampleAt;
   final Set<String> _testing = {};
@@ -994,8 +991,8 @@ class XrayController extends ChangeNotifier {
       'Connected but blocked — the tunnel is up, but no '
           'traffic is getting through this config.'
           '${_lastProofFetchError.isEmpty ? '' : ' '
-              '(proof fetch failed at the '
-              '$_lastProofFetchError stage)'}',
+                    '(proof fetch failed at the '
+                    '$_lastProofFetchError stage)'}',
       ok: false,
     );
   }
@@ -1023,8 +1020,7 @@ class XrayController extends ChangeNotifier {
     if (profile == null || profile.protocol == Protocol.wireguard) return;
     final nowMs = DateTime.now().millisecondsSinceEpoch;
     final latched =
-        _proofVerifiedSinceMs != 0 &&
-        _proofVerifiedSinceMs == sample.sinceMs;
+        _proofVerifiedSinceMs != 0 && _proofVerifiedSinceMs == sample.sinceMs;
     if (latched) {
       if (_proofVerifiedAtMs != 0 &&
           nowMs - _proofVerifiedAtMs < _reproofCadenceMs) {
@@ -1191,8 +1187,7 @@ class XrayController extends ChangeNotifier {
   /// door to the SAME instance the poll records into (a page
   /// loading its own copy would never see this session's
   /// recordings and would diverge from disk).
-  Future<TrafficHistoryStore?> loadTrafficHistory() =>
-      _trafficHistoryStore();
+  Future<TrafficHistoryStore?> loadTrafficHistory() => _trafficHistoryStore();
 
   /// The loaded history store, for the chart page — null when
   /// nothing has been recorded this process.
@@ -1520,7 +1515,197 @@ class XrayController extends ChangeNotifier {
   /// verification iteration 1): the controller refuses a
   /// second concurrent run — two runs would interleave the
   /// journal and race the shared [_dpiLabRunFp].
+  ///
+  /// Build 2190 (owner device report, v2189: mid-Lab-run
+  /// Ember connected by itself and every remaining
+  /// strategy then failed): this flag is also the whole
+  /// run's stand-down. Up to 2189 only the real-check
+  /// phase stood supervision down ([_labRealCheckActive]);
+  /// during the sweep the poll tick, adoption, watchdog,
+  /// adaptive/stall/priority failover, auto-reconnect and
+  /// the shell's network-change auto-connect all stayed
+  /// live, so any of them could land a connect in the
+  /// middle of the run — after which the remaining
+  /// candidates measured a churned network (tunnel
+  /// stop/start, zapret/sidecar reaping) and graded
+  /// failed for reasons that were never the strategy's.
+  /// While a run is active those paths stand down or
+  /// defer; only an explicit user connect may interrupt
+  /// it, and that cancels the run cleanly (see
+  /// [_cancelDpiLabRunForConnect]).
   bool _dpiLabRunning = false;
+
+  /// Build 2190: the current Lab run was cancelled by an
+  /// explicit user connect (see
+  /// [_cancelDpiLabRunForConnect]). Read by the run's
+  /// cancellation closure, by the result funnel (a verdict
+  /// landing after the cancel is dropped, never recorded
+  /// as a failure), by the real-check phase (no restore
+  /// dial, no teardown of the user's new session), and by
+  /// the Lab page after the run (stopped, not complete).
+  /// Reset when the next run starts, never at run end —
+  /// the page reads it after [runDpiLab] returns.
+  bool _dpiLabCancelRequested = false;
+
+  /// Build 2190: [endRealPathPhase]'s own restore dial is
+  /// in flight — the one connect allowed to run while a
+  /// Lab run is still formally active (it is sequenced
+  /// strictly after the checks, inside the run's closing
+  /// phase). Exempts that dial (and its select) from the
+  /// user-connect cancellation above.
+  bool _labRestoreDial = false;
+
+  /// Build 2190 (LC-3): the real-check phase itself stamped
+  /// `connecting = true` and still owns it. Ownership, not
+  /// the cancel latch, decides who clears the flag: a user
+  /// connect taking the phase over clears this (its own
+  /// finally then owns the flag), a non-Xray connect or a
+  /// stop clears both at once, and the phase close clears
+  /// the flag only while it still owns it — so the flag can
+  /// never be stamped over nobody and wedge every later
+  /// connect, and a user's in-flight connect is never
+  /// cleared from under it.
+  bool _labPhaseOwnsConnecting = false;
+
+  /// Build 2190 (LC-3): completes when the restore dial
+  /// finishes. A user connect landing during the dial waits
+  /// on this and then proceeds, instead of being silently
+  /// swallowed by the dial's exemption + `connecting`.
+  Completer<void>? _labRestoreCompleter;
+
+  /// Build 2190 (LC-4): [beginRealPathPhase]'s own borrow
+  /// disconnect is in flight — the one disconnect that must
+  /// not cancel the run it belongs to. Every other
+  /// disconnect during a run is a stop, and a stop cancels
+  /// the run (see [disconnect]).
+  bool _labBorrowDisconnect = false;
+
+  /// Build 2190 (LC2-2): the origin token of the Lab's own
+  /// internal stop currently in flight (the borrow
+  /// disconnect, or the restore dial's internal stops).
+  /// [disconnect] exempts ONLY a call carrying this exact
+  /// object — a user/native stop landing in the same
+  /// window carries no token and cancels the run. The
+  /// global flags above cannot tell those apart.
+  Object? _labInternalStopToken;
+
+  /// Build 2190 (LC2-2): the cancel was a STOP (user /
+  /// notification / automatic-policy stand-down is NOT
+  /// this), so a real check in flight must end its own
+  /// test session instead of leaving it up; a cancel by
+  /// a user CONNECT leaves the tunnel to that connect.
+  bool _labCancelWasStop = false;
+
+  /// Build 2190 (LC2-2): a user stop landed during the
+  /// restore dial — the dial must not resurrect the
+  /// session over it (checked after the dial, and the
+  /// stop itself waits the dial out in [disconnect]).
+  bool _labRestoreStopRequested = false;
+
+  /// Build 2190 (LC2-2): the native notification-stop
+  /// sequence snapshotted when the real-check phase
+  /// opened; an advance during borrow/settle/restore is
+  /// a notification Disconnect the Dart side never saw.
+  int _labNativeStopSeqAtPhase = -1;
+
+  /// Build 2190 (LC3-2): the native notification-stop
+  /// sequences snapshotted when the run started — the
+  /// Xray service's (its Disconnect, Aether sessions
+  /// included: they ride the same service and set no
+  /// [_expectRunning]) and the shared other-engine one
+  /// (Psiphon/Lantern/OpenVPN/UR shade Disconnects,
+  /// marker-gated native-side). An advance during the
+  /// run is a shade stop Dart never saw: the run cancels
+  /// honestly instead of recording the post-stop network
+  /// as strategy verdicts.
+  // Build 2190 (LC4-2): -1 = no successful snapshot yet
+  // (the run-start read failed); the first successful
+  // sample adopts as the baseline instead of reading as
+  // an advance past a fabricated 0.
+  int _labXrayStopSeqAtRunStart = -1;
+  int _labOtherStopSeqAtRunStart = -1;
+  int _labAwgStopSeqAtRunStart = -1;
+
+  /// Build 2190 (LC4-1): a Bridge session held the
+  /// engine claim when the run started — its running
+  /// state is visible in the sample now, so the claim
+  /// going away mid-run (shade stop, displacement) is a
+  /// stop discriminator beside the sequences.
+  bool _labBridgeRunningAtRunStart = false;
+
+  /// Build 2190 (LC2-2): the sinceMs of the Lab's current
+  /// test session (0 = none), so a stop-cancel teardown
+  /// ends only that session, never a user's replacement.
+  int _labTestSessionSinceMs = 0;
+
+  /// Build 2190 (LC6-2): the tunnel generation when the
+  /// current test session was identified (-1 = none).
+  /// A stop-cancel teardown whose sample still failed
+  /// after the retry cannot identify the session by
+  /// sinceMs; it may stop the tunnel blind ONLY while
+  /// the generation is unchanged — any Dart connect or
+  /// disconnect since identification bumps it, so a user
+  /// session landed after the stop is never the one
+  /// stopped (native starts are marker-gated mid-run).
+  int _labTestSessionGen = -1;
+
+  /// Build 2190 (LC2-6): the real-check phase could not
+  /// open (begin refused/aborted) — held candidates grade
+  /// unverified and the run must not close with a network
+  /// verdict or read as complete on the page.
+  bool _labRealPhaseRefused = false;
+
+  /// Build 2190 (LC2-1): an auto-reconnect attempt is in
+  /// flight — a Lab run must not start into its landing
+  /// window (the connecting flag alone has gaps between
+  /// the attempt's legs).
+  bool _reconnectAttemptInFlight = false;
+
+  /// Build 2190 (LC2-1): last native Lab marker refresh
+  /// (the marker expires after 30 minutes native-side so
+  /// a killed process cannot gate the widget forever;
+  /// the poll refreshes it during a long run).
+  int _labMarkerRefreshedAtMs = 0;
+
+  /// Build 2190 (LC2-1): set by the shell — another
+  /// engine is connecting / a chain or emergency walk is
+  /// in flight, so a Lab run starting now would measure
+  /// that connect's landing churn. Null (no shell wired)
+  /// reads as not busy; the Xray connecting flag and the
+  /// reconnect flag above are always checked.
+  bool Function()? labExternalConnectInFlight;
+
+  /// Build 2190 (LC2-1): set by the shell — a non-Xray
+  /// engine session is live. The real-check phase must
+  /// not borrow over it (its brief sessions would
+  /// displace it through the native claim), and the
+  /// restore dial's stopOtherEngine must never stop a
+  /// session that landed legitimately during the run.
+  bool Function()? labExternalEngineActive;
+
+  /// Build 2190: the auto-reconnect deferral during a Lab
+  /// run has journaled for this run (once, not per
+  /// countdown). Reset when a run starts.
+  bool _labReconnectDeferJournaled = false;
+
+  /// Build 2190: a Lab run is active — the shell's
+  /// auto-connect paths stand down on this (see
+  /// [_dpiLabRunning]).
+  bool get dpiLabRunActive => _dpiLabRunning;
+
+  /// Build 2190: the last Lab run was cancelled by a user
+  /// connect (see [_dpiLabCancelRequested]).
+  bool get dpiLabRunCancelledByConnect => _dpiLabCancelRequested;
+
+  /// Build 2190 (LC2-6): the last run's real-check phase
+  /// could not open — the page marks the run incomplete,
+  /// never complete (see [_labRealPhaseRefused]).
+  bool get dpiLabRealPhaseRefused => _labRealPhaseRefused;
+
+  /// Build 2190 (LC2-4): a real-check phase is open — the
+  /// shell's Resume-now uses it to tell the phase's
+  /// connecting flag from a genuine user connect.
+  bool get dpiLabPhaseOpen => _labRealPhaseOpen;
 
   /// Build 2166: a DPI Lab real-check phase is in progress
   /// — while true, the poll tick and [refreshState] skip ALL
@@ -1609,6 +1794,198 @@ class XrayController extends ChangeNotifier {
     _hopStandDownJournaled = false;
   }
 
+  /// Build 2190: an explicit user connect/switch — or a
+  /// stop (LC-4: disconnect is a cancel, never a fabricated
+  /// failure) — started while a Lab run is active cancels
+  /// the run cleanly: the run stops between candidates, the
+  /// strategies not yet tested stay not-tested (never
+  /// failed), and the journal says so. Automatic paths
+  /// never reach here: they stand down or defer on
+  /// [_dpiLabRunning] before any connect entry point (and
+  /// re-check after their awaits, LC-2). Idempotent per
+  /// run: the journal line fires once. The phase's
+  /// `connecting` ownership is released here only by the
+  /// callers that do not take the flag over themselves —
+  /// see [_releaseLabPhaseConnecting].
+  void _cancelDpiLabRunForConnect({bool stopOrigin = false}) {
+    if (stopOrigin) _labCancelWasStop = true;
+    if (!_dpiLabRunning || _dpiLabCancelRequested) {
+      return;
+    }
+    _dpiLabCancelRequested = true;
+    diagnostics.add(
+      'dpilab',
+      'DPI Lab run cancelled — a connect or stop was '
+          'started while it was running. The strategies '
+          'not yet tested were not tested; nothing after '
+          'this point is a verdict.',
+    );
+    notifyListeners();
+  }
+
+  /// Build 2190 (LC4-2): a stop sequence advanced only
+  /// when a SUCCESSFUL sample ([sampleSeq] >= 0) is
+  /// strictly greater than a SUCCESSFUL snapshot
+  /// ([snapshotSeq] >= 0). A failed read reports -1
+  /// (XrayState.stopped) and can neither false-cancel
+  /// against a real snapshot nor, adopted as a snapshot,
+  /// make the next real sample read as an advance.
+  bool _labSeqAdvanced(int sampleSeq, int snapshotSeq) =>
+      snapshotSeq >= 0 && sampleSeq > snapshotSeq;
+
+  /// Build 2190 (LC5-2): a sample failed when ANY of the
+  /// three shade-stop sequences reports -1 — the channel
+  /// read failed (XrayState.stopped / missing keys) or a
+  /// sequence file is corrupt (labUserStopSeq -1). Such a
+  /// sample also reads bridgeRunning/paused/running all
+  /// false, so acting on it judges a session it never
+  /// saw. Every point that must judge before acting
+  /// (begin, borrow, pre-dial, check start, and LC6-2:
+  /// per-probe, prep, settle, fetch-fail, teardown,
+  /// end-phase, restore-wait disconnect, run start)
+  /// retries briefly through [_labStateSample] and then
+  /// refuses, vetoes or cancels on a still-failed
+  /// sample, exactly as
+  /// begin already refused its entry sample (LC4-2) —
+  /// but begin checked only xrayUserStopSeq, so a
+  /// corrupt other-engine sequence opened the phase
+  /// with that discriminator dead for the run.
+  bool _labSampleFailed(XrayState sample) =>
+      sample.xrayUserStopSeq < 0 ||
+      sample.labUserStopSeq < 0 ||
+      sample.awgUserStopSeq < 0;
+
+  /// Build 2190 (LC5-2): a state sample for a Lab
+  /// judge-before-acting point, retried briefly (the
+  /// run-start snapshot's 3 x 200 ms shape) so a
+  /// transient channel failure defers the judgement
+  /// instead of forcing a refusal; the caller refuses /
+  /// vetoes when the returned sample still failed.
+  Future<XrayState> _labStateSample() async {
+    var sample = await XrayPlatform.state();
+    for (var attempt = 0; attempt < 3 && _labSampleFailed(sample); attempt++) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      sample = await XrayPlatform.state();
+    }
+    return sample;
+  }
+
+  /// Build 2190 (LC3-2): true when [sample]'s native
+  /// notification-stop sequences have advanced past the
+  /// run-start snapshot — a shade Disconnect (Xray/
+  /// Aether, or Psiphon/Lantern/OpenVPN/UR/Bridge
+  /// through the shared marker-gated sequence) landed
+  /// during the run. Build 2190 (LC4-1): a Bridge
+  /// session that held the claim at run start and no
+  /// longer does is the same discriminator (guarded on
+  /// a successful sample, so a failed read's
+  /// bridgeRunning=false never false-cancels).
+  bool _labNativeStopAdvanced(XrayState sample) =>
+      _labSeqAdvanced(sample.xrayUserStopSeq, _labXrayStopSeqAtRunStart) ||
+      _labSeqAdvanced(sample.labUserStopSeq, _labOtherStopSeqAtRunStart) ||
+      _labSeqAdvanced(sample.awgUserStopSeq, _labAwgStopSeqAtRunStart) ||
+      (_labBridgeRunningAtRunStart &&
+          sample.labUserStopSeq >= 0 &&
+          !sample.bridgeRunning);
+
+  /// Build 2190 (LC4-2): the run-start snapshot read
+  /// failed (-1) — adopt the first successful sample as
+  /// the baseline, per sequence, so detection works for
+  /// the rest of the run instead of staying dead (or,
+  /// with the old 0, false-cancelling on a pre-run stop).
+  /// A stop inside the failed-snapshot window itself is
+  /// indistinguishable from a pre-run stop and is the
+  /// named residual; the run-start retry narrows it.
+  void _adoptLabStopSeqSnapshot(XrayState sample) {
+    if (_labXrayStopSeqAtRunStart < 0 && sample.xrayUserStopSeq >= 0) {
+      _labXrayStopSeqAtRunStart = sample.xrayUserStopSeq;
+    }
+    if (_labOtherStopSeqAtRunStart < 0 && sample.labUserStopSeq >= 0) {
+      _labOtherStopSeqAtRunStart = sample.labUserStopSeq;
+      // The Bridge baseline adopts with the same sample:
+      // a claim already gone by the first good read was
+      // never this run's to watch.
+      _labBridgeRunningAtRunStart = sample.bridgeRunning;
+    }
+    if (_labAwgStopSeqAtRunStart < 0 && sample.awgUserStopSeq >= 0) {
+      _labAwgStopSeqAtRunStart = sample.awgUserStopSeq;
+    }
+  }
+
+  /// Build 2190 (LC3-2): fetch a fresh native sample and
+  /// cancel the run (stop origin) when a shade stop has
+  /// landed since the run started. Called after each
+  /// sweep probe/endurance round, before its verdict can
+  /// be emitted — the poll tick is the other detector,
+  /// but a verdict landing inside its cadence would
+  /// otherwise record post-stop churn.
+  Future<void> _checkLabNativeStopSeq() async {
+    if (!_dpiLabRunning || _dpiLabCancelRequested) return;
+    // Build 2190 (LC6-2): through the sampler — a failed
+    // raw read here read seq -1 / paused false and the
+    // sweep verdict this check exists to drop was
+    // emitted as a strategy verdict. Still failed after
+    // the retry is could-not-judge: cancel honestly
+    // (the funnel drops the verdict), never emit on a
+    // dead discriminator.
+    final sample = await _labStateSample();
+    if (_labSampleFailed(sample)) {
+      if (_dpiLabRunning && !_dpiLabCancelRequested) {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab run cancelled: the session state '
+              'could not be read, so a stop during the '
+              'run could not be ruled out.',
+          ok: false,
+        );
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+      }
+      return;
+    }
+    _adoptLabStopSeqSnapshot(sample);
+    if (_dpiLabRunning && _labNativeStopAdvanced(sample)) {
+      _cancelDpiLabRunForConnect(stopOrigin: true);
+    }
+  }
+
+  /// Build 2190 (LC-1/LC-3/LC-4): releases the real-check
+  /// phase's ownership of `connecting`, clearing the flag
+  /// with it. A user Xray connect calls this and then sets
+  /// the flag for itself; a non-Xray connect or a stop
+  /// calls it so nobody is left holding the phase's flag.
+  void _releaseLabPhaseConnecting() {
+    if (_labPhaseOwnsConnecting) {
+      _labPhaseOwnsConnecting = false;
+      connecting = false;
+    }
+  }
+
+  /// Build 2190 (LC-1): the shell's cancel hook for every
+  /// non-Xray engine connect/stop entry (Mozilla, Lantern,
+  /// Psiphon, OpenVPN, Aether WARP/MASQUE, URnetwork, the
+  /// fallback chain, the emergency walk, a user resume).
+  /// Cancels the run exactly as a user Xray connect does —
+  /// the restore dial is thereby vetoed, so it can never
+  /// stop the session the user just started — and releases
+  /// the phase's `connecting` ownership. When the restore
+  /// dial is already in flight (LC-3) this waits for it to
+  /// finish first: the caller's connect then proceeds and
+  /// replaces the restored session through its own
+  /// arbitration, instead of being swallowed by the dial.
+  Future<void> cancelDpiLabRunForUserAction({bool stopOrigin = false}) async {
+    if (!_dpiLabRunning) return;
+    _cancelDpiLabRunForConnect(stopOrigin: stopOrigin);
+    if (stopOrigin && _labRestoreDial) {
+      _labRestoreStopRequested = true;
+    }
+    _releaseLabPhaseConnecting();
+    while (_labRestoreDial) {
+      final done = _labRestoreCompleter;
+      if (done == null) break;
+      await done.future;
+    }
+  }
+
   /// The live session's connected profile id, for surfaces
   /// that must distinguish "this config is the session" from
   /// the selection fallback chain (build 2107, verification
@@ -1648,8 +2025,7 @@ class XrayController extends ChangeNotifier {
       return;
     }
     final key = _lastNetworkKey2159.isNotEmpty ? _lastNetworkKey2159 : 'any';
-    final list =
-        ((_delayHistory2159[key] ??= {})[p.id] ??= <DelayOutcome>[]);
+    final list = ((_delayHistory2159[key] ??= {})[p.id] ??= <DelayOutcome>[]);
     list.add(
       DelayOutcome(
         delayMs: p.delayMs,
@@ -2229,10 +2605,7 @@ class XrayController extends ChangeNotifier {
     // racing the TUN setup gets a second chance before
     // the fallback marker is spent.
     List<InternetAddress> found = const [];
-    for (final window in const [
-      Duration(seconds: 3),
-      Duration(seconds: 6),
-    ]) {
+    for (final window in const [Duration(seconds: 3), Duration(seconds: 6)]) {
       try {
         found = await InternetAddress.lookup(host).timeout(window);
       } catch (_) {
@@ -2458,14 +2831,12 @@ class XrayController extends ChangeNotifier {
   /// True while a detailed-logging window is armed and
   /// unexpired (see [startDetailedLogging]).
   bool get detailedLogActive =>
-      settings.detailedLogUntilMs >
-      DateTime.now().millisecondsSinceEpoch;
+      settings.detailedLogUntilMs > DateTime.now().millisecondsSinceEpoch;
 
   /// Milliseconds left in the window (0 when inactive) —
   /// the report page's countdown.
   int get detailedLogRemainingMs => detailedLogActive
-      ? settings.detailedLogUntilMs -
-            DateTime.now().millisecondsSinceEpoch
+      ? settings.detailedLogUntilMs - DateTime.now().millisecondsSinceEpoch
       : 0;
 
   /// Recording is live while the daily-report toggle is
@@ -2473,8 +2844,7 @@ class XrayController extends ChangeNotifier {
   /// window's whole point is capturing a problem on
   /// demand, so it must not depend on the standing
   /// toggle's state mid-window.
-  bool get _problemRecordingActive =>
-      problemReportOn || detailedLogActive;
+  bool get _problemRecordingActive => problemReportOn || detailedLogActive;
 
   void _armDetailedLogTimer() {
     _detailedLogTimer?.cancel();
@@ -2676,50 +3046,42 @@ class XrayController extends ChangeNotifier {
           // Build 2095 (third-pass audit 1.1): is-checked
           // reads — a wrong-typed value must not abort the
           // rest of the document's load.
-          selectedProfileId =
-              doc['selectedProfileId'] is String
-                  ? doc['selectedProfileId'] as String
-                  : '';
+          selectedProfileId = doc['selectedProfileId'] is String
+              ? doc['selectedProfileId'] as String
+              : '';
           // Build 2092 (UI audit item 5): the connected
           // profile id is persisted beside the selection, so
           // a session adopted after an app restart is
           // attributed to the profile that actually started
           // it — not to whatever happens to be selected now.
-          _connectedProfileId =
-              doc['connectedProfileId'] is String
-                  ? doc['connectedProfileId'] as String
-                  : '';
+          _connectedProfileId = doc['connectedProfileId'] is String
+              ? doc['connectedProfileId'] as String
+              : '';
           // Build 2116 (B13-2): the adopted session's
           // underlay name, restored with its profile id.
-          _sessionUnderlay =
-              doc['sessionUnderlay'] is String
-                  ? doc['sessionUnderlay'] as String
-                  : '';
+          _sessionUnderlay = doc['sessionUnderlay'] is String
+              ? doc['sessionUnderlay'] as String
+              : '';
           // Build 2161: the adopted session's exit leg,
           // restored with its underlay.
-          _sessionChainOverlay =
-              doc['sessionChainOverlay'] is String
-                  ? doc['sessionChainOverlay'] as String
-                  : '';
+          _sessionChainOverlay = doc['sessionChainOverlay'] is String
+              ? doc['sessionChainOverlay'] as String
+              : '';
           // Build 2161: the last teardown reason, restored
           // with the session claim.
-          lastTeardownReason =
-              doc['lastTeardownReason'] is String
-                  ? doc['lastTeardownReason'] as String
-                  : '';
-          lastTeardownAtMs =
-              doc['lastTeardownAtMs'] is int
-                  ? doc['lastTeardownAtMs'] as int
-                  : 0;
+          lastTeardownReason = doc['lastTeardownReason'] is String
+              ? doc['lastTeardownReason'] as String
+              : '';
+          lastTeardownAtMs = doc['lastTeardownAtMs'] is int
+              ? doc['lastTeardownAtMs'] as int
+              : 0;
           // Build 2161: the leak baseline, restored with it.
-          _directExitBaselineIp =
-              doc['directExitBaselineIp'] is String
-                  ? doc['directExitBaselineIp'] as String
-                  : '';
-          _directExitBaselineAtMs =
-              doc['directExitBaselineAtMs'] is int
-                  ? doc['directExitBaselineAtMs'] as int
-                  : 0;
+          _directExitBaselineIp = doc['directExitBaselineIp'] is String
+              ? doc['directExitBaselineIp'] as String
+              : '';
+          _directExitBaselineAtMs = doc['directExitBaselineAtMs'] is int
+              ? doc['directExitBaselineAtMs'] as int
+              : 0;
           // Build 2107 (verification iteration 2): the
           // Lab-dial candidate persisted beside it, restored
           // into the watchdog stand-down if refreshState
@@ -2784,8 +3146,7 @@ class XrayController extends ChangeNotifier {
     // running the migration over it and saving would persist
     // the partial state over the store's unread tail. The
     // migration simply waits for a clean load.
-    if (!settings.fingerprintDefaultMigrated &&
-        (!docPresent || docDecoded)) {
+    if (!settings.fingerprintDefaultMigrated && (!docPresent || docDecoded)) {
       clearParserDefaultFingerprints(profiles);
       settings.fingerprintDefaultMigrated = true;
       fingerprintMigrated = true;
@@ -2840,8 +3201,7 @@ class XrayController extends ChangeNotifier {
     if (fingerprintMigrated ||
         addressNamesHealed ||
         secretsPlaintextFound ||
-        (settings.defaultsJustMigrated2103 &&
-            (!docPresent || docDecoded))) {
+        (settings.defaultsJustMigrated2103 && (!docPresent || docDecoded))) {
       await _save();
     }
     // Publish the decoded store immediately (build 2033,
@@ -2899,8 +3259,7 @@ class XrayController extends ChangeNotifier {
           type: ProblemTypes.previousSessionCrash,
           profile: _profileById(_connectedProfileId),
           stage: 'session',
-          reason:
-              'the previous session ended without a clean disconnect',
+          reason: 'the previous session ended without a clean disconnect',
         );
       }
     }
@@ -2967,16 +3326,13 @@ class XrayController extends ChangeNotifier {
         start++;
       }
       if (start < bytes.length) start++;
-      await file.writeAsBytes(
-        <int>[
-          ...utf8.encode(
-            '—— diagnostics.log rotated: older lines dropped, '
-            'newest kept (build 2123) ——\n',
-          ),
-          ...bytes.sublist(start),
-        ],
-        flush: true,
-      );
+      await file.writeAsBytes(<int>[
+        ...utf8.encode(
+          '—— diagnostics.log rotated: older lines dropped, '
+          'newest kept (build 2123) ——\n',
+        ),
+        ...bytes.sublist(start),
+      ], flush: true);
     } catch (_) {
       // Evidence housekeeping never breaks the journal.
     }
@@ -3145,55 +3501,58 @@ class XrayController extends ChangeNotifier {
     // landed every blob, the backup export always scrubs.
     final settingsJson = settings.toJson();
     return {
-    'schemaVersion': 1,
-    'profiles': profiles
-        .map((p) => scrubSecrets ? scrubProfileJson(p.toJson()) : p.toJson())
-        .toList(),
-    'subscriptions': subscriptions
-        .map(
-          (s) => scrubSecrets ? scrubSubscriptionJson(s.toJson()) : s.toJson(),
-        )
-        .toList(),
-    'settings': scrubSecrets ? scrubSettingsSecrets(settingsJson) : settingsJson,
-    'warpProfile': scrubSecrets
-        ? scrubWarpProfileJson(warpProfile.toJson())
-        : warpProfile.toJson(),
-    'selectedProfileId': selectedProfileId,
-    // Build 2092 (UI audit item 5): every save carries
-    // the live session's profile id (see the load side).
-    'connectedProfileId': _connectedProfileId,
-    // Build 2107 (verification iteration 2): the live
-    // session's Lab-dial candidate, so an app restart can
-    // restore the watchdog stand-down for the adopted
-    // session. '' unless a Lab strategy is actually live.
-    'labDialCandidate': _labDialActive ? _labDialCandidateId : '',
-    // Build 2116 (B13-2, 2098 F6): the live session's
-    // underlay, persisted like the connected profile id —
-    // an adopted session used to lose it and the home
-    // card fell back to the generic "an underlay tunnel".
-    'sessionUnderlay': _sessionUnderlay,
-    // Build 2161: the live session's exit leg, same claim.
-    'sessionChainOverlay': _sessionChainOverlay,
-    // Build 2161: the last native teardown reason + when.
-    'lastTeardownReason': lastTeardownReason,
-    'lastTeardownAtMs': lastTeardownAtMs,
-    // Build 2161: the leak baseline, same document.
-    'directExitBaselineIp': _directExitBaselineIp,
-    'directExitBaselineAtMs': _directExitBaselineAtMs,
-    'cfGoodIps': cfGoodIps,
-    'shapeCache': shapeCache.toJson(),
-    'dpiLabMemory': dpiLabMemory.toJson(),
-    // Build 2120: the per-config saved Lab results and the
-    // sweep's unticked set ride the same document (and so
-    // the same backups) as the Lab memory.
-    'dpiLabResults': dpiLabResults.toJson(),
-    'dpiLabSweepExcluded': dpiLabSelectionToJson(dpiLabSweepExcluded),
-    // Build 2114: the installed remote strategies, in the
-    // feed's own document shape — a backup carries them,
-    // and the load installs them before the Lab memory is
-    // read (see the load side).
-    'dpiRemoteStrategies': dpiRemoteStrategiesToJson(dpiRemoteStrategies),
-    'dpiRemoteUpdatedMs': dpiRemoteUpdatedMs,
+      'schemaVersion': 1,
+      'profiles': profiles
+          .map((p) => scrubSecrets ? scrubProfileJson(p.toJson()) : p.toJson())
+          .toList(),
+      'subscriptions': subscriptions
+          .map(
+            (s) =>
+                scrubSecrets ? scrubSubscriptionJson(s.toJson()) : s.toJson(),
+          )
+          .toList(),
+      'settings': scrubSecrets
+          ? scrubSettingsSecrets(settingsJson)
+          : settingsJson,
+      'warpProfile': scrubSecrets
+          ? scrubWarpProfileJson(warpProfile.toJson())
+          : warpProfile.toJson(),
+      'selectedProfileId': selectedProfileId,
+      // Build 2092 (UI audit item 5): every save carries
+      // the live session's profile id (see the load side).
+      'connectedProfileId': _connectedProfileId,
+      // Build 2107 (verification iteration 2): the live
+      // session's Lab-dial candidate, so an app restart can
+      // restore the watchdog stand-down for the adopted
+      // session. '' unless a Lab strategy is actually live.
+      'labDialCandidate': _labDialActive ? _labDialCandidateId : '',
+      // Build 2116 (B13-2, 2098 F6): the live session's
+      // underlay, persisted like the connected profile id —
+      // an adopted session used to lose it and the home
+      // card fell back to the generic "an underlay tunnel".
+      'sessionUnderlay': _sessionUnderlay,
+      // Build 2161: the live session's exit leg, same claim.
+      'sessionChainOverlay': _sessionChainOverlay,
+      // Build 2161: the last native teardown reason + when.
+      'lastTeardownReason': lastTeardownReason,
+      'lastTeardownAtMs': lastTeardownAtMs,
+      // Build 2161: the leak baseline, same document.
+      'directExitBaselineIp': _directExitBaselineIp,
+      'directExitBaselineAtMs': _directExitBaselineAtMs,
+      'cfGoodIps': cfGoodIps,
+      'shapeCache': shapeCache.toJson(),
+      'dpiLabMemory': dpiLabMemory.toJson(),
+      // Build 2120: the per-config saved Lab results and the
+      // sweep's unticked set ride the same document (and so
+      // the same backups) as the Lab memory.
+      'dpiLabResults': dpiLabResults.toJson(),
+      'dpiLabSweepExcluded': dpiLabSelectionToJson(dpiLabSweepExcluded),
+      // Build 2114: the installed remote strategies, in the
+      // feed's own document shape — a backup carries them,
+      // and the load installs them before the Lab memory is
+      // read (see the load side).
+      'dpiRemoteStrategies': dpiRemoteStrategiesToJson(dpiRemoteStrategies),
+      'dpiRemoteUpdatedMs': dpiRemoteUpdatedMs,
     };
   }
 
@@ -3413,10 +3772,7 @@ class XrayController extends ChangeNotifier {
   /// from its vault blob, the retained deleted profiles
   /// included — same fill-empty-only rule as
   /// [_fillProfileSecrets].
-  void _fillSubscriptionSecrets(
-    Subscription s,
-    Map<String, Object?> secrets,
-  ) {
+  void _fillSubscriptionSecrets(Subscription s, Map<String, Object?> secrets) {
     if (s.url.isEmpty && secrets['url'] is String) {
       final v = secrets['url'] as String;
       if (v.isNotEmpty) s.url = v;
@@ -3439,10 +3795,7 @@ class XrayController extends ChangeNotifier {
       s.deletedProfileData.forEach((key, entry) {
         final entrySecrets = folded[key];
         restored[key] = entrySecrets is Map
-            ? applyProfileSecrets(
-                entry,
-                entrySecrets.cast<String, Object?>(),
-              )
+            ? applyProfileSecrets(entry, entrySecrets.cast<String, Object?>())
             : entry;
       });
       s.deletedProfileData = restored;
@@ -3512,9 +3865,7 @@ class XrayController extends ChangeNotifier {
   /// goes with it, best-effort — see
   /// [_deleteProfileVaultSecrets].
   void _deleteSubscriptionVaultSecrets(String subscriptionId) {
-    unawaited(
-      SecretStore.delete(subscriptionSecretsVaultKey(subscriptionId)),
-    );
+    unawaited(SecretStore.delete(subscriptionSecretsVaultKey(subscriptionId)));
   }
 
   // ---- stats sidecar (build 2123, audit B-02 / P-10) ------
@@ -3762,7 +4113,8 @@ class XrayController extends ChangeNotifier {
             }
             if (outcomes.isNotEmpty) {
               (_delayHistory2159[net.key.toString()] ??= {})[prof.key
-                  .toString()] = outcomes;
+                      .toString()] =
+                  outcomes;
             }
           }
         }
@@ -4135,9 +4487,7 @@ class XrayController extends ChangeNotifier {
             settings.subResilientDownload
                 ? explainSubFailure(
                     e,
-                    host:
-                        Uri.tryParse(url)?.host ??
-                        'the subscription server',
+                    host: Uri.tryParse(url)?.host ?? 'the subscription server',
                   ).headline
                 : subFetchErrorText(
                     e,
@@ -4219,10 +4569,7 @@ class XrayController extends ChangeNotifier {
       // Build 2098 (post-2097 audit L9): a Clash-shaped
       // paste the probe above already yielded nothing from
       // is not Clash-parsed a second time here.
-      var bodyProfiles = parseSubscription(
-        text,
-        skipClash: clashProbe != null,
-      );
+      var bodyProfiles = parseSubscription(text, skipClash: clashProbe != null);
       var bodyText = text;
       var fromJoinedDoc = bodyProfiles.isNotEmpty;
       if (bodyProfiles.isEmpty) {
@@ -4243,9 +4590,7 @@ class XrayController extends ChangeNotifier {
         // parse fails when a body line rides with lines
         // that are not part of the document — try each
         // unread line as a body on its own.
-        bodyProfiles = [
-          for (final l in unread) ...parseSubscription(l),
-        ];
+        bodyProfiles = [for (final l in unread) ...parseSubscription(l)];
         fromJoinedDoc = false;
       }
       if (bodyProfiles.isNotEmpty) {
@@ -4259,10 +4604,9 @@ class XrayController extends ChangeNotifier {
         // import, and the removal tests re-parsed the
         // whole document once per line. Non-document
         // bodies keep the per-line accounting.
-        final consumed =
-            (fromJoinedDoc && looksLikeClashYaml(bodyText))
-                ? unread
-                : consumedByBody(unread, bodyProfiles.length);
+        final consumed = (fromJoinedDoc && looksLikeClashYaml(bodyText))
+            ? unread
+            : consumedByBody(unread, bodyProfiles.length);
         unread = unread.where((l) => !consumed.contains(l)).toList();
         for (final p in bodyProfiles) {
           if (!known.add(profileImportKey(p))) {
@@ -4309,10 +4653,9 @@ class XrayController extends ChangeNotifier {
         // The document consumption rule, as in the
         // added == 0 branch (iteration 2): a Clash-shaped
         // joined body is consumed whole or not at all.
-        final consumed =
-            (fromJoinedDoc && looksLikeClashYaml(leftovers))
-                ? unread
-                : consumedByBody(unread, bodyProfiles.length);
+        final consumed = (fromJoinedDoc && looksLikeClashYaml(leftovers))
+            ? unread
+            : consumedByBody(unread, bodyProfiles.length);
         unread = unread.where((l) => !consumed.contains(l)).toList();
         for (final p in bodyProfiles) {
           if (!known.add(profileImportKey(p))) {
@@ -4340,9 +4683,9 @@ class XrayController extends ChangeNotifier {
       if (unsupported.isNotEmpty) {
         errors.add(
           'Unsupported protocol '
-              '${unsupported.length == 1 ? 'scheme' : 'schemes'} '
-              'skipped: ${unsupported.join(', ')} — no engine in '
-              'Ember serves them.',
+          '${unsupported.length == 1 ? 'scheme' : 'schemes'} '
+          'skipped: ${unsupported.join(', ')} — no engine in '
+          'Ember serves them.',
         );
       }
       for (final p in detailed.profiles) {
@@ -4680,15 +5023,25 @@ class XrayController extends ChangeNotifier {
   /// quarantine list — disabled, restorable, never deleted.
   /// Returns (tested, answered, cut).
   Future<({int tested, int answered, int cut})> runPingSweep() async {
+    // Build 2190 (LC2-5): no sweep probing through a Lab
+    // run — head, loop and per-result accounting all
+    // stand down, so churn misses never auto-quarantine.
+    if (_dpiLabRunning) return (tested: 0, answered: 0, cut: 0);
     var answered = 0;
     var cut = 0;
+    var tested = 0;
     final targets = profiles.where((p) => !p.quarantined).toList();
     for (var i = 0; i < targets.length; i += 4) {
+      if (_dpiLabRunning) break;
       final chunk = targets.skip(i).take(4).toList();
       await Future.wait([
         for (final p in chunk)
           () async {
             final ms = await testDelay(p);
+            // LC2-5: a result landing after a run started
+            // measured the run's churn — no accounting.
+            if (_dpiLabRunning) return;
+            tested++;
             if (ms >= 0) {
               answered++;
               if (settings.sweepMissByProfile.remove(p.id) != null) {}
@@ -4706,8 +5059,7 @@ class XrayController extends ChangeNotifier {
               // so nothing is written for it at all.
               final outcome = sweepMissOutcome(
                 currentMisses: settings.sweepMissByProfile[p.id] ?? 0,
-                recordedNetwork:
-                    settings.sweepMissNetworkByProfile[p.id] ?? '',
+                recordedNetwork: settings.sweepMissNetworkByProfile[p.id] ?? '',
                 network: networkFp,
                 isSelected: p.id == selectedProfileId,
                 threshold: settings.pingSweepFailStrikes,
@@ -4736,7 +5088,7 @@ class XrayController extends ChangeNotifier {
     }
     await _save();
     notifyListeners();
-    return (tested: targets.length, answered: answered, cut: cut);
+    return (tested: tested, answered: answered, cut: cut);
   }
 
   /// Build 2134 (leg 2): the headers a subscription fetch
@@ -4804,8 +5156,7 @@ class XrayController extends ChangeNotifier {
         final resilient = await fetchSubscriptionResilient(
           sub.url,
           transports: defaultResilientTransports(
-            tunnelSocksPort: () =>
-                state.running ? settings.socksPort : null,
+            tunnelSocksPort: () => state.running ? settings.socksPort : null,
             directFetcher: subscriptionFetcher,
             tunnelFetcher: subscriptionFetcher,
           ),
@@ -4951,10 +5302,7 @@ class XrayController extends ChangeNotifier {
     // Build 2129 (recycle bin): the purged set blocks
     // resurrection exactly like the bin-visible tombstones
     // — purging a bin entry must not un-delete the profile.
-    final tombstones = {
-      ...sub.deletedProfileKeys,
-      ...sub.purgedProfileKeys,
-    };
+    final tombstones = {...sub.deletedProfileKeys, ...sub.purgedProfileKeys};
     // Build 2096 (post-2095 audit M10), corrected in the
     // 2096 verification loop: build 2095's loose-profile
     // dedupe dropped a fetched node whenever a LOOSE
@@ -5311,8 +5659,9 @@ class XrayController extends ChangeNotifier {
     var confirmationRetests = 0;
     try {
       try {
-        await _funnelPool(toTest, settings.effectiveTestAllConcurrency,
-            (p) async {
+        await _funnelPool(toTest, settings.effectiveTestAllConcurrency, (
+          p,
+        ) async {
           await testDelay(p);
           if (!testedProfiles.any((t) => identical(t, p))) {
             testedProfiles.add(p);
@@ -5347,28 +5696,30 @@ class XrayController extends ChangeNotifier {
             // under the same 16-core saturation are not
             // near-independent deletion evidence.
             await _funnelPool(
-                candidates,
-                settings.effectiveTestAllConcurrency < 4
-                    ? settings.effectiveTestAllConcurrency
-                    : 4,
-                (p) async {
-              await testDelay(p);
-              scanDone++;
-              if (p.delayMs >= 0) {
-                scanAlive++;
-              } else if (p.delayFailed && !p.starred) {
-                // Second consecutive failure — and only
-                // this — makes the profile deletable. A
-                // retest that succeeds or turns inconclusive
-                // (delayFailed=false) leaves it kept. The
-                // star is re-read here, so starring during
-                // the retest still saves the profile.
-                if (!confirmedDeadProfiles.any((t) => identical(t, p))) {
-                  confirmedDeadProfiles.add(p);
+              candidates,
+              settings.effectiveTestAllConcurrency < 4
+                  ? settings.effectiveTestAllConcurrency
+                  : 4,
+              (p) async {
+                await testDelay(p);
+                scanDone++;
+                if (p.delayMs >= 0) {
+                  scanAlive++;
+                } else if (p.delayFailed && !p.starred) {
+                  // Second consecutive failure — and only
+                  // this — makes the profile deletable. A
+                  // retest that succeeds or turns inconclusive
+                  // (delayFailed=false) leaves it kept. The
+                  // star is re-read here, so starring during
+                  // the retest still saves the profile.
+                  if (!confirmedDeadProfiles.any((t) => identical(t, p))) {
+                    confirmedDeadProfiles.add(p);
+                  }
                 }
-              }
-              _notifyScanProgress();
-            }, cancelled: () => _pipelineCancel);
+                _notifyScanProgress();
+              },
+              cancelled: () => _pipelineCancel,
+            );
           }
         }
       } catch (e) {
@@ -5379,8 +5730,7 @@ class XrayController extends ChangeNotifier {
         // refresh-path call as an unhandled async error.
         // Only the error TYPE is recorded: an exception
         // message can carry a config address or credential.
-        sub.lastPipelineReport =
-            'Update pipeline failed — nothing deleted.';
+        sub.lastPipelineReport = 'Update pipeline failed — nothing deleted.';
         diagnostics.add(
           'subscription',
           '$subLabel: update pipeline failed (${e.runtimeType}) '
@@ -5451,8 +5801,7 @@ class XrayController extends ChangeNotifier {
       // in memory, so this must NOT claim "nothing
       // deleted" — it journals the failure honestly and
       // the finally still resets the scan state.
-      sub.lastPipelineReport =
-          'Update pipeline failed while applying results.';
+      sub.lastPipelineReport = 'Update pipeline failed while applying results.';
       diagnostics.add(
         'subscription',
         '$subLabel: update pipeline failed while applying '
@@ -5550,9 +5899,7 @@ class XrayController extends ChangeNotifier {
       label: label.trim(),
     );
     if (!await SecretStore.store(urNetworkVaultKey(account.id), key)) {
-      throw StateError(
-        'The API key could not be stored in the device vault.',
-      );
+      throw StateError('The API key could not be stored in the device vault.');
     }
     accounts.add(account);
     await _saveUrAccounts(accounts);
@@ -5587,8 +5934,7 @@ class XrayController extends ChangeNotifier {
       selectedProfileId = profiles.isEmpty ? '' : profiles.first.id;
     }
     await SecretStore.delete(urNetworkVaultKey(accountId));
-    final accounts = urAccounts
-      ..removeWhere((a) => a.id == accountId);
+    final accounts = urAccounts..removeWhere((a) => a.id == accountId);
     await _saveUrAccounts(accounts);
   }
 
@@ -5601,7 +5947,7 @@ class XrayController extends ChangeNotifier {
       throw const UrNetworkException(
         UrErrorKind.keyRefused,
         'No API key is stored for this account — remove it '
-            'and add it again with its key.',
+        'and add it again with its key.',
       );
     }
     return urNetworkClientFactory(key);
@@ -5842,10 +6188,7 @@ class XrayController extends ChangeNotifier {
   /// Rotates a unique-exit proxy to a new exit, then
   /// refreshes so its profiles take the new exit's
   /// country and city.
-  Future<void> rotateUrNetworkProxyExit(
-    String accountId,
-    UrProxy proxy,
-  ) async {
+  Future<void> rotateUrNetworkProxyExit(String accountId, UrProxy proxy) async {
     final accounts = urAccounts;
     final account = accounts.where((a) => a.id == accountId).firstOrNull;
     if (account == null) return;
@@ -5898,7 +6241,8 @@ class XrayController extends ChangeNotifier {
       // subscription every 30-minute tick forever and
       // never said a word about it.
       if (sub.failedAttempts > 0 &&
-          now - sub.lastAttemptMs < subAutoUpdateBackoffMs(sub.failedAttempts)) {
+          now - sub.lastAttemptMs <
+              subAutoUpdateBackoffMs(sub.failedAttempts)) {
         continue;
       }
       attempted = true;
@@ -6137,8 +6481,7 @@ class XrayController extends ChangeNotifier {
         DeletedProfileEntry(
           subscription: sub,
           key: key,
-          retainedName:
-              sub.deletedProfileData[key]?['name']?.toString() ?? '',
+          retainedName: sub.deletedProfileData[key]?['name']?.toString() ?? '',
           restorableNow: sub.deletedProfileData.containsKey(key),
         ),
   ];
@@ -6159,10 +6502,7 @@ class XrayController extends ChangeNotifier {
   /// auto-restores either way: entries the user never
   /// restores stay tombstoned across refreshes exactly
   /// as before.
-  Future<void> restoreDeletedProfile(
-    Subscription sub,
-    String key,
-  ) async {
+  Future<void> restoreDeletedProfile(Subscription sub, String key) async {
     if (!sub.deletedProfileKeys.contains(key)) return;
     final data = sub.deletedProfileData[key];
     sub.deletedProfileKeys = [
@@ -6182,8 +6522,7 @@ class XrayController extends ChangeNotifier {
         // colliding restore takes a fresh id rather than
         // a duplicate key in the store.
         if (profiles.any((p) => p.id == restored.id)) {
-          restored.id =
-              'restored-${DateTime.now().microsecondsSinceEpoch}';
+          restored.id = 'restored-${DateTime.now().microsecondsSinceEpoch}';
         }
         profiles = [...profiles, restored];
       } catch (_) {
@@ -6344,7 +6683,7 @@ class XrayController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void select(Profile p) {
+  void select(Profile p, {bool labRestoreDial = false}) {
     // Build 2087: an explicit choice — the per-network winner
     // memory yields to it for the rest of this session (see
     // [_userChoseSelection]).
@@ -6352,14 +6691,44 @@ class XrayController extends ChangeNotifier {
     selectedProfileId = p.id;
     unawaited(_save());
     notifyListeners();
+    // Build 2190 (LC-3): a user server tap during the Lab's
+    // restore dial queues behind the dial and re-selects
+    // when it lands — the dial's `connecting` used to
+    // swallow the switch silently. The restore's own
+    // select passes [labRestoreDial] and never queues.
+    if (!labRestoreDial && _labRestoreDial && _dpiLabRunning) {
+      _cancelDpiLabRunForConnect();
+      final done = _labRestoreCompleter;
+      if (done != null) {
+        unawaited(done.future.then((_) => select(p)));
+        return;
+      }
+    }
     // Tapping another server while the tunnel is up switches to
     // it (seamlessly when the session can rotate, otherwise a
     // full reconnect); tapping the connected one only selects.
     // (Build 2039, queue 2g.)
+    // Build 2190 (LC-3): during the real-check phase the
+    // `connecting` flag is the phase's, not a user
+    // connect's — a tap on another server is a user switch:
+    // it cancels the run, takes the flag over, and connects
+    // instead of only selecting behind the phase.
+    if (_dpiLabRunning &&
+        _labRealPhaseOpen &&
+        !_labRestoreDial &&
+        p.id != _connectedProfileId) {
+      _cancelDpiLabRunForConnect();
+      _releaseLabPhaseConnecting();
+      unawaited(_switchOrConnect(p));
+      return;
+    }
     if (state.running &&
         !connecting &&
         _connectedProfileId.isNotEmpty &&
         p.id != _connectedProfileId) {
+      // Build 2190: a user switch mid-Lab-run cancels the
+      // run cleanly first.
+      _cancelDpiLabRunForConnect();
       unawaited(_switchOrConnect(p));
     }
   }
@@ -6490,9 +6859,7 @@ class XrayController extends ChangeNotifier {
     // version is a legacy backup (pre-versioning builds
     // wrote none) and still restores.
     if (version != null &&
-        (version is! int ||
-            version < 1 ||
-            version > backupSchemaVersion)) {
+        (version is! int || version < 1 || version > backupSchemaVersion)) {
       return null;
     }
     if (doc['profiles'] is! List) return null;
@@ -6566,8 +6933,7 @@ class XrayController extends ChangeNotifier {
       // restore, and it wins (the save that follows
       // vaults it like any other value).
       if (newSettings.regionHopPanelPassword.isEmpty) {
-        newSettings.regionHopPanelPassword =
-            settings.regionHopPanelPassword;
+        newSettings.regionHopPanelPassword = settings.regionHopPanelPassword;
       }
       if (newSettings.regionHopRelays.isEmpty) {
         newSettings.regionHopRelays = settings.regionHopRelays;
@@ -6722,16 +7088,13 @@ class XrayController extends ChangeNotifier {
       }
       final rawMtu = rawSettings['tunnelMtu'];
       if (rawMtu is num && rawMtu.toInt() != newSettings.tunnelMtu) {
-        notes.add(
-          'The tunnel MTU was clamped to ${newSettings.tunnelMtu}.',
-        );
+        notes.add('The tunnel MTU was clamped to ${newSettings.tunnelMtu}.');
       }
     }
     return BackupRestoreResult(
       notes: notes,
       profiles: newProfiles.length,
-      skippedProfiles:
-          (doc['profiles'] as List).length - newProfiles.length,
+      skippedProfiles: (doc['profiles'] as List).length - newProfiles.length,
       subscriptions: newSubscriptions.length,
       skippedSubscriptions:
           (rawSubs is List ? rawSubs.length : 0) - newSubscriptions.length,
@@ -6871,7 +7234,12 @@ class XrayController extends ChangeNotifier {
     // bookkeeping below (expectation, connected id, pin
     // recomputes, Lab-adoption restore) must not run for it,
     // so the refresh ends here with the fresh state read.
-    if (_labRealCheckActive) {
+    // Build 2190: the stand-down covers the WHOLE run, not
+    // only the real-check phase — adoption bookkeeping
+    // mid-sweep (expectation arming, proof scheduling)
+    // is one of the paths that could land a self-connect
+    // in the middle of a run.
+    if (_dpiLabRunning || _labRealCheckActive) {
       notifyListeners();
       return;
     }
@@ -6904,8 +7272,7 @@ class XrayController extends ChangeNotifier {
       // This is the line that lets the NEXT export name
       // the exact session its xray.log segment belongs to
       // (the 2026-12-11 export could not).
-      if (state.sinceMs != 0 &&
-          _sessionStartJournaledFor != state.sinceMs) {
+      if (state.sinceMs != 0 && _sessionStartJournaledFor != state.sinceMs) {
         _sessionStartJournaledFor = state.sinceMs;
         final adopted = _profileById(_connectedProfileId);
         final sub = adopted == null || adopted.subscriptionId.isEmpty
@@ -7467,7 +7834,69 @@ class XrayController extends ChangeNotifier {
     // fetch, reproof, sidecar supervision and drop handling
     // below must not adopt, rotate, or "recover" them, so
     // the tick ends here with the fresh sample stamped.
-    if (_labRealCheckActive) {
+    // Build 2190: the stand-down covers the WHOLE run —
+    // during the sweep the same supervision could rotate,
+    // switch, or auto-reconnect a live session (or recover
+    // a dropped one) in the middle of the run, and every
+    // candidate after that measured the churn, not the
+    // strategy. The poll timer keeps firing; the first
+    // tick after the run handles whatever it finds (a
+    // drop during the run is recovered then, not lost).
+    if (_dpiLabRunning || _labRealCheckActive) {
+      // Build 2190 (LC-4): a notification Disconnect / Pause
+      // during the sweep stops the live session natively —
+      // no Dart disconnect() ever runs to cancel the run,
+      // and the candidates after it would measure the stop
+      // and grade failed. The expectation flag is the
+      // discriminator: it is set only while a user session
+      // is expected, and the phase (which clears it when it
+      // borrows the tunnel, and stops its own test sessions
+      // through the same native action) is excluded — the
+      // phase's own stop is judged in realPathCheck.
+      if (_dpiLabRunning &&
+          !_labRealPhaseOpen &&
+          _expectRunning &&
+          !sample.running &&
+          (sample.userStopped || sample.paused)) {
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+      }
+      // Build 2190 (LC3-2): the sequence discriminator
+      // beside the expectation flag — an Aether session
+      // sets no _expectRunning, and a Psiphon/Lantern/
+      // OpenVPN/UR shade Disconnect never reaches Dart
+      // at all. Either sequence advancing past the
+      // run-start snapshot is a shade stop: cancel
+      // honestly, so the remaining candidates are
+      // not-tested instead of verdicts on the post-stop
+      // network. The phase is included: a foreign shade
+      // stop there is a cancel too.
+      if (_dpiLabRunning) _adoptLabStopSeqSnapshot(sample);
+      if (_dpiLabRunning && _labNativeStopAdvanced(sample)) {
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+        if (_labRestoreDial) _labRestoreStopRequested = true;
+        _releaseLabPhaseConnecting();
+      }
+      // Build 2190 (LC2-2): a notification Disconnect /
+      // Pause during the phase's borrow, settle or
+      // restore windows is a cancel too — the native
+      // stop sequence (notification entry points only;
+      // the app's own stops carry an origin extra and do
+      // not advance it) and the paused flag are the
+      // discriminators the Lab's own stops cannot forge.
+      if (_dpiLabRunning &&
+          DateTime.now().millisecondsSinceEpoch - _labMarkerRefreshedAtMs >
+              60000) {
+        _labMarkerRefreshedAtMs = DateTime.now().millisecondsSinceEpoch;
+        unawaited(AndroidCore.setDpiLabRunning(true));
+      }
+      if (_dpiLabRunning &&
+          _labRealPhaseOpen &&
+          (_labSeqAdvanced(sample.xrayUserStopSeq, _labNativeStopSeqAtPhase) ||
+              sample.paused)) {
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+        if (_labRestoreDial) _labRestoreStopRequested = true;
+        _releaseLabPhaseConnecting();
+      }
       notifyListeners();
       return;
     }
@@ -7500,6 +7929,13 @@ class XrayController extends ChangeNotifier {
           // restart first, when the owner armed it — the
           // tunnel stays up; the drop below is the fallback.
           if (!await _trySidecarInPlaceRestart()) {
+            // Build 2190 (LC-2): a Lab run that started
+            // during the restart await stands this stop
+            // down — the first post-run tick re-judges.
+            if (_dpiLabRunning) {
+              notifyListeners();
+              return;
+            }
             diagnostics.add(
               'connect',
               'The $_sidecarLabel '
@@ -7523,6 +7959,12 @@ class XrayController extends ChangeNotifier {
             // Build 2161: the wedged listener gets the same
             // one in-place restart chance as a dead process.
             if (!await _trySidecarInPlaceRestart()) {
+              // Build 2190 (LC-2): post-await stand-down,
+              // as above.
+              if (_dpiLabRunning) {
+                notifyListeners();
+                return;
+              }
               diagnostics.add(
                 'connect',
                 'The $_sidecarLabel '
@@ -7685,7 +8127,11 @@ class XrayController extends ChangeNotifier {
     // below are synchronous up to the first await, so on Dart's
     // single-threaded event loop the exclusion is airtight;
     // the native coreLock is the backstop.
+    // Build 2190: no watcher moves a session during a Lab
+    // run (see _dpiLabRunning) — defence in depth beside
+    // the poll tick's stand-down, for any direct caller.
     if (!settings.adaptiveFailover ||
+        _dpiLabRunning ||
         !state.running ||
         awgSession ||
         connecting ||
@@ -7709,6 +8155,11 @@ class XrayController extends ChangeNotifier {
         socksUser: _lanUser,
         socksPass: _lanPass,
       );
+      // Build 2190 (LC-2): a Lab run that started during
+      // the probe await stands the whole judgement down —
+      // no fail is counted, no switch/connect lands, and
+      // the run is not cancelled by an automatic watcher.
+      if (_dpiLabRunning) return;
       if (ms >= 0) {
         _adaptiveFails = 0;
         // Build 2057 (audit B-M2): a successful probe extends
@@ -7795,9 +8246,13 @@ class XrayController extends ChangeNotifier {
         // The seamless path first (build 2039): the VPN stays
         // up and only the core is respawned; the full connect
         // is the fallback when the session cannot rotate.
-        if (!await switchServer(best)) {
+        if (!await switchServer(best, automatic: true)) {
           // Stopped by hand meanwhile: never resurrect.
           if (_tunnelGen != gen) return;
+          // Build 2190 (LC-2): the refusal may be the Lab
+          // stand-down — an automatic fallback connect must
+          // not land in the run either.
+          if (_dpiLabRunning) return;
           await _connectSelected();
         }
         adaptiveNotice =
@@ -7825,6 +8280,9 @@ class XrayController extends ChangeNotifier {
   /// who turns the setting on later still gets the handover
   /// at the next judgement.
   void _handOverToReconnect(String profileId, String giveUpNotice) {
+    // Build 2190: no handover is armed during a Lab run;
+    // the adaptive tick re-judges after the run.
+    if (_dpiLabRunning) return;
     final decision = failoverHandover(
       retryPending: _reconnectTimer != null,
       sessionExpected: _expectRunning,
@@ -7879,6 +8337,10 @@ class XrayController extends ChangeNotifier {
   /// policy says no. Called with the profile the dead session
   /// ran on, captured before the poll cleared the state.
   void _onUnexpectedDrop(String droppedProfileId) {
+    // Build 2190: a drop during a Lab run is handled by
+    // the first poll tick after the run — the expectation
+    // is left untouched here so nothing is lost.
+    if (_dpiLabRunning) return;
     if (connecting || _switchBusy) return;
     if (_reconnectKind != 'warp' && droppedProfileId.isEmpty) {
       _expectRunning = false;
@@ -7961,11 +8423,36 @@ class XrayController extends ChangeNotifier {
   /// whatever is selected now). On success the episode ends;
   /// on failure the next retry is scheduled until the budget is
   /// spent, then the app gives up loudly and waits for the user.
+  /// Build 2190: the auto-reconnect deferral during a Lab
+  /// run — journaled once per run, countdown re-armed, the
+  /// attempt unspent (the caller un-charges it when the
+  /// run started after the charge, LC-2).
+  void _deferReconnectForLabRun() {
+    if (!_labReconnectDeferJournaled) {
+      _labReconnectDeferJournaled = true;
+      diagnostics.add(
+        'connect',
+        'Auto-reconnect is waiting for the DPI Lab run '
+            'to finish — it will retry after the run.',
+      );
+    }
+    _scheduleReconnect();
+  }
+
   Future<void> _attemptReconnect(int gen) async {
+    // Build 2190: a countdown armed before a Lab run must
+    // not fire a connect into the middle of it. The retry
+    // is deferred, not spent: the countdown re-arms (the
+    // attempt count is untouched) and fires after the run.
+    if (_dpiLabRunning) {
+      _deferReconnectForLabRun();
+      return;
+    }
     if (gen != _tunnelGen || !_expectRunning || connecting || _switchBusy) {
       return;
     }
     _reconnectAttempts++;
+    _reconnectAttemptInFlight = true;
     // Build 2057 (audit F-M3): the retry's connect may walk the
     // fallback group — [_connectWithFallbackGroup] counts every
     // member it tries into [_lastConnectTries], and the failure
@@ -7980,11 +8467,11 @@ class XrayController extends ChangeNotifier {
     try {
       switch (kind) {
         case 'warp':
-          await connectWarp();
+          await connectWarp(automatic: true);
         case 'wireguard':
           final p = _profileById(profileId);
           if (p == null) throw StateError('no-profile');
-          await connectWireGuardWithFallback(p);
+          await connectWireGuardWithFallback(p, automatic: true);
         default:
           // Build 2163 (diagnosis-psiphon-chain-2162 §7.4):
           // the retry rides the previous session's stop
@@ -8000,11 +8487,27 @@ class XrayController extends ChangeNotifier {
           // besides, so even a reap that lands late cannot
           // kill the new underlay.)
           if (state.running) await _stopTunnel();
+          // Build 2190 (LC-2): a Lab run that started during
+          // the stop await defers the retry — un-charged,
+          // countdown re-armed — instead of the suppressed
+          // groupWalk connect reading as success and the
+          // episode being cleared (the retry lost, not
+          // deferred).
+          if (_dpiLabRunning) {
+            _reconnectAttempts--;
+            _deferReconnectForLabRun();
+            return;
+          }
           // Build 2087: the retry restores a session that was
           // established and died — the one entry allowed to
           // walk the dead profile's fallback group (manual
           // connects no longer do; see [connect]).
           await connect(groupWalk: true);
+          // Build 2190 (LC2-1): the suppressed groupWalk
+          // connect returns silently when a run started
+          // after the head check — that is a stand-down,
+          // not a success that clears the episode.
+          if (_dpiLabRunning) throw StateError('lab-stand-down');
       }
       // Success: the connect path set the expectation and the
       // kind again; the episode ends.
@@ -8012,10 +8515,21 @@ class XrayController extends ChangeNotifier {
       reconnectNotice = '';
       notifyListeners();
     } catch (_) {
+      // Build 2190 (LC2-1): a Lab run that started during
+      // the attempt's landing window stood the automatic
+      // connect down — defer un-charged, never spend the
+      // attempt or cancel the user's run.
+      if (_dpiLabRunning) {
+        _reconnectAttempts--;
+        _deferReconnectForLabRun();
+        return;
+      }
       // A manual disconnect meanwhile, or a superseding
       // connect, ends the episode silently.
       if (!_expectRunning || gen != _tunnelGen) return;
       _noteRetryFailed();
+    } finally {
+      _reconnectAttemptInFlight = false;
     }
   }
 
@@ -8321,6 +8835,9 @@ class XrayController extends ChangeNotifier {
       _stallLastDown = -1;
       return;
     }
+    // Build 2190: the stall failover does not move a
+    // session during a Lab run (see _dpiLabRunning).
+    if (_dpiLabRunning) return;
     if (!sample.running || connecting || _switchBusy) return;
     if (_stallLastDown < 0 || sample.downBytes != _stallLastDown) {
       _stallLastDown = sample.downBytes;
@@ -8348,7 +8865,7 @@ class XrayController extends ChangeNotifier {
         .where((m) => m.id != current.id && !m.quarantined)
         .firstOrNull;
     if (next != null) {
-      await switchServer(next);
+      await switchServer(next, automatic: true);
     } else {
       _scheduleReconnect();
     }
@@ -8386,6 +8903,7 @@ class XrayController extends ChangeNotifier {
     // order; these conditions decide whether any watcher
     // may act at all.
     if (!settings.adaptiveFailover ||
+        _dpiLabRunning ||
         !state.running ||
         connecting ||
         _switchBusy ||
@@ -8414,8 +8932,17 @@ class XrayController extends ChangeNotifier {
       for (final member in earlier) {
         // The session may have ended or moved while a probe
         // was in flight; a stale round must not switch it.
-        if (!state.running || _connectedProfileId != current.id) return;
+        // Build 2190 (LC-2): a Lab run that started during
+        // the probe await stands the round down the same
+        // way — no automatic switch/connect lands in it,
+        // and the run is not cancelled by a watcher.
+        if (_dpiLabRunning ||
+            !state.running ||
+            _connectedProfileId != current.id) {
+          return;
+        }
         final ms = await testDelay(member);
+        if (_dpiLabRunning) return;
         if (ms < 0) continue;
         if (!state.running || _connectedProfileId != current.id) return;
         diagnostics.add(
@@ -8429,9 +8956,9 @@ class XrayController extends ChangeNotifier {
         final gen = _tunnelGen;
         var switched = false;
         try {
-          if (await switchServer(member)) {
+          if (await switchServer(member, automatic: true)) {
             switched = true;
-          } else if (_tunnelGen == gen) {
+          } else if (_tunnelGen == gen && !_dpiLabRunning) {
             // W-1: the switchServer-refusal fallback (a full
             // teardown-and-rebuild) is GUARDED — it used to
             // throw unhandled out of this unawaited tick,
@@ -8694,6 +9221,12 @@ class XrayController extends ChangeNotifier {
   /// profile tests (the starred set) and the scheduled ping
   /// sweep, each on its own gate and cadence.
   Future<void> _housekeepingTick2147() async {
+    // Build 2190 (LC-7): scheduled tests / the ping sweep
+    // are throwaway-core delay tests — running them
+    // concurrently with Lab probes skews both. Stand down
+    // for the whole run; the cadence stamps below are not
+    // spent, so the work runs on a later tick.
+    if (_dpiLabRunning) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     if (settings.scheduledTests &&
         now - settings.lastScheduledTestAtMs >=
@@ -8701,6 +9234,9 @@ class XrayController extends ChangeNotifier {
       settings.lastScheduledTestAtMs = now;
       final starred = profiles.where((p) => p.starred).toList();
       for (final p in starred) {
+        // Build 2190 (LC-7): a run that started mid-loop
+        // stops the remaining scheduled tests.
+        if (_dpiLabRunning) break;
         await testDelay(p);
       }
       await _save();
@@ -8710,7 +9246,8 @@ class XrayController extends ChangeNotifier {
     // delay test of every config is heavy, and the strike
     // accounting (3 consecutive MISSES) is meaningless if
     // the sweeps land minutes apart.
-    if (settings.pingSweepEnabled &&
+    if (!_dpiLabRunning &&
+        settings.pingSweepEnabled &&
         now - _sweepLastRunMs >= 3600000) {
       _sweepLastRunMs = now;
       await runPingSweep();
@@ -8719,9 +9256,7 @@ class XrayController extends ChangeNotifier {
     // daily rollover rides this existing tick — prune the
     // rolling 7 days, persist when anything dropped. No
     // timer of its own (the 2148 leak class).
-    if (problemReportOn &&
-        _problemJournalLoaded &&
-        problemJournal.prune(now)) {
+    if (problemReportOn && _problemJournalLoaded && problemJournal.prune(now)) {
       await _saveProblemJournal();
     }
   }
@@ -8729,6 +9264,9 @@ class XrayController extends ChangeNotifier {
   Future<void> _watchdogTick(XrayState sample) async {
     // Build 2095 (feature 2): the user's master switch.
     if (!settings.stallWatchdog) return;
+    // Build 2190: no shape escalation during a Lab run
+    // (see _dpiLabRunning).
+    if (_dpiLabRunning) return;
     // Build 2054 (audit F-H1): cross-check the adaptive
     // tick's busy flag (see _adaptiveTick) — a watchdog
     // escalation must never rotate while a failover switch
@@ -8793,6 +9331,11 @@ class XrayController extends ChangeNotifier {
         socksUser: _lanUser,
         socksPass: _lanPass,
       );
+      // Build 2190 (LC-2): a Lab run that started during
+      // the probe await stands the escalation down — no
+      // core rotation lands mid-run, no fail is counted
+      // against the session for the run's churn.
+      if (_dpiLabRunning) return;
       if (ms >= 0) {
         diagnostics.add(
           'watchdog',
@@ -8831,8 +9374,7 @@ class XrayController extends ChangeNotifier {
       // moved past it — the guards above return first),
       // but the pure function's guards must see the real
       // inputs, not constants.
-      final uplinkAdvanced =
-          _wdBaseUp != null && sample.upBytes > _wdBaseUp!;
+      final uplinkAdvanced = _wdBaseUp != null && sample.upBytes > _wdBaseUp!;
       final downlinkFlat =
           _wdBaseDown != null && sample.downBytes <= _wdBaseDown!;
       final freeze = diagnoseSessionFreeze(
@@ -8878,6 +9420,11 @@ class XrayController extends ChangeNotifier {
     // Build 2096 (audit L3): the escalation itself also
     // stands down when the switch went off mid-flight.
     if (!settings.stallWatchdog) return;
+    // Build 2190 (LC-2): and when a Lab run is active —
+    // the recursive escalation after the endurance pair
+    // re-enters here, so this head guard is also its
+    // post-await re-check.
+    if (_dpiLabRunning) return;
     // Build 2107 (verification iteration 1): a session dialed
     // with a remembered DPI Lab strategy keeps that strategy —
     // the shapes below are computed from the stored profile,
@@ -8935,6 +9482,9 @@ class XrayController extends ChangeNotifier {
     // rebuild — both rotations below ride it, so a watchdog
     // restart never silently drops the session's Iran rules.
     final smartIranOn = (await _loadSmartIranPrefs()).enabled;
+    // Build 2190 (LC-2): post-await re-check before any
+    // rotation below.
+    if (_dpiLabRunning) return;
     final shapes = shapesFor(p);
     final idx = shapes.indexOf(_wdShape);
     if (idx < 0 || idx >= shapes.length - 1) {
@@ -8963,10 +9513,8 @@ class XrayController extends ChangeNotifier {
           wgPeerProfiles: _wgPeersFor(p),
           // Build 2181 (F4): the rotation rebuilds the live
           // session with the guard it was dialed with.
-          sniffGuardFragment:
-              _sessionSniffGuardFor2181(p).tlsFragment,
-          sniffGuardQuicDecoy:
-              _sessionSniffGuardFor2181(p).quicDecoy,
+          sniffGuardFragment: _sessionSniffGuardFor2181(p).tlsFragment,
+          sniffGuardQuicDecoy: _sessionSniffGuardFor2181(p).quicDecoy,
           // Build 2183 (Smart Iran wiring): the rebuild keeps
           // the session's Iran rules.
           smartIranEnabled: smartIranOn,
@@ -8979,9 +9527,7 @@ class XrayController extends ChangeNotifier {
           // under the provider pins per name.
           serverHostPins: _mergedServerPins(
             _sessionServerPins,
-            settings.providerDnsEnabled
-                ? _sessionProviderPins
-                : const {},
+            settings.providerDnsEnabled ? _sessionProviderPins : const {},
           ),
         ),
       );
@@ -9016,10 +9562,8 @@ class XrayController extends ChangeNotifier {
         wgPeerProfiles: _wgPeersFor(p),
         // Build 2181 (F4): the rotation rebuilds the live
         // session with the guard it was dialed with.
-        sniffGuardFragment:
-            _sessionSniffGuardFor2181(p).tlsFragment,
-        sniffGuardQuicDecoy:
-            _sessionSniffGuardFor2181(p).quicDecoy,
+        sniffGuardFragment: _sessionSniffGuardFor2181(p).tlsFragment,
+        sniffGuardQuicDecoy: _sessionSniffGuardFor2181(p).quicDecoy,
         // Build 2183 (Smart Iran wiring): the rebuild keeps
         // the session's Iran rules.
         smartIranEnabled: smartIranOn,
@@ -9059,6 +9603,10 @@ class XrayController extends ChangeNotifier {
       socksPass: _lanPass,
     );
     if (first >= 0 && second >= 0) {
+      // Build 2190 (LC-2): probes that straddled a Lab
+      // run's start prove nothing about the shape on this
+      // network — do not record the win from them.
+      if (_dpiLabRunning) return;
       diagnostics.add(
         'watchdog',
         'The ${shapeLabel(next)} shape held (probes $first ms '
@@ -9562,7 +10110,20 @@ class XrayController extends ChangeNotifier {
   /// The standalone WARP session (the WARP MASQUE card):
   /// the core first, readiness-proven, then the TUN service
   /// in warp mode — no Xray process anywhere in the path.
-  Future<void> connectWarp() async {
+  Future<void> connectWarp({bool automatic = false}) async {
+    // Build 2190: a user WARP connect during a Lab run
+    // cancels the run cleanly (the auto-reconnect's WARP
+    // retry defers in _attemptReconnect, never here).
+    // LC-3: during the restore dial it waits the dial out
+    // (cancelDpiLabRunForUserAction) instead of no-oping
+    // on the dial's `connecting`.
+    if (_dpiLabRunning) {
+      // Build 2190 (LC2-1): an automatic WARP retry that
+      // lands in a run that started after its head check
+      // stands down — it never cancels the user's run.
+      if (automatic) throw StateError('lab-stand-down');
+      await cancelDpiLabRunForUserAction();
+    }
     if (connecting) return; // Build 2095 (audit 2.2).
     // Build 2095 (audit 2.1): same generation discipline
     // as _connectSelected.
@@ -9613,8 +10174,9 @@ class XrayController extends ChangeNotifier {
       var attemptProfile = warpProfile;
       WarpAttemptParams? attemptParams2159;
       if (settings.warpPerNetworkLearning) {
-        attemptParams2159 =
-            WarpLearningRuntime.paramsFromWarpProfile(warpProfile);
+        attemptParams2159 = WarpLearningRuntime.paramsFromWarpProfile(
+          warpProfile,
+        );
         final winner = await _warpWinner2159();
         // Adversarial review L-6: the learning store is
         // shared with the Aether face — a winner only shapes
@@ -9631,7 +10193,7 @@ class XrayController extends ChangeNotifier {
           diagnostics.add(
             'warp',
             'Trying the parameters that worked on this '
-            'network before (per-network learning).',
+                'network before (per-network learning).',
           );
         }
       }
@@ -9960,9 +10522,7 @@ class XrayController extends ChangeNotifier {
   /// underlay. [checkAlive] is the caller's cancellation
   /// check: the readiness wait observes it (build 2135,
   /// audit A34-04).
-  Future<List<String>> _startOlcrtcUnderlay(
-    void Function() checkAlive,
-  ) async {
+  Future<List<String>> _startOlcrtcUnderlay(void Function() checkAlive) async {
     if (!olcrtcConfigured(settings)) {
       diagnostics.add(
         'chain',
@@ -10150,137 +10710,138 @@ class XrayController extends ChangeNotifier {
       if (state.running) await _stopTunnel();
       if (_tunnelGen != gen) return false;
       AppRouting routing;
-    try {
-      routing = await AndroidCore.appRouting();
-    } catch (_) {
-      // The stored routing is unreadable: bridge with no
-      // per-app lists (all apps) rather than failing the
-      // connect on a settings read.
-      routing = AppRouting(
-        onlyChosen: false,
-        bypass: {},
-        only: {},
-        suggested: {},
+      try {
+        routing = await AndroidCore.appRouting();
+      } catch (_) {
+        // The stored routing is unreadable: bridge with no
+        // per-app lists (all apps) rather than failing the
+        // connect on a settings read.
+        routing = AppRouting(
+          onlyChosen: false,
+          bypass: {},
+          only: {},
+          suggested: {},
+        );
+      }
+      final lists = bridgePackageLists(
+        onlyChosen: routing.onlyChosen,
+        only: routing.only,
+        bypass: routing.bypass,
       );
-    }
-    final lists = bridgePackageLists(
-      onlyChosen: routing.onlyChosen,
-      only: routing.only,
-      bypass: routing.bypass,
-    );
-    // Build 2183 (Smart Iran wiring): the per-app layer on the
-    // bridge path — the saved outside list joins the TUN's
-    // exclude list (exclude mode), or is filtered out of the
-    // include list (only mode, via the prefs' own
-    // allowedFilter). Build 2185 (M-A): the merge itself is
-    // [bridgeSmartIranPackageLists] — when filtering empties
-    // the include list (Only set solely of outside apps) it
-    // falls through to exclude = own + Bypass + outside,
-    // mirroring Mozilla/Xray, instead of the all-apps TUN an
-    // empty include + empty exclude produced. A failure
-    // anywhere here leaves the stored routing lists untouched
-    // and Smart Iran off for this attempt — never a failed
-    // connect over it.
-    var bridgeLists = lists;
-    var bridgeSmartIran = false;
-    try {
-      final smartIranPrefs = await _loadSmartIranPrefs();
-      bridgeSmartIran = smartIranPrefs.enabled;
-      if (bridgeSmartIran) {
-        final installed = await AndroidCore.installedApps();
-        final outside = smartIranPrefs.outsideApps(
-          installed.map((a) => a.package),
-          ownPackage: 'com.ralysnd.ember',
-        );
-        bridgeLists = bridgeSmartIranPackageLists(
-          lists: lists,
-          bypass: routing.bypass,
-          outside: outside,
-          prefs: smartIranPrefs,
-        );
+      // Build 2183 (Smart Iran wiring): the per-app layer on the
+      // bridge path — the saved outside list joins the TUN's
+      // exclude list (exclude mode), or is filtered out of the
+      // include list (only mode, via the prefs' own
+      // allowedFilter). Build 2185 (M-A): the merge itself is
+      // [bridgeSmartIranPackageLists] — when filtering empties
+      // the include list (Only set solely of outside apps) it
+      // falls through to exclude = own + Bypass + outside,
+      // mirroring Mozilla/Xray, instead of the all-apps TUN an
+      // empty include + empty exclude produced. A failure
+      // anywhere here leaves the stored routing lists untouched
+      // and Smart Iran off for this attempt — never a failed
+      // connect over it.
+      var bridgeLists = lists;
+      var bridgeSmartIran = false;
+      try {
+        final smartIranPrefs = await _loadSmartIranPrefs();
+        bridgeSmartIran = smartIranPrefs.enabled;
+        if (bridgeSmartIran) {
+          final installed = await AndroidCore.installedApps();
+          final outside = smartIranPrefs.outsideApps(
+            installed.map((a) => a.package),
+            ownPackage: 'com.ralysnd.ember',
+          );
+          bridgeLists = bridgeSmartIranPackageLists(
+            lists: lists,
+            bypass: routing.bypass,
+            outside: outside,
+            prefs: smartIranPrefs,
+          );
+        }
+      } catch (_) {
+        bridgeSmartIran = false;
+        bridgeLists = lists;
       }
-    } catch (_) {
-      bridgeSmartIran = false;
-      bridgeLists = lists;
-    }
-    final config = buildBridgeConfig(
-      p,
-      mtu: settings.tunnelMtu,
-      includePackages: bridgeLists.include,
-      excludePackages: bridgeLists.exclude,
-      smartIranEnabled: bridgeSmartIran,
-    );
-    final started = await BridgePlatform.start(
-      jsonEncode(config),
-      name: p.name,
-      kind: p.protocol == Protocol.tailscale ? 'tailscale' : 'wireguard',
-      killSwitch: settings.killSwitch,
-      reuseTun: settings.tunReuseOnReconnect,
-      mtu: settings.tunnelMtu,
-      includePackages: bridgeLists.include,
-      excludePackages: bridgeLists.exclude,
-    );
-    if (!started) {
-      final st = await BridgePlatform.state();
-      bridgeRefusal =
-          'The L3 bridge would not start'
-          '${st.error.isEmpty ? '' : ': ${st.error}'}';
-      diagnostics.add('bridge', bridgeRefusal, ok: false);
-      return false;
-    }
-    // Proof poll (build 2116 doctrine): the bridge is
-    // adopted only on traffic, never on process start. A
-    // disconnect (or a superseding connect) landing inside
-    // the wait must not be followed by this attempt
-    // stamping a session — the generation check below.
-    final deadline = DateTime.now().add(const Duration(seconds: 30));
-    var proven = false;
-    var upBytes = 0;
-    var downBytes = 0;
-    while (DateTime.now().isBefore(deadline)) {
-      if (_tunnelGen != gen) return false;
-      final st = await BridgePlatform.state();
-      if (!st.running) break;
-      if (st.trafficProven) {
-        proven = true;
-        upBytes = st.upBytes;
-        downBytes = st.downBytes;
-        break;
+      final config = buildBridgeConfig(
+        p,
+        mtu: settings.tunnelMtu,
+        includePackages: bridgeLists.include,
+        excludePackages: bridgeLists.exclude,
+        smartIranEnabled: bridgeSmartIran,
+      );
+      final started = await BridgePlatform.start(
+        jsonEncode(config),
+        name: p.name,
+        kind: p.protocol == Protocol.tailscale ? 'tailscale' : 'wireguard',
+        killSwitch: settings.killSwitch,
+        reuseTun: settings.tunReuseOnReconnect,
+        mtu: settings.tunnelMtu,
+        includePackages: bridgeLists.include,
+        excludePackages: bridgeLists.exclude,
+      );
+      if (!started) {
+        final st = await BridgePlatform.state();
+        bridgeRefusal =
+            'The L3 bridge would not start'
+            '${st.error.isEmpty ? '' : ': ${st.error}'}';
+        diagnostics.add('bridge', bridgeRefusal, ok: false);
+        return false;
       }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    if (!proven || _tunnelGen != gen) {
-      bridgeRefusal =
-          'The L3 bridge started but no traffic proved '
-          'through it within 30 s — the session runs on the '
-          'normal path instead.';
-      diagnostics.add('bridge', bridgeRefusal, ok: false);
-      await BridgePlatform.stop();
-      return false;
-    }
-    _expectRunning = true;
-    _connectedProfileId = p.id;
-    selectedProfileId = p.id;
-    bridgeSessionActive = true;
-    bridgeSessionKind =
-        p.protocol == Protocol.tailscale ? 'tailscale' : 'wireguard';
-    state = XrayState(
-      running: true,
-      name: p.name,
-      sinceMs: DateTime.now().millisecondsSinceEpoch,
-      upBytes: upBytes,
-      downBytes: downBytes,
-      verified: true,
-    );
-    diagnostics.add(
-      'bridge',
-      'L3 bridge to ${bridgeSessionKind == 'tailscale' ? 'Tailscale' : 'WireGuard'} '
-          'proven: traffic flowing through the tunnel.',
-      ok: true,
-    );
-    notifyListeners();
-    unawaited(_save());
-    return true;
+      // Proof poll (build 2116 doctrine): the bridge is
+      // adopted only on traffic, never on process start. A
+      // disconnect (or a superseding connect) landing inside
+      // the wait must not be followed by this attempt
+      // stamping a session — the generation check below.
+      final deadline = DateTime.now().add(const Duration(seconds: 30));
+      var proven = false;
+      var upBytes = 0;
+      var downBytes = 0;
+      while (DateTime.now().isBefore(deadline)) {
+        if (_tunnelGen != gen) return false;
+        final st = await BridgePlatform.state();
+        if (!st.running) break;
+        if (st.trafficProven) {
+          proven = true;
+          upBytes = st.upBytes;
+          downBytes = st.downBytes;
+          break;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+      if (!proven || _tunnelGen != gen) {
+        bridgeRefusal =
+            'The L3 bridge started but no traffic proved '
+            'through it within 30 s — the session runs on the '
+            'normal path instead.';
+        diagnostics.add('bridge', bridgeRefusal, ok: false);
+        await BridgePlatform.stop();
+        return false;
+      }
+      _expectRunning = true;
+      _connectedProfileId = p.id;
+      selectedProfileId = p.id;
+      bridgeSessionActive = true;
+      bridgeSessionKind = p.protocol == Protocol.tailscale
+          ? 'tailscale'
+          : 'wireguard';
+      state = XrayState(
+        running: true,
+        name: p.name,
+        sinceMs: DateTime.now().millisecondsSinceEpoch,
+        upBytes: upBytes,
+        downBytes: downBytes,
+        verified: true,
+      );
+      diagnostics.add(
+        'bridge',
+        'L3 bridge to ${bridgeSessionKind == 'tailscale' ? 'Tailscale' : 'WireGuard'} '
+            'proven: traffic flowing through the tunnel.',
+        ok: true,
+      );
+      notifyListeners();
+      unawaited(_save());
+      return true;
     } finally {
       connecting = false;
       notifyListeners();
@@ -10301,7 +10862,23 @@ class XrayController extends ChangeNotifier {
   /// peer the AWG engine cannot reach falls through to the
   /// plain-WireGuard Xray path below — never a silent plain
   /// run, and never a dead end.
-  Future<void> connectWireGuardWithFallback(Profile first) async {
+  Future<void> connectWireGuardWithFallback(
+    Profile first, {
+    bool labRestoreDial = false,
+    bool automatic = false,
+    Object? labInternalStopToken,
+  }) async {
+    // Build 2190: a user WireGuard connect during a Lab
+    // run cancels the run cleanly (the auto-reconnect's
+    // WireGuard retry defers in _attemptReconnect).
+    // LC-3: the restore dial's own WireGuard connect
+    // passes [labRestoreDial] — it must neither cancel
+    // itself nor wait on its own completion.
+    if (_dpiLabRunning && !labRestoreDial) {
+      // Build 2190 (LC2-1): automatic walk stands down.
+      if (automatic) throw StateError('lab-stand-down');
+      await cancelDpiLabRunForUserAction();
+    }
     if (connecting) return; // Build 2095 (audit 2.2).
     // Build 2095 (audit 2.1): a disconnect during the
     // candidate walk stops the walk.
@@ -10357,6 +10934,18 @@ class XrayController extends ChangeNotifier {
     for (final candidate in ordered) {
       // Build 2095 (audit 2.1).
       if (gen != _tunnelGen) return;
+      // Build 2190 (LC2-1): a run that started during the
+      // walk (between legs, where connecting reads false)
+      // — an automatic walk stands down before the next
+      // peer lands in it; a user walk cancels honestly,
+      // exactly as a user connect starting now would.
+      if (_dpiLabRunning && !labRestoreDial) {
+        if (automatic) throw StateError('lab-stand-down');
+        if (!_dpiLabCancelRequested) {
+          await cancelDpiLabRunForUserAction();
+          gen = _tunnelGen;
+        }
+      }
       selectedProfileId = candidate.id;
       notifyListeners();
       if (candidate.hasUnsupportedJParams) {
@@ -10448,7 +11037,10 @@ class XrayController extends ChangeNotifier {
           // This stop is a step of the walk, not a session
           // end — a deferred chain exit survives it (build
           // 2098, verification iteration 2).
-          await disconnect(consumeChainExit: false);
+          await disconnect(
+            consumeChainExit: false,
+            labInternalStopToken: labInternalStopToken,
+          );
           if (_tunnelGen != genBeforeOwnDisconnect + 1) return;
           await refreshState();
           if (state.awgUserStopSeq != userStopSeqBefore) {
@@ -10525,7 +11117,10 @@ class XrayController extends ChangeNotifier {
               // stop sequence).
               final retryGenBeforeStop = _tunnelGen;
               final retryStopSeqBefore = state.awgUserStopSeq;
-              await disconnect(consumeChainExit: false);
+              await disconnect(
+                consumeChainExit: false,
+                labInternalStopToken: labInternalStopToken,
+              );
               if (_tunnelGen != retryGenBeforeStop + 1) return;
               await refreshState();
               if (state.awgUserStopSeq != retryStopSeqBefore) return;
@@ -10701,7 +11296,10 @@ class XrayController extends ChangeNotifier {
       // is a step of the walk, not a session end — a chain
       // exit deferred during the session must survive it
       // (see disconnect's consumeChainExit).
-      await disconnect(consumeChainExit: false);
+      await disconnect(
+        consumeChainExit: false,
+        labInternalStopToken: labInternalStopToken,
+      );
       if (_tunnelGen != genBeforeOwnDisconnect + 1) return;
       gen = _tunnelGen;
     }
@@ -10719,9 +11317,7 @@ class XrayController extends ChangeNotifier {
   /// the verdict is unit-testable without a device (build
   /// 2106, journey audit F-01).
   static bool awgPeerCarries(XrayState s) =>
-      s.awg &&
-      s.running &&
-      (s.awgHandshakeAgeSec >= 0 || s.awgRxBytes > 0);
+      s.awg && s.running && (s.awgHandshakeAgeSec >= 0 || s.awgRxBytes > 0);
 
   /// Build 2106 (verification iteration 2, L-1): set by
   /// [_awgAdoptionProof] when its false verdict is a session
@@ -10892,9 +11488,7 @@ class XrayController extends ChangeNotifier {
           state = await XrayPlatform.state();
           if (!state.killSwitchHeld) break;
           if (gen != _tunnelGen) throw const _ConnectCancelled();
-          await Future<void>.delayed(
-            const Duration(milliseconds: 200),
-          );
+          await Future<void>.delayed(const Duration(milliseconds: 200));
         }
         if (gen != _tunnelGen) throw const _ConnectCancelled();
       }
@@ -11079,14 +11673,11 @@ class XrayController extends ChangeNotifier {
         for (var i = 0; i < 10; i++) {
           state = await XrayPlatform.state();
           if (!state.running) break;
-          await Future<void>.delayed(
-            const Duration(milliseconds: 200),
-          );
+          await Future<void>.delayed(const Duration(milliseconds: 200));
         }
         if (gen != _tunnelGen) throw const _ConnectCancelled();
         final problem = state.coreProblem;
-        if (problem.isNotEmpty &&
-            state.awgProblemSeq != problemSeqBefore) {
+        if (problem.isNotEmpty && state.awgProblemSeq != problemSeqBefore) {
           lastError = problem;
           diagnostics.add(
             'awg',
@@ -11296,7 +11887,7 @@ class XrayController extends ChangeNotifier {
   }
 
   /// the full connect path. Never throws.
-  Future<bool> switchServer(Profile next) async {
+  Future<bool> switchServer(Profile next, {bool automatic = false}) async {
     // Build 2181 (F10): a refusal clears the last failure
     // first, then records its own — every false below
     // names its reason (see _noteSwitchRefusal), so a
@@ -11307,6 +11898,11 @@ class XrayController extends ChangeNotifier {
       _noteSwitchRefusal('A switch is already in progress.');
       return false;
     }
+    // Build 2190 (LC-5): the Lab cancellation sits at the
+    // rotation itself, below every refusal — a switch
+    // that will not run cancels nothing. An automatic
+    // switch (watcher) during a run stands down there
+    // instead of cancelling the user's run (LC-2).
     if (!next.protocol.connectable) {
       _noteSwitchRefusal('${next.name} cannot connect.');
       return false;
@@ -11343,20 +11939,20 @@ class XrayController extends ChangeNotifier {
       _noteSwitchRefusal(
         !state.running
             ? 'The tunnel is not running — a switch needs a '
-                'live session.'
+                  'live session.'
             : warpSession
-                ? 'The session is a standalone WARP session — '
-                    'switching needs a full reconnect.'
-                : awgSession
-                    ? 'The session is AmneziaWG — switching '
-                        'needs a full reconnect.'
-                    : _sessionWgWstunnelPort != 0
-                        ? 'The session rides a wstunnel forwarder '
-                            'bound to the current peer — switching '
-                            'needs a full reconnect.'
-                        : 'The session is chained under '
-                            '${settings.underlay} — switching needs '
-                            'a full reconnect.',
+            ? 'The session is a standalone WARP session — '
+                  'switching needs a full reconnect.'
+            : awgSession
+            ? 'The session is AmneziaWG — switching '
+                  'needs a full reconnect.'
+            : _sessionWgWstunnelPort != 0
+            ? 'The session rides a wstunnel forwarder '
+                  'bound to the current peer — switching '
+                  'needs a full reconnect.'
+            : 'The session is chained under '
+                  '${settings.underlay} — switching needs '
+                  'a full reconnect.',
       );
       return false;
     }
@@ -11411,8 +12007,7 @@ class XrayController extends ChangeNotifier {
       // the new flags.
       if (isZapretCandidate(settings.byedpiHop) &&
           dialProfile.zapretStrategy != settings.byedpiHop) {
-        dialProfile = dialProfile.copy()
-          ..zapretStrategy = settings.byedpiHop;
+        dialProfile = dialProfile.copy()..zapretStrategy = settings.byedpiHop;
       }
       // Build 2162 (item 8): the gateway substitution rides
       // a seamless switch too — the rotated config must dial
@@ -11508,6 +12103,23 @@ class XrayController extends ChangeNotifier {
       // the session this switch was rotating — do not rotate
       // a stopped core back to life for it.
       if (_tunnelGen != gen) return false;
+      // Build 2190 (LC-2/LC-5): the rotation is the churn
+      // a Lab run must not measure. An automatic switch
+      // that was in flight when the run started stands
+      // down here, unrotated; a user switch cancels the
+      // run cleanly at exactly this point — every refusal
+      // above has already had its chance.
+      if (_dpiLabRunning) {
+        if (automatic) {
+          _noteSwitchRefusal(
+            'A DPI Lab run is active — the automatic switch '
+            'stands down until it finishes.',
+          );
+          return false;
+        }
+        _cancelDpiLabRunForConnect();
+        _releaseLabPhaseConnecting();
+      }
       final rotated = await XrayPlatform.rotateConfig(config);
       if (!rotated) {
         _noteSwitchRefusal(
@@ -11556,8 +12168,7 @@ class XrayController extends ChangeNotifier {
       // Build 2181 (F4): the switched session carries the
       // guard it was rebuilt with (its own decision when
       // the profile changed, the old one when it matched).
-      _sessionSniffGuard2181 =
-          switchGuard2181.guarded ? switchGuard2181 : null;
+      _sessionSniffGuard2181 = switchGuard2181.guarded ? switchGuard2181 : null;
       _resetWatchdogBases();
       _adaptiveFails = 0;
       adopted = true;
@@ -11716,15 +12327,27 @@ class XrayController extends ChangeNotifier {
   /// stays on the new config, unverified, and returns true,
   /// so no second restart happens here either.
   Future<void> _switchOrConnect(Profile next) async {
-    final gen = _tunnelGen;
+    var gen = _tunnelGen;
     selectedProfileId = next.id;
     unawaited(_save());
-    // A connect already in flight wins; the tap only selects.
-    if (connecting) return;
+    // Build 2190 (LC-3): the Lab restore dial in flight is
+    // not a user connect winning — wait it out, then run
+    // the switch/connect the tap asked for.
+    if (_labRestoreDial && _dpiLabRunning) {
+      await cancelDpiLabRunForUserAction();
+      // The dial bumped the generation itself; the
+      // disconnect guard below judges from here.
+      gen = _tunnelGen;
+    } else if (connecting && !_labPhaseOwnsConnecting) {
+      // A connect already in flight wins; the tap only selects.
+      return;
+    }
     if (await switchServer(next)) return;
     // A disconnect (or a superseding connect) during the switch
     // must not resurrect the tunnel.
-    if (_tunnelGen != gen || connecting) return;
+    if (_tunnelGen != gen || (connecting && !_labPhaseOwnsConnecting)) {
+      return;
+    }
     await connect();
   }
 
@@ -11768,7 +12391,29 @@ class XrayController extends ChangeNotifier {
   /// originally substituted the head on EVERY connect,
   /// contradicting the 2087 contract above and leaving the
   /// tapped profile untried when the head failed.)
-  Future<void> connect({bool groupWalk = false}) async {
+  Future<void> connect({
+    bool groupWalk = false,
+    bool labRestoreDial = false,
+    Object? labInternalStopToken,
+  }) async {
+    // Build 2190: a connect during a Lab run. The
+    // auto-reconnect walk (groupWalk) is suppressed —
+    // its countdown defers in _attemptReconnect and
+    // retries after the run, so reaching here with a run
+    // active is a user connect, which cancels the run
+    // cleanly and proceeds. The Lab's own restore dial
+    // passes [labRestoreDial] and is exempt. During the
+    // real-check phase the phase owns `connecting`; the
+    // user connect takes it over (the phase close then
+    // leaves it alone — see endRealPathPhase), instead of
+    // silently no-oping against the phase's flag. LC-3:
+    // a user connect during the restore dial itself waits
+    // the dial out (cancelDpiLabRunForUserAction) and
+    // then proceeds — never swallowed.
+    if (_dpiLabRunning && !labRestoreDial) {
+      if (groupWalk) return;
+      await cancelDpiLabRunForUserAction();
+    }
     // Build 2095 (third-pass audit 2.2): re-entry guard —
     // a second connect while one is in flight interleaved
     // stopOtherEngine/setOn and the first attempt's finally
@@ -11816,7 +12461,11 @@ class XrayController extends ChangeNotifier {
       }
     }
     if (p != null && p.protocol == Protocol.wireguard) {
-      await connectWireGuardWithFallback(p);
+      await connectWireGuardWithFallback(
+        p,
+        labRestoreDial: labRestoreDial,
+        labInternalStopToken: labInternalStopToken,
+      );
       return;
     }
     // Build 2136 (item 14): auto-fastest group — with the
@@ -11833,8 +12482,7 @@ class XrayController extends ChangeNotifier {
           .toList();
       if (members.isNotEmpty) {
         final best = members.first;
-        if (best.id != p.id &&
-            (p.delayMs < 0 || best.delayMs < p.delayMs)) {
+        if (best.id != p.id && (p.delayMs < 0 || best.delayMs < p.delayMs)) {
           diagnostics.add(
             'group',
             'Auto-fastest: ${best.name} (${best.delayMs} ms) '
@@ -11842,7 +12490,7 @@ class XrayController extends ChangeNotifier {
                 '${p.delayMs >= 0 ? ' (${p.delayMs} ms)' : ''}.',
             ok: true,
           );
-          select(best);
+          select(best, labRestoreDial: labRestoreDial);
         }
       }
     }
@@ -11874,7 +12522,7 @@ class XrayController extends ChangeNotifier {
               '${p.name}.',
           ok: true,
         );
-        select(head);
+        select(head, labRestoreDial: labRestoreDial);
       }
     }
     await _connectWithFallbackGroup(allowGroupWalk: groupWalk);
@@ -11971,7 +12619,126 @@ class XrayController extends ChangeNotifier {
   /// AmneziaWG) is holding the tunnel, which this phase
   /// must not tear down.
   Future<bool> beginRealPathPhase() async {
-    if (_labRealPhaseOpen || connecting) return false;
+    // Build 2190 (LC3-3): a begin THROW (platform state()
+    // or the borrow disconnect() failing) is a refused
+    // phase exactly as a begin refusal is — held
+    // candidates grade unverified and the run must close
+    // incomplete, never with a network verdict about
+    // checks that never ran. The phase flags are left as
+    // the inner body left them: if it had already opened
+    // (borrow window), endRealPathPhase still closes and
+    // restores through the runner's finally.
+    try {
+      return await _beginRealPathPhaseInner();
+    } catch (_) {
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: opening the '
+            'real-check phase failed.',
+        ok: false,
+      );
+      rethrow;
+    }
+  }
+
+  Future<bool> _beginRealPathPhaseInner() async {
+    if (_labRealPhaseOpen || connecting) {
+      _labRealPhaseRefused = true;
+      return false;
+    }
+    // Build 2190 (LC2-2): judge the borrow against a
+    // fresh native sample, and snapshot the notification
+    // stop sequence before the borrow disconnect — an
+    // advance across the borrow is a user stop the phase
+    // must not resurrect over.
+    state = await _labStateSample();
+    warpSession = state.running && state.name == warpSessionName;
+    awgSession = state.running && state.awg;
+    _labNativeStopSeqAtPhase = state.xrayUserStopSeq;
+    // Build 2190 (LC4-2/LC5-2): a failed state sample
+    // (-1 sequences, after the brief retry) cannot judge
+    // the borrow — opening the phase over it could
+    // displace a live session the sample failed to see
+    // and restore nothing. All three sequences are
+    // checked: a corrupt other-engine sequence file
+    // alone (labUserStopSeq -1) must refuse too, or the
+    // phase opens with that discriminator dead. Refuse
+    // honestly; the candidates grade unverified.
+    if (_labSampleFailed(state)) {
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: the session state '
+            'could not be read.',
+        ok: false,
+      );
+      return false;
+    }
+    if (state.paused) {
+      // A paused session is a user hold; brief test
+      // sessions would overwrite its retained start.
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: the session is '
+            'paused.',
+        ok: false,
+      );
+      return false;
+    }
+    if (labExternalEngineActive?.call() ?? false) {
+      // Build 2190 (LC2-1): another engine landed during
+      // the sweep — brief test sessions would displace
+      // it through the native claim. Refuse honestly.
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: another engine '
+            'is holding the tunnel.',
+        ok: false,
+      );
+      return false;
+    }
+    // Build 2190 (LC3-1): an engine still CONNECTING
+    // (not yet active — a Mozilla toggle in its stopXray
+    // window, a direct-page OpenVPN connect landing
+    // after backing out) refuses the phase the same
+    // way: brief test sessions would race its landing,
+    // and the restore dial could then stop it.
+    if (labExternalConnectInFlight?.call() ?? false) {
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: another engine '
+            'is connecting.',
+        ok: false,
+      );
+      return false;
+    }
+    // Build 2190 (LC3-2): a shade stop during the sweep
+    // cancels the run; the phase must not open over it
+    // even if the poll/probe detector has not fired yet.
+    if (_labNativeStopAdvanced(state)) {
+      _cancelDpiLabRunForConnect(stopOrigin: true);
+      _labRealPhaseRefused = true;
+      return false;
+    }
+    // Build 2190 (LC4-1): a Bridge session holds the
+    // claim but no Xray session runs, so the check
+    // below never saw it — brief test sessions would
+    // claim-displace it and restore nothing. Refuse
+    // the same way; its running state is visible now.
+    if (state.bridgeRunning) {
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: another engine is '
+            'holding the tunnel.',
+        ok: false,
+      );
+      _labRealPhaseRefused = true;
+      return false;
+    }
     if (state.running && (state.awg || warpSession)) {
       diagnostics.add(
         'dpilab',
@@ -11979,20 +12746,110 @@ class XrayController extends ChangeNotifier {
             'holding the tunnel.',
         ok: false,
       );
+      _labRealPhaseRefused = true;
       return false;
     }
     _labRealPhaseOpen = true;
     _labRealCheckActive = true;
+    var bridgeAfterBorrow = false;
+    var borrowSampleFailed = false;
     if (state.running && _connectedProfileId.isNotEmpty) {
       _labRealRestoreProfileId = _connectedProfileId;
     }
-    if (state.running) await disconnect();
+    if (state.running) {
+      // Build 2190 (LC-4): the borrow disconnect is the
+      // Lab's own — exempt from the stop-cancels-run rule
+      // in disconnect().
+      _labBorrowDisconnect = true;
+      // Build 2190 (LC2-2): origin token, not the global
+      // flag — only this exact disconnect is exempt; a
+      // user stop in the same window cancels the run.
+      final borrowToken = Object();
+      _labInternalStopToken = borrowToken;
+      try {
+        await disconnect(labInternalStopToken: borrowToken);
+      } finally {
+        _labBorrowDisconnect = false;
+        if (identical(_labInternalStopToken, borrowToken)) {
+          _labInternalStopToken = null;
+        }
+      }
+      // Build 2190 (LC2-2): a notification Disconnect /
+      // Pause during the borrow window cancels the phase
+      // — no brief sessions, no restore over the stop.
+      // Build 2190 (LC5-2): a still-failed sample here
+      // reads bridge/paused/sequences all negative, so
+      // the abort test below would proceed on the Dart
+      // callbacks alone and stamp `connecting` over a
+      // shade stop (or a landed Bridge session) it never
+      // saw. Retry, then abort the phase honestly —
+      // the same refusal begin makes at its entry.
+      final afterBorrow = await _labStateSample();
+      bridgeAfterBorrow = afterBorrow.bridgeRunning;
+      borrowSampleFailed = _labSampleFailed(afterBorrow);
+      if (borrowSampleFailed) {
+        diagnostics.add(
+          'dpilab',
+          'The real check could not run: the session '
+              'state could not be read after borrowing '
+              'the tunnel.',
+          ok: false,
+        );
+      }
+      if (_labSeqAdvanced(
+            afterBorrow.xrayUserStopSeq,
+            _labNativeStopSeqAtPhase,
+          ) ||
+          _labNativeStopAdvanced(afterBorrow) ||
+          afterBorrow.paused) {
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+      }
+    }
+    // Build 2190 (LC-3): a user connect/stop that landed
+    // during the disconnect await cancelled the run (or a
+    // connect is now in flight) — abort the phase instead
+    // of stamping `connecting = true` over nobody, which
+    // wedged every later connect for the process lifetime.
+    // The held candidates grade unverified (the runner's
+    // begin-failed path) and endRealPathPhase no-ops on
+    // the closed phase; the stand-down lifts here.
+    // Build 2190 (LC4-3): re-check external-active /
+    // external-connecting after the borrow await — a
+    // direct-page connect landing in that window (no
+    // shell gate, no latch) must abort the phase, not
+    // be displaced by its brief test sessions through
+    // the native claim.
+    if (_dpiLabCancelRequested ||
+        connecting ||
+        bridgeAfterBorrow ||
+        borrowSampleFailed ||
+        (labExternalEngineActive?.call() ?? false) ||
+        (labExternalConnectInFlight?.call() ?? false)) {
+      _labRealPhaseOpen = false;
+      _labRealCheckActive = false;
+      _labRealRestoreProfileId = '';
+      _labRealPhaseRefused = true;
+      notifyListeners();
+      return false;
+    }
     // Build 2166: the generation snapshot is taken AFTER
     // the disconnect above (which bumps it), so only a
     // user act fresher than the phase itself can veto the
     // restore in endRealPathPhase.
     _labRealPhaseGen = _tunnelGen;
     connecting = true;
+    _labPhaseOwnsConnecting = true;
+    // Build 2190: the phase's brief per-candidate
+    // connects are by design, but they read as "Ember
+    // connected by itself" when nothing announced them
+    // (owner report, v2189). Name the stage before the
+    // first test session comes up.
+    diagnostics.add(
+      'dpilab',
+      'DPI Lab real checks: each strategy that passed '
+          'will now connect briefly, one at a time, to '
+          'load a real page through the tunnel.',
+    );
     notifyListeners();
     return true;
   }
@@ -12008,16 +12865,152 @@ class XrayController extends ChangeNotifier {
   Future<void> endRealPathPhase() async {
     if (!_labRealPhaseOpen) return;
     _labRealPhaseOpen = false;
-    connecting = false;
+    // Build 2190 (LC-3): ownership decides who clears
+    // `connecting` — the phase clears it only while it
+    // still owns it; a user connect that took it over (or
+    // a stop/non-Xray connect that released it) is never
+    // cleared from under, and nobody is left holding it.
+    _releaseLabPhaseConnecting();
     final restoreId = _labRealRestoreProfileId;
     _labRealRestoreProfileId = '';
     try {
-      if (restoreId.isNotEmpty && _tunnelGen == _labRealPhaseGen) {
+      // Build 2190 (LC2-1): a session that landed
+      // legitimately during the run (another engine, or
+      // an Xray session that is not the Lab's test
+      // session) vetoes the restore — its
+      // stopOtherEngine must never kill that session.
+      // Build 2190 (LC6-2): through the sampler, and a
+      // still-failed sample vetoes below — a failed raw
+      // read here read bridge/running/sequences all
+      // negative and waved the restore toward a session
+      // it never saw (the pre-dial sample re-checked
+      // most of it, but this gate must not act on a
+      // dead read either).
+      final landed = await _labStateSample();
+      // Build 2190 (LC3-1/LC3-2): still-connecting counts
+      // beside landed — the restore dial's stopOtherEngine
+      // must never stop a session that is landing, and a
+      // shade stop during the run vetoes the restore
+      // exactly as the cancel latch does.
+      final foreignSession =
+          _labSampleFailed(landed) ||
+          (labExternalEngineActive?.call() ?? false) ||
+          (labExternalConnectInFlight?.call() ?? false) ||
+          _labNativeStopAdvanced(landed) ||
+          landed.bridgeRunning ||
+          (landed.running && landed.sinceMs != _labTestSessionSinceMs);
+      if (!_dpiLabCancelRequested &&
+          !foreignSession &&
+          restoreId.isNotEmpty &&
+          _tunnelGen == _labRealPhaseGen) {
         final target = _profileById(restoreId);
         if (target != null) {
-          select(target);
-          await connect();
-          if (state.running) {
+          // Build 2190: the restore dial is sequenced
+          // strictly after the checks and exempt from the
+          // user-connect cancellation (see _labRestoreDial).
+          // LC-1: any user connect/stop before this point
+          // set the cancel latch and vetoed the dial above,
+          // so it can never stop a session the user just
+          // started; a user connect during the dial waits
+          // on the completer and then proceeds (LC-3).
+          // Build 2190 (LC4-3): the pre-dial sample is
+          // read BEFORE the dial flags are set, and every
+          // veto is re-checked immediately before the
+          // dial in the same synchronous block that sets
+          // them — a connect landing in the sample await
+          // (direct page, no shell gate) vetoes the dial
+          // instead of being displaced by it. A user
+          // connect in that window cancels the run and
+          // proceeds on its own; it never waits here.
+          // Build 2190 (LC5-2): a failed pre-dial sample
+          // (seqBeforeDial -1) would disable the
+          // post-dial shade-stop check below for good —
+          // a shade stop during the dial would then
+          // resurrect the session unless the poll ticked
+          // inside the dial first. Retry, then veto the
+          // dial on a still-failed sample, exactly as
+          // begin refuses a failed entry sample.
+          final beforeDial = await _labStateSample();
+          final seqBeforeDial = beforeDial.xrayUserStopSeq;
+          if (_labSampleFailed(beforeDial)) {
+            diagnostics.add(
+              'dpilab',
+              'DPI Lab: your session was not reconnected '
+                  'after the real checks: the session '
+                  'state could not be read.',
+              ok: false,
+            );
+          }
+          final dialVetoed =
+              _labSampleFailed(beforeDial) ||
+              _dpiLabCancelRequested ||
+              _labRestoreStopRequested ||
+              _tunnelGen != _labRealPhaseGen ||
+              (labExternalEngineActive?.call() ?? false) ||
+              (labExternalConnectInFlight?.call() ?? false) ||
+              _labNativeStopAdvanced(beforeDial) ||
+              beforeDial.bridgeRunning ||
+              (beforeDial.running &&
+                  beforeDial.sinceMs != _labTestSessionSinceMs);
+          if (!dialVetoed) {
+            _labRestoreDial = true;
+            _labRestoreCompleter = Completer<void>();
+            // Build 2190 (LC2-2): the dial's internal
+            // stops carry this origin token; a user stop
+            // during the dial carries none and wins
+            // (below).
+            final restoreToken = Object();
+            _labInternalStopToken = restoreToken;
+            try {
+              select(target, labRestoreDial: true);
+              await connect(
+                labRestoreDial: true,
+                labInternalStopToken: restoreToken,
+              );
+              // Build 2190 (LC2-2): a stop that landed
+              // during the dial (Dart disconnect, direct
+              // page, notification) wins — no resurrection.
+              // Build 2190 (LC5-2): the post-dial sample
+              // is the other half of the same window — a
+              // failed one (-1) can never read as an
+              // advance, so a shade stop during the dial
+              // would resurrect the session unchecked.
+              // Retry; still failed, fail closed toward
+              // the possible stop: cancel and stop the
+              // session this dial just landed (a user
+              // connect during the dial is still waiting
+              // on the completer, so nothing of the
+              // user's is stopped).
+              final afterDial = await _labStateSample();
+              if (_labSampleFailed(afterDial)) {
+                diagnostics.add(
+                  'dpilab',
+                  'DPI Lab: the session state could not '
+                      'be read after reconnecting, so the '
+                      'reconnected session was stopped '
+                      'rather than risk overriding a stop.',
+                  ok: false,
+                );
+              }
+              if (_labRestoreStopRequested ||
+                  _labSampleFailed(afterDial) ||
+                  _labSeqAdvanced(afterDial.xrayUserStopSeq, seqBeforeDial) ||
+                  afterDial.paused) {
+                _cancelDpiLabRunForConnect(stopOrigin: true);
+                if (afterDial.running || _labSampleFailed(afterDial)) {
+                  await _stopTunnel();
+                }
+              }
+            } finally {
+              _labRestoreDial = false;
+              if (identical(_labInternalStopToken, restoreToken)) {
+                _labInternalStopToken = null;
+              }
+              _labRestoreCompleter?.complete();
+              _labRestoreCompleter = null;
+            }
+          }
+          if (state.running && !_labRestoreStopRequested) {
             diagnostics.add(
               'dpilab',
               'DPI Lab: your session (${target.name}) was '
@@ -12050,7 +13043,51 @@ class XrayController extends ChangeNotifier {
   /// (which also stops the zapret proxy via the session
   /// bookkeeping [_startZapretForConnect] set).
   Future<RealPathOutcome?> realPathCheck(Profile shaped) async {
-    if (!_labRealPhaseOpen) return null;
+    if (!_labRealPhaseOpen || _labBorrowDisconnect) return null;
+    // Build 2190 (LC2-2): a stop/connect that already
+    // cancelled the run means no brief session at all.
+    if (_dpiLabCancelRequested) return null;
+    // Build 2190 (LC5-2): a failed check-start sample
+    // (seqAtCheckStart -1) disables this check's prep /
+    // settle / fetch sequence tests, so a shade stop in
+    // those windows would grade as a strategy failure.
+    // Retry, then grade could-not-run (unverified)
+    // before any brief session connects — returned
+    // before the try, so the teardown finally cannot
+    // stop a session this check never started.
+    final checkStart = await _labStateSample();
+    if (_labSampleFailed(checkStart)) {
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: the session '
+            'state could not be read.',
+        ok: false,
+      );
+      return null;
+    }
+    // Build 2190 (LC6-2): the sampler's retry window is
+    // up to ~600 ms — a user connect landing inside it
+    // set the latch, and a shade stop advanced a
+    // sequence, while this check was still reading.
+    // Re-check both BEFORE the try: _startZapretForConnect
+    // stop-firsts the zap proxy, so proceeding here
+    // would take the proxy from under the user's new
+    // session before the prep latch check caught it.
+    // Returned before the try, so teardown cannot stop
+    // a session this check never started.
+    if (_dpiLabCancelRequested) return null;
+    if (_labNativeStopAdvanced(checkStart)) {
+      _cancelDpiLabRunForConnect(stopOrigin: true);
+      _releaseLabPhaseConnecting();
+      return null;
+    }
+    // LC6-2: no test session identified for THIS check
+    // yet — a stale sinceMs/generation from the previous
+    // candidate must never identify (or blind-stop) a
+    // session in this check's teardown.
+    _labTestSessionSinceMs = 0;
+    _labTestSessionGen = -1;
+    final seqAtCheckStart = checkStart.xrayUserStopSeq;
     try {
       if (shaped.zapretStrategy.isNotEmpty) {
         try {
@@ -12079,6 +13116,36 @@ class XrayController extends ChangeNotifier {
         // the real session's shape, Iran rules included.
         smartIranEnabled: (await _loadSmartIranPrefs()).enabled,
       );
+      // Build 2190 (LC2-2): a stop during prep (zap /
+      // pins / config) cancels before any brief session
+      // connects over it.
+      if (_dpiLabCancelRequested) return null;
+      // Build 2190 (LC6-2): through the sampler — a
+      // failed raw prep read acted as "no stop" and
+      // connected the brief session over a shade stop
+      // (the settle test then required !running, which
+      // the test session itself defeats). Still failed
+      // is could-not-judge: cancel, grade unverified,
+      // connect nothing. A latch set during the retry
+      // (user connect) returns without flipping the
+      // cancel to stop-origin.
+      final prepState = await _labStateSample();
+      if (_dpiLabCancelRequested) return null;
+      if (_labSampleFailed(prepState) ||
+          _labSeqAdvanced(prepState.xrayUserStopSeq, seqAtCheckStart) ||
+          prepState.paused) {
+        if (_labSampleFailed(prepState)) {
+          diagnostics.add(
+            'dpilab',
+            'The real check could not run: the session '
+                'state could not be read.',
+            ok: false,
+          );
+        }
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+        _releaseLabPhaseConnecting();
+        return null;
+      }
       await XrayPlatform.setOn(
         config: config,
         name: shaped.name,
@@ -12110,6 +13177,24 @@ class XrayController extends ChangeNotifier {
         if (state.running) break;
       }
       if (!state.running) {
+        // Build 2190 (LC6-2): judge WHY it is not running
+        // through the sampler before grading could-not-
+        // run and letting the next candidate connect — a
+        // shade stop during setOn/the poll, or a sample
+        // that still cannot be read, cancels the run
+        // instead of leaving the next brief session to
+        // connect over the stop. The poll loop's raw
+        // reads above only wait for running; they judge
+        // nothing.
+        final judge = await _labStateSample();
+        if (!_dpiLabCancelRequested &&
+            (_labSampleFailed(judge) ||
+                _labSeqAdvanced(judge.xrayUserStopSeq, seqAtCheckStart) ||
+                judge.paused ||
+                judge.userStopped)) {
+          _cancelDpiLabRunForConnect(stopOrigin: true);
+          _releaseLabPhaseConnecting();
+        }
         diagnostics.add(
           'dpilab',
           'The real check could not run: the test session '
@@ -12119,7 +13204,39 @@ class XrayController extends ChangeNotifier {
         );
         return null;
       }
+      _labTestSessionSinceMs = state.sinceMs;
+      _labTestSessionGen = _tunnelGen;
       await Future<void>.delayed(const Duration(milliseconds: 500));
+      // Build 2190 (LC2-2): a notification stop during
+      // the settle window cancels the phase — not only
+      // the fetch-failure branch below. The grade is
+      // could-not-run (unverified), never a failure, and
+      // no later candidate connects over the stop.
+      // Build 2190 (LC6-2): through the sampler — a
+      // failed raw settle read (running/seq/paused all
+      // negative) acted as "no stop" and fetched over
+      // it. Still failed is could-not-judge: cancel and
+      // grade unverified, exactly as a seen stop does.
+      final settled = await _labStateSample();
+      if (_dpiLabCancelRequested) return null;
+      if (_labSampleFailed(settled) ||
+          (!settled.running &&
+              (_labSeqAdvanced(settled.xrayUserStopSeq, seqAtCheckStart) ||
+                  settled.paused ||
+                  settled.userStopped))) {
+        if (_labSampleFailed(settled)) {
+          diagnostics.add(
+            'dpilab',
+            'The real check could not run: the session '
+                'state could not be read.',
+            ok: false,
+          );
+        }
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+        _releaseLabPhaseConnecting();
+        return null;
+      }
+      if (_dpiLabCancelRequested) return null;
       final r = await XrayPlatform.realPathFetch(
         url: dpiLabRealCheckUrl,
         minBytes: dpiLabRealCheckMinBytes,
@@ -12132,6 +13249,37 @@ class XrayController extends ChangeNotifier {
       if (r == null) return null;
       if (r.error == 'no-vpn') return null;
       if (!r.ok) {
+        // Build 2190 (LC-4): the test session was stopped
+        // from outside mid-fetch — the notification's
+        // Disconnect/Pause (the native stop marks
+        // userStopped/paused; the Lab's own teardown has
+        // not run yet, so this cannot be it). That is a
+        // stop, not a strategy failure: cancel the run and
+        // grade the check could-not-run (unverified).
+        // Build 2190 (LC6-2): through the sampler — a
+        // failed raw read here graded the stop as a
+        // strategy failure (realFailed, recorded). Still
+        // failed cannot rule the stop out, so it grades
+        // could-not-run and cancels, never a failure.
+        final after = await _labStateSample();
+        if (_dpiLabCancelRequested) return null;
+        if (_labSampleFailed(after) ||
+            (!after.running &&
+                (after.userStopped ||
+                    after.paused ||
+                    _labSeqAdvanced(after.xrayUserStopSeq, seqAtCheckStart)))) {
+          if (_labSampleFailed(after)) {
+            diagnostics.add(
+              'dpilab',
+              'The real check could not run: the session '
+                  'state could not be read.',
+              ok: false,
+            );
+          }
+          _cancelDpiLabRunForConnect(stopOrigin: true);
+          _releaseLabPhaseConnecting();
+          return null;
+        }
         // Build 2189: name the failure stage in the journal
         // (dns/connect/tls/http-N/short-body/timeout) —
         // the blanket fail hid the poisoned-DNS root cause
@@ -12150,7 +13298,34 @@ class XrayController extends ChangeNotifier {
       // not run — never fabricate a verdict from it.
       return null;
     } finally {
-      await _stopTunnel();
+      // Build 2190: a user connect cancelled the run and
+      // owns the tunnel now — the check's teardown must
+      // not stop the user's new session. Without a
+      // cancel, the test session always ends here.
+      // LC2-2: a cancel by STOP ends the Lab's own test
+      // session (identified by sinceMs, so a replacement
+      // session is never stopped) instead of leaving it
+      // up over the user's stop.
+      if (!_dpiLabCancelRequested) {
+        await _stopTunnel();
+      } else if (_labCancelWasStop && _labTestSessionSinceMs != 0) {
+        // Build 2190 (LC6-2): through the sampler — a
+        // failed raw teardown read (running false) left
+        // the Lab's test session up over the user's
+        // stop, and endRealPathPhase stops nothing
+        // either. Still failed cannot identify the
+        // session by sinceMs, so it stops the tunnel
+        // only while the generation is the one the test
+        // session was identified under: any Dart connect
+        // or disconnect since bumps it, and a user
+        // session landed after the stop is never stopped
+        // blind.
+        final now = await _labStateSample();
+        if ((now.running && now.sinceMs == _labTestSessionSinceMs) ||
+            (_labSampleFailed(now) && _tunnelGen == _labTestSessionGen)) {
+          await _stopTunnel();
+        }
+      }
     }
   }
 
@@ -12183,6 +13358,28 @@ class XrayController extends ChangeNotifier {
     // a run already in flight.
     if (!settings.dpiLabEnabled) return const [];
     if (_dpiLabRunning) return const [];
+    // Build 2190 (LC2-1): a connect already in flight
+    // when the run starts would land mid-run uncancelled
+    // (chain attempt, Mozilla bootstrap donor, warp
+    // backup, emergency walk, adaptive/priority fallback,
+    // auto-reconnect / WG walk) and the restore dial
+    // could then stop the session it landed. Refuse the
+    // run start honestly instead — the page's did-not-
+    // start line and this journal entry say why, and the
+    // user retries once the connect settles.
+    if (connecting ||
+        _switchBusy ||
+        _reconnectAttemptInFlight ||
+        (labExternalConnectInFlight?.call() ?? false)) {
+      diagnostics.add(
+        'dpilab',
+        'DPI Lab run did not start: a connection attempt '
+            'is already in flight. Wait for it to finish, '
+            'then run the Lab again.',
+        ok: false,
+      );
+      return const [];
+    }
     // An ineligible profile is refused here, not journaled
     // as a run that tested nothing (iteration 4).
     if (!dpiLabEligible(p)) return const [];
@@ -12195,15 +13392,62 @@ class XrayController extends ChangeNotifier {
       return const [];
     }
     _dpiLabRunning = true;
+    // Build 2190: per-run cancellation state resets at
+    // run start (the cancel latch itself is read by the
+    // page after the run, so it is never reset at run
+    // end). The effective cancellation is the owner's
+    // stop OR a user connect cancelling the run.
+    _dpiLabCancelRequested = false;
+    _labCancelWasStop = false;
+    _labRestoreStopRequested = false;
+    _labRealPhaseRefused = false;
+    // Build 2190 (LC4-2): no snapshot yet — reset before
+    // the snapshot await so a poll in that window can
+    // never compare against the previous run's baseline.
+    _labXrayStopSeqAtRunStart = -1;
+    _labOtherStopSeqAtRunStart = -1;
+    _labAwgStopSeqAtRunStart = -1;
+    _labBridgeRunningAtRunStart = false;
+    _labTestSessionSinceMs = 0;
+    _labTestSessionGen = -1;
+    _labReconnectDeferJournaled = false;
+    // Build 2190 (LC3-2): snapshot the native shade-stop
+    // sequences BEFORE the marker is set — a shade stop
+    // after the marker advances a sequence past this
+    // snapshot and cancels the run (poll + per-probe
+    // check); a stop before it changed the network
+    // before the sweep measured anything.
+    // Build 2190 (LC4-2): a failed snapshot read (-1)
+    // retries briefly before the marker is set — a
+    // snapshot that never succeeds adopts the first
+    // good sample instead (see
+    // _adoptLabStopSeqSnapshot), never a fabricated 0
+    // a pre-run shade stop would then "advance" past.
+    // LC6-2: the one sampler, not a hand-rolled copy —
+    // every Lab judge point reads through it, so the
+    // lock's raw-site count can pin the rest.
+    final atStart = await _labStateSample();
+    _labXrayStopSeqAtRunStart = atStart.xrayUserStopSeq;
+    _labOtherStopSeqAtRunStart = atStart.labUserStopSeq;
+    _labAwgStopSeqAtRunStart = atStart.awgUserStopSeq;
+    _labBridgeRunningAtRunStart = atStart.bridgeRunning;
+    // Build 2190 (LC2-1): the native marker gates the
+    // widget / QS tile / notification Resume, which
+    // never reach Dart — they stand down (open the app /
+    // stay paused) instead of landing a connect mid-run.
+    await AndroidCore.setDpiLabRunning(true);
+    _labMarkerRefreshedAtMs = DateTime.now().millisecondsSinceEpoch;
     try {
       return await _runDpiLabGuarded(
         p,
         onResult: onResult,
-        isCancelled: isCancelled,
+        isCancelled: () =>
+            _dpiLabCancelRequested || (isCancelled?.call() ?? false),
         soloCandidateId: soloCandidateId,
       );
     } finally {
       _dpiLabRunning = false;
+      await AndroidCore.setDpiLabRunning(false);
     }
   }
 
@@ -12238,9 +13482,9 @@ class XrayController extends ChangeNotifier {
             for (final c in dpiLabCandidatesFor(p))
               if (c.id != solo.id) c.id,
           };
-    final sweepCount = dpiLabCandidatesFor(
-      p,
-    ).where((c) => !effectiveExcluded.contains(c.id)).length;
+    final sweepCount = dpiLabCandidatesFor(p)
+        .where((c) => !effectiveExcluded.contains(c.id))
+        .length;
     diagnostics.add(
       'dpilab',
       solo != null
@@ -12251,7 +13495,18 @@ class XrayController extends ChangeNotifier {
                 '${dpiLabNetworkLabel(networkFp)}: testing '
                 '$sweepCount strategies.',
     );
-    final results = await runDpiLabDiscovery(
+    // Build 2190: verdicts landing after a user-connect
+    // cancellation are dropped — the in-flight probe
+    // measured the connect's churn, not the strategy, so
+    // recording it (above all as a failure) would be a
+    // fabricated verdict. The one exception is an
+    // unverified grade: it rests on pre-cancel evidence
+    // plus a check that never ran, which is exactly the
+    // honest not-run marking. Dropped ids are filtered
+    // from the returned list below as well as from the
+    // book/journal/page funnel here.
+    final droppedAfterCancel = <String>{};
+    final rawResults = await runDpiLabDiscovery(
       profile: p,
       settings: settings,
       // Build 2147 (feature #3): candidate racing, DEFAULT OFF.
@@ -12261,30 +13516,50 @@ class XrayController extends ChangeNotifier {
       // server name like every other config (C1).
       serverHostPins: await _serverNamePins(p),
       measure: (config) async {
+        Map<String, dynamic> measured;
         try {
           // Build 2109: the Lab's discovery probes are delay
           // tests, so they wait the configured per-request
           // timeout — the Lab's own 8 s quick budget still caps
           // each request, so the setting can only shorten the
           // Lab's timeout, never lengthen past its budget.
-          return await XrayPlatform.measureDelayEx(
+          measured = await XrayPlatform.measureDelayEx(
             config,
             rounds: 2,
             budgetMs: dpiLabQuickBudgetMs,
             timeoutMs: settings.delayTestTimeoutMs,
           );
         } catch (_) {
-          return const {'ms': -1, 'ip': '', 'countryCode': ''};
+          measured = const {'ms': -1, 'ip': '', 'countryCode': ''};
         }
+        // Build 2190 (LC3-2): a shade stop during the
+        // probe cancels before this verdict is emitted —
+        // the funnel then drops it instead of recording
+        // post-stop churn as a strategy verdict.
+        await _checkLabNativeStopSeq();
+        return measured;
       },
       endure: (config) async {
+        Map<String, int>? endured;
         try {
-          return await XrayPlatform.endurance(config);
+          endured = await XrayPlatform.endurance(config);
         } catch (_) {
-          return null;
+          endured = null;
         }
+        await _checkLabNativeStopSeq();
+        return endured;
       },
       onResult: (r) {
+        // Build 2190 (LC-4): drop-after-cancel keys on
+        // EFFECTIVE cancellation — the owner's stop /
+        // page dispose exactly as a user connect/stop
+        // (see droppedAfterCancel above). A verdict
+        // landing after either is never recorded.
+        if ((isCancelled?.call() ?? false) &&
+            r.verdict != DpiLabVerdict.unverified) {
+          droppedAfterCancel.add(r.candidate.id);
+          return;
+        }
         // Build 2120: every measured result is saved to the
         // config's book as it lands — a stopped run keeps
         // what it measured, and the next visit shows these
@@ -12370,6 +13645,18 @@ class XrayController extends ChangeNotifier {
         }
       },
       releaseCandidate: (candidateId) async {
+        // Build 2190 (LC-4): stop the proxy only while the
+        // Lab still owns it. A user connect during the
+        // probe (cancel latch set, a session connecting or
+        // running, a ByeDPI hop strategy adopted) may have
+        // restarted the proxy under its own session —
+        // stopping it here would kill that session's hop.
+        if (_dpiLabCancelRequested ||
+            connecting ||
+            state.running ||
+            _sessionZapretStrategy.isNotEmpty) {
+          return;
+        }
         await ZapretPlatform.stop();
       },
       // Build 2166: the real-check phase — pre-filter
@@ -12387,7 +13674,70 @@ class XrayController extends ChangeNotifier {
       realCheck: (candidate, shaped) => realPathCheck(shaped),
       isCancelled: isCancelled,
     );
+    // Build 2190: the returned list matches the funnel —
+    // a verdict dropped after a user-connect cancellation
+    // is not in it (see droppedAfterCancel above).
+    final results = [
+      for (final r in rawResults)
+        if (!droppedAfterCancel.contains(r.candidate.id)) r,
+    ];
     final winner = dpiLabWinner(results);
+    // Build 2190: a cancelled run's closing line is a
+    // stopped line, never a network verdict — the
+    // strategies it never reached were not tested, so
+    // "no strategy carried traffic on this network" (or
+    // an unscoped winner claim) would fabricate evidence
+    // about them. A winner confirmed before the stop is
+    // named as exactly that.
+    final cancelled = isCancelled?.call() ?? false;
+    // Build 2190 (LC2-6/LC3-3): a begin-abort / begin-
+    // failed phase grades held candidates unverified
+    // with no cancel latch — that is an incomplete run,
+    // never a network verdict about checks that never
+    // ran. Derived from the grades themselves, not only
+    // the refused flag: a begin THROW and a phase where
+    // every check could-not-run (test session would not
+    // start) leave the same unverified grades with no
+    // winner, and close incomplete the same way. A
+    // confirmed winner beside an unverified grade still
+    // closes on the winner — that claim is proven.
+    final phaseRefused =
+        winner == null &&
+        results.any((r) => r.verdict == DpiLabVerdict.unverified);
+    // Build 2190 (LC-6): an unverified grade is a check
+    // that never ran — it does not count as tested, and a
+    // cancel during the final real check (full result
+    // count, last grade unverified) still closes with the
+    // stopped line, never a network verdict about a
+    // candidate whose check never ran.
+    final testedCount = results
+        .where((r) => r.verdict != DpiLabVerdict.unverified)
+        .length;
+    if ((cancelled || phaseRefused) && testedCount < sweepCount) {
+      diagnostics.add(
+        'dpilab',
+        phaseRefused && !cancelled
+            ? 'DPI Lab real checks could not run: '
+                  '$testedCount of $sweepCount strategies '
+                  'were tested; the rest were not proven '
+                  'either way.'
+            : solo != null
+            ? 'DPI Lab solo test stopped before '
+                  '${solo.label} was graded — nothing is '
+                  'proven about it.'
+            : winner == null
+            ? 'DPI Lab run stopped: $testedCount of '
+                  '$sweepCount strategies were tested; the '
+                  'rest were not tested.'
+            : 'DPI Lab run stopped: $testedCount of '
+                  '$sweepCount strategies were tested; '
+                  '${winner.candidate.label} carried '
+                  'traffic before the stop, and the rest '
+                  'were not tested.',
+        ok: winner != null ? true : null,
+      );
+      return results;
+    }
     // Build 2168 (adversarial fix): a SOLO run's closing
     // line is scoped to the one candidate it probed — the
     // full-sweep wording ("no strategy carried traffic on
@@ -12522,7 +13872,13 @@ class XrayController extends ChangeNotifier {
         'DPI Lab: ${result.candidate.label} filed for '
             '${dpiLabNetworkLabel(fp)} as your pick — it '
             'answered in ${result.ms} ms but '
-            '${result.verdict == DpiLabVerdict.freezes ? 'froze in confirmation' : result.verdict == DpiLabVerdict.realFailed ? 'failed the real check' : result.verdict == DpiLabVerdict.unverified ? 'its real check could not run' : 'its confirmation could not run'}; '
+            '${result.verdict == DpiLabVerdict.freezes
+                ? 'froze in confirmation'
+                : result.verdict == DpiLabVerdict.realFailed
+                ? 'failed the real check'
+                : result.verdict == DpiLabVerdict.unverified
+                ? 'its real check could not run'
+                : 'its confirmation could not run'}; '
             'not a confirmed win.',
         ok: true,
       );
@@ -12592,9 +13948,7 @@ class XrayController extends ChangeNotifier {
           settings.lanShareAuthReady ||
           (!settings.lanShareEnabled && settings.localProxyAuthReady);
       final body = await fetchDpiStrategyFeedBody(
-        proxy: state.running
-            ? '127.0.0.1:${settings.httpPort}'
-            : null,
+        proxy: state.running ? '127.0.0.1:${settings.httpPort}' : null,
         proxyCredentials: state.running && dpiCredsReady
             ? (settings.lanShareAuthReady
                   ? (user: settings.lanShareUser, pass: settings.lanSharePass)
@@ -12712,9 +14066,7 @@ class XrayController extends ChangeNotifier {
             PoolNode(id: p.id, address: '${p.address}:${p.port}'),
         ],
         failureThreshold: settings.balancerPoolFailureThreshold,
-        failureWindow: Duration(
-          seconds: settings.balancerPoolFailureWindowSec,
-        ),
+        failureWindow: Duration(seconds: settings.balancerPoolFailureWindowSec),
         quarantineDuration: Duration(
           seconds: settings.balancerPoolQuarantineSec,
         ),
@@ -12765,9 +14117,8 @@ class XrayController extends ChangeNotifier {
       // Quarantined slots read as `out` with no delay.
       diagnostics.add(
         'connect',
-        'Balancer pool: ${[for (var i = 0; i < snapshot.slotNodes.length; i++) 'slot $i ${ snapshot.slotNodes[ i]} '
-                '${snapshot.quarantinedNodeIds.contains(snapshot.slotNodes[i]) ? 'out' : '${snapshot.lastLatencyMs[snapshot.slotNodes[i]] ?? 0} ms'}',
-        ].join(', ')}.',
+        'Balancer pool: ${[for (var i = 0; i < snapshot.slotNodes.length; i++) 'slot $i ${snapshot.slotNodes[i]} '
+              '${snapshot.quarantinedNodeIds.contains(snapshot.slotNodes[i]) ? 'out' : '${snapshot.lastLatencyMs[snapshot.slotNodes[i]] ?? 0} ms'}'].join(', ')}.',
         ok: true,
       );
       final outboundsByProfileId = <String, Map<String, dynamic>>{};
@@ -12788,21 +14139,19 @@ class XrayController extends ChangeNotifier {
         outboundsByProfileId: outboundsByProfileId,
         snapshot: snapshot,
       );
-      final base =
-          jsonDecode(
-                buildBalancerTunnelConfig(
-                  members,
-                  settings,
-                  serverHostPins: serverHostPins,
-                  // Build 2185 (M-B): the pool's base config
-                  // carries the saved switch — without this
-                  // the pool session silently lost the .ir /
-                  // site-list / Iran-IP direct rules the 2147
-                  // balancer and plain paths keep.
-                  smartIranEnabled: smartIranOn,
-                ),
-              )
-              as Map<String, dynamic>;
+      final base = jsonDecode(
+        buildBalancerTunnelConfig(
+          members,
+          settings,
+          serverHostPins: serverHostPins,
+          // Build 2185 (M-B): the pool's base config
+          // carries the saved switch — without this
+          // the pool session silently lost the .ir /
+          // site-list / Iran-IP direct rules the 2147
+          // balancer and plain paths keep.
+          smartIranEnabled: smartIranOn,
+        ),
+      ) as Map<String, dynamic>;
       final baseOutbounds = (base['outbounds'] as List)
           .cast<Map<String, dynamic>>();
       base['observatory'] = fragment['observatory'];
@@ -12843,6 +14192,10 @@ class XrayController extends ChangeNotifier {
     // here on every network application) — testDelay keys
     // its outcome buffers on the last key learned here.
     _lastNetworkKey2159 = networkKey;
+    // Build 2190 (LC-7): preselection must not move the
+    // selection mid-Lab-run (the run's own sessions flip
+    // the network identity that triggers this).
+    if (_dpiLabRunning) return false;
     if (_userChoseSelection) return false;
     if (state.running || connecting || _connectedProfileId.isNotEmpty) {
       return false;
@@ -12912,14 +14265,16 @@ class XrayController extends ChangeNotifier {
   /// when a run started.
   Future<bool> maybeRunScheduledHealth() async {
     if (!settings.subHealthEnabled) return false;
+    // Build 2190 (LC-7): no scheduled delay tests
+    // concurrent with Lab probes.
+    if (_dpiLabRunning) return false;
     // Build 2095 (audit 2.6): a connect in flight is not
     // "idle" — the old gate read only state.running, which
     // stays false through the whole pre-start window.
     if (state.running || scanRunning || connecting) return false;
     final subId = selected?.subscriptionId ?? '';
     if (subId.isEmpty) return false;
-    final members =
-        profiles.where((p) => p.subscriptionId == subId).toList();
+    final members = profiles.where((p) => p.subscriptionId == subId).toList();
     if (members.isEmpty) return false;
     final now = DateTime.now().millisecondsSinceEpoch;
     final due =
@@ -12928,6 +14283,8 @@ class XrayController extends ChangeNotifier {
     if (now < due) return false;
     settings.lastSubHealthAtMs = now;
     await _save();
+    // Build 2190 (LC-7): post-await re-check.
+    if (_dpiLabRunning) return false;
     unawaited(_runScopedHealth(members, subId));
     return true;
   }
@@ -12938,7 +14295,10 @@ class XrayController extends ChangeNotifier {
   /// latest. A cancelled run records nothing.
   Future<void> _runScopedHealth(List<Profile> members, String subId) async {
     final cancelled = await testAllDelays(only: members);
-    if (cancelled) return;
+    // Build 2190 (LC2-5): a health run interrupted by a
+    // Lab run records nothing — its numbers measured
+    // the run's churn, not the subscription.
+    if (cancelled || _dpiLabRunning) return;
     Profile? best;
     for (final p in members) {
       if (p.delayMs >= 0 && (best == null || p.delayMs < best.delayMs)) {
@@ -13058,6 +14418,12 @@ class XrayController extends ChangeNotifier {
         notifyListeners();
       }
       for (final next in candidates) {
+        // Build 2190 (LC2-1): the automatic group walk
+        // stands down before the next member lands in a
+        // run that started during the previous attempt.
+        if (_dpiLabRunning && allowGroupWalk) {
+          throw StateError('lab-stand-down');
+        }
         if (attempts >= 3) break;
         attempts++;
         _lastConnectTries = 1 + attempts;
@@ -13362,19 +14728,21 @@ class XrayController extends ChangeNotifier {
       configFile,
       // Build 2125 (A25-33): compact, like the tunnel/test
       // configs — the core reads it, nobody else does.
-      compactJson(buildSingBoxConfig(
-        p,
-        logLevel: settings.logLevel,
-        // Build 2126 (D1 + D8): the sidecar toggles.
-        geckoPacketSizes: settings.geckoPacketSizes,
-        sidecarTlsFragment: settings.sidecarTlsFragment,
-        // Build 2127 (H3): the SNI spoofing rules, only
-        // while their toggle is on — off, the emitted
-        // route section is 2126's exactly.
-        sniSpoofRules: settings.sniSpoofEnabled
-            ? settings.sniSpoofRules
-            : const [],
-      )),
+      compactJson(
+        buildSingBoxConfig(
+          p,
+          logLevel: settings.logLevel,
+          // Build 2126 (D1 + D8): the sidecar toggles.
+          geckoPacketSizes: settings.geckoPacketSizes,
+          sidecarTlsFragment: settings.sidecarTlsFragment,
+          // Build 2127 (H3): the SNI spoofing rules, only
+          // while their toggle is on — off, the emitted
+          // route section is 2126's exactly.
+          sniSpoofRules: settings.sniSpoofEnabled
+              ? settings.sniSpoofRules
+              : const [],
+        ),
+      ),
     );
     final started = await SingBoxPlatform.start(['run', '-c', configFile.path]);
     if (!started) {
@@ -13598,6 +14966,9 @@ class XrayController extends ChangeNotifier {
   /// matters). Called by the shell on every network change.
   Future<void> applyRoutingForNetwork(NetworkIdentity id) async {
     if (!settings.routingByNetwork) return;
+    // Build 2190 (LC-7): the routing preset does not move
+    // mid-Lab-run.
+    if (_dpiLabRunning) return;
     final target = id.isWifi
         ? settings.routingPresetWifi
         : id.isMobile
@@ -14316,8 +15687,7 @@ class XrayController extends ChangeNotifier {
                 'does not ride the desync hop.',
           );
         } else if (dialProfile.zapretStrategy != settings.byedpiHop) {
-          dialProfile = dialProfile.copy()
-            ..zapretStrategy = settings.byedpiHop;
+          dialProfile = dialProfile.copy()..zapretStrategy = settings.byedpiHop;
           _hopDialActive = true;
           diagnostics.add(
             'connect',
@@ -14702,42 +16072,42 @@ class XrayController extends ChangeNotifier {
             dialProfile,
             settings,
             psiphonUnderlay: chained,
-        warpUnderlay: warpChained,
-        warpOverlay: warpOverlayOn,
-        warp: warpProfile,
-        dnsttUnderlay: dnsttChained,
-        olcrtcUnderlay: olcrtcChained,
-        wgWstunnelPort: _sessionWgWstunnelPort,
-        sidecarSocksPort: sidecarPort,
-        wgPeerProfiles: _wgPeersFor(p),
-        // Build 2181 (F4): the guard's hiding rides the
-        // single-profile config only — a balancer config
-        // carries the pool's own fragment instead.
-        sniffGuardFragment: balancerConfig == null
-            ? guardDecision2181.tlsFragment
-            : false,
-        sniffGuardQuicDecoy: balancerConfig == null
-            ? guardDecision2181.quicDecoy
-            : false,
-        // Build 2105: provider-DNS pins for the server
-        // hostname (empty unless the feature is on and the
-        // subscription's DNS answered). Kept on the
-        // controller: a watchdog shape rotation rebuilds this
-        // session's config and must carry the same pins.
-        // Build 2110: merged with the server-name pins (the
-        // default v2rayNG-method-"1" resolution), which are
-        // kept alongside and ride rotations unconditionally.
-        serverHostPins: _mergedServerPins(
-          _sessionServerPins = await _serverNamePins(
-            dialProfile,
-            journal: true,
-          ),
-          _sessionProviderPins = await _providerDnsPins(dialProfile),
-        ),
-        // Build 2183 (Smart Iran wiring): the saved switch,
-        // read once above for this attempt.
-        smartIranEnabled: smartIranOn,
-      );
+            warpUnderlay: warpChained,
+            warpOverlay: warpOverlayOn,
+            warp: warpProfile,
+            dnsttUnderlay: dnsttChained,
+            olcrtcUnderlay: olcrtcChained,
+            wgWstunnelPort: _sessionWgWstunnelPort,
+            sidecarSocksPort: sidecarPort,
+            wgPeerProfiles: _wgPeersFor(p),
+            // Build 2181 (F4): the guard's hiding rides the
+            // single-profile config only — a balancer config
+            // carries the pool's own fragment instead.
+            sniffGuardFragment: balancerConfig == null
+                ? guardDecision2181.tlsFragment
+                : false,
+            sniffGuardQuicDecoy: balancerConfig == null
+                ? guardDecision2181.quicDecoy
+                : false,
+            // Build 2105: provider-DNS pins for the server
+            // hostname (empty unless the feature is on and the
+            // subscription's DNS answered). Kept on the
+            // controller: a watchdog shape rotation rebuilds this
+            // session's config and must carry the same pins.
+            // Build 2110: merged with the server-name pins (the
+            // default v2rayNG-method-"1" resolution), which are
+            // kept alongside and ride rotations unconditionally.
+            serverHostPins: _mergedServerPins(
+              _sessionServerPins = await _serverNamePins(
+                dialProfile,
+                journal: true,
+              ),
+              _sessionProviderPins = await _providerDnsPins(dialProfile),
+            ),
+            // Build 2183 (Smart Iran wiring): the saved switch,
+            // read once above for this attempt.
+            smartIranEnabled: smartIranOn,
+          );
       checkAlive();
       // Build 2181 (F4): journal what the guard actually
       // did for this attempt — hiding, or nothing (the
@@ -14784,10 +16154,7 @@ class XrayController extends ChangeNotifier {
       // plain adoption below only had the IPv6-route note).
       var tunDns = settings.localDns;
       if (p.protocol == Protocol.wireguard) {
-        final guarded = wgPlainTunDnsGuarded(
-          tunDns,
-          ipv6: settings.ipv6Route,
-        );
+        final guarded = wgPlainTunDnsGuarded(tunDns, ipv6: settings.ipv6Route);
         if (guarded.$2 != null) {
           diagnostics.add('dns', guarded.$2!, ok: false);
         }
@@ -14806,9 +16173,7 @@ class XrayController extends ChangeNotifier {
         // Build 2147 (feature #2): the session's discovered
         // MTU wins while Auto MTU is on; otherwise the stored
         // manual value, untouched.
-        mtu: _sessionMtuOverride > 0
-            ? _sessionMtuOverride
-            : settings.tunnelMtu,
+        mtu: _sessionMtuOverride > 0 ? _sessionMtuOverride : settings.tunnelMtu,
         socksUser: _lanUser,
         socksPass: _lanPass,
         killSwitch: settings.killSwitch,
@@ -14958,8 +16323,9 @@ class XrayController extends ChangeNotifier {
       // as dialed, guarded or not. The session keeps the
       // decision so rotations rebuild with the same hiding.
       _recordSniffGuardOutcome2181(guardDecision2181, success: true);
-      _sessionSniffGuard2181 =
-          guardDecision2181.guarded ? guardDecision2181 : null;
+      _sessionSniffGuard2181 = guardDecision2181.guarded
+          ? guardDecision2181
+          : null;
       // Build 2098 (post-2097 audit M16): the session's
       // underlay, captured from THIS attempt's chain shape —
       // the underlay card names the session from this, never
@@ -15133,7 +16499,35 @@ class XrayController extends ChangeNotifier {
 
   /// A manual disconnect also ends the adaptive failover's
   /// session: counters and notice reset.
-  Future<void> disconnect({bool consumeChainExit = true}) async {
+  Future<void> disconnect({
+    bool consumeChainExit = true,
+    Object? labInternalStopToken,
+    bool labAutomatic = false,
+  }) async {
+    // Build 2190 (LC-4): a stop during a Lab run is a
+    // cancel, not a verdict — the in-flight candidate's
+    // grade lands after the latch and is dropped, the
+    // restore dial is vetoed, and the phase's connecting
+    // ownership is released. The Lab's own borrow
+    // disconnect and its restore dial's internal stops
+    // are exempt. (A user connect's internal stops reach
+    // here with the latch already set — idempotent.)
+    // Build 2190 (LC2-2/LC2-3): only the Lab's own
+    // internal stop (exact origin token) and automatic
+    // cleanups are exempt. A user stop in the borrow /
+    // restore windows carries no token and cancels; an
+    // automatic cleanup stands down without cancelling
+    // and without implying a user action.
+    final labInternalStop =
+        labInternalStopToken != null &&
+        identical(labInternalStopToken, _labInternalStopToken);
+    final restoreInFlightAtEntry =
+        _dpiLabRunning && _labRestoreDial && !labInternalStop;
+    if (_dpiLabRunning && !labInternalStop && !labAutomatic) {
+      _cancelDpiLabRunForConnect(stopOrigin: true);
+      if (_labRestoreDial) _labRestoreStopRequested = true;
+      _releaseLabPhaseConnecting();
+    }
     // A manual disconnect ends the auto-reconnect episode too
     // (build 2042): the expectation flag clears first, so a
     // poll tick landing mid-stop can never schedule a retry.
@@ -15183,6 +16577,30 @@ class XrayController extends ChangeNotifier {
     // class, reached through this call instead of
     // _connectSelected's internal stop).
     if (consumeChainExit) _consumePendingChainExit();
+    // Build 2190 (LC2-2): a stop during the restore dial
+    // waits the dial out and stops whatever it landed —
+    // the dial never resurrects over the stop, and this
+    // disconnect does not return while it still could.
+    if (restoreInFlightAtEntry) {
+      while (_labRestoreDial) {
+        final done = _labRestoreCompleter;
+        if (done == null) break;
+        await done.future;
+      }
+      // Build 2190 (LC6-2): through the sampler — a
+      // failed raw read here (running false) left the
+      // session the dial just landed up over the user's
+      // stop. Still failed stops it blind only while
+      // the generation is unchanged since the wait
+      // ended, so a user connect landed in the retry
+      // window is never the session stopped.
+      final genAtSample = _tunnelGen;
+      final after = await _labStateSample();
+      if (_tunnelGen == genAtSample &&
+          (after.running || _labSampleFailed(after))) {
+        await _stopTunnel();
+      }
+    }
   }
 
   /// Applies a chain exit deferred by a live-session chain
@@ -15346,11 +16764,7 @@ class XrayController extends ChangeNotifier {
       // or a hostname-form profile would fail its delay
       // test for the same reason it failed to connect.
       return (
-        buildTestConfig(
-          p,
-          settings,
-          serverHostPins: await _serverNamePins(p),
-        ),
+        buildTestConfig(p, settings, serverHostPins: await _serverNamePins(p)),
         false,
       );
     }
@@ -15473,7 +16887,8 @@ class XrayController extends ChangeNotifier {
       // per-network ring buffer before the sidecar save, so
       // the outcome rides the same write.
       _recordDelayOutcome2159(p);
-      if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
+      if (!bulk)
+        await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return ms;
     } on StateError catch (e) {
       // Build 2101 (D3): _testConfigFor refuses with
@@ -15494,7 +16909,8 @@ class XrayController extends ChangeNotifier {
       // Build 2159 (B5): record the verdict (the helper
       // itself skips 'sidecar-busy' — no test ran).
       _recordDelayOutcome2159(p);
-      if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
+      if (!bulk)
+        await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return -1;
     } catch (_) {
       p.delayMs = -1;
@@ -15502,7 +16918,8 @@ class XrayController extends ChangeNotifier {
       p.delayStage = 'core';
       // Build 2159 (B5): record the verdict.
       _recordDelayOutcome2159(p);
-      if (!bulk) await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
+      if (!bulk)
+        await _saveStatsSidecar(); // build 2123 (B-02): volatile fields only
       return -1;
     } finally {
       // Build 2075: a test that started a sidecar stops it —
@@ -15573,6 +16990,10 @@ class XrayController extends ChangeNotifier {
 
   Future<bool> testAllDelays({List<Profile>? only}) async {
     if (scanRunning) return _scanCancel;
+    // Build 2190 (LC2-5): delay-test funnels stand down
+    // during a Lab run (reported as cancelled, so no
+    // caller records the partial numbers as a result).
+    if (_dpiLabRunning) return true;
     final seenIds = <String>{};
     final all = (only ?? profiles)
         .where((p) => p.protocol.connectable && seenIds.add(p.id))
@@ -15653,7 +17074,7 @@ class XrayController extends ChangeNotifier {
       // Stage 2 — TLS-SNI pre-check on the TLS survivors
       // (REALITY and plain streams pass through untouched:
       // there is no SNI handshake of that shape to pre-check).
-      if (!_scanCancel) {
+      if (!_scanCancel && !_dpiLabRunning) {
         scanPhase = 'tls';
         scanDone = 0;
         scanTotal = survivors.length;
@@ -15701,7 +17122,7 @@ class XrayController extends ChangeNotifier {
       // request round, ~10 s budget, no per-test store save —
       // build 2101, S5).
       var feed = <Profile>[];
-      if (!_scanCancel) {
+      if (!_scanCancel && !_dpiLabRunning) {
         scanPhase = 'real';
         scanDone = 0;
         scanAlive = 0;
@@ -15731,7 +17152,7 @@ class XrayController extends ChangeNotifier {
       // even though stage 3 graded it alive. Winners are
       // remembered per network (the winning-shape cache), so
       // the next connect on this network starts proven.
-      if (!_scanCancel && feed.isNotEmpty) {
+      if (!_scanCancel && !_dpiLabRunning && feed.isNotEmpty) {
         if (networkFp.isEmpty) await refreshNetworkFingerprint();
         final ranked = feed.where((p) => p.delayMs >= 0).toList()
           ..sort((a, b) => a.delayMs.compareTo(b.delayMs));
@@ -15789,7 +17210,7 @@ class XrayController extends ChangeNotifier {
       scanPhase = '';
       notifyListeners();
     }
-    return _scanCancel;
+    return _scanCancel || _dpiLabRunning;
   }
 
   /// A bounded worker pool over [items]; stops taking new items
@@ -15807,7 +17228,9 @@ class XrayController extends ChangeNotifier {
     items,
     width,
     job,
-    cancelled: cancelled ?? () => _scanCancel,
+    // Build 2190 (LC2-5): pools stop taking new items
+    // when a Lab run starts, exactly as on a scan cancel.
+    cancelled: cancelled ?? () => _scanCancel || _dpiLabRunning,
   );
 
   /// The sandbox test of one profile (build 2061, feature queue
@@ -16085,9 +17508,7 @@ class XrayController extends ChangeNotifier {
   @visibleForTesting
   String sessionHeaderText() {
     final p = sessionProfile;
-    final sub = p == null || p.subscriptionId.isEmpty
-        ? '—'
-        : p.subscriptionId;
+    final sub = p == null || p.subscriptionId.isEmpty ? '—' : p.subscriptionId;
     final who = p == null
         ? (warpSession ? 'EmberWarp (no V2Ray profile)' : 'none')
         : '${p.name} (${p.id})';
@@ -16095,7 +17516,9 @@ class XrayController extends ChangeNotifier {
         ? 'not connected'
         : '${fullDateTime(state.sinceMs)} (sinceMs ${state.sinceMs})';
     final b = StringBuffer()
-      ..writeln('Ember diagnostics — ${fullDateTime(DateTime.now().millisecondsSinceEpoch)}')
+      ..writeln(
+        'Ember diagnostics — ${fullDateTime(DateTime.now().millisecondsSinceEpoch)}',
+      )
       ..writeln(
         'App $appVersion (build $appBuildNumber) · Xray core $xrayCoreVersion',
       )
@@ -16373,7 +17796,15 @@ class XrayController extends ChangeNotifier {
     // Build 2183 (diag bundle F8): the per-file tail widens
     // 64 KB → 128 KB, so the export keeps the evidence the
     // rotation now retains.
-    for (final name in ['xray.log', 'xray.log.old', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'crash.log']) {
+    for (final name in [
+      'xray.log',
+      'xray.log.old',
+      'tunlink.log',
+      'awg.log',
+      'awg-stderr.log',
+      'awg-stderr.log.old',
+      'crash.log',
+    ]) {
       // Build 2068: crash.log is the native crash recorder's
       // file and lives in filesDir itself, one level above
       // this engine's workDir — surfaced here too because this
@@ -16446,7 +17877,15 @@ class XrayController extends ChangeNotifier {
     // Build 2099: awg.log is emptied with its workDir group.
     // Build 2100: awg-stderr.log (the Go bridge's stderr
     // capture file, same workDir group as awg.log) joins it.
-    for (final name in ['xray.log', 'tunlink.log', 'awg.log', 'awg-stderr.log', 'awg-stderr.log.old', 'diagnostics.log']) { // Build 2171 (M-1): awg-stderr.log.old is displayed by readLogs, so Clear empties it too
+    for (final name in [
+      'xray.log',
+      'tunlink.log',
+      'awg.log',
+      'awg-stderr.log',
+      'awg-stderr.log.old',
+      'diagnostics.log',
+    ]) {
+      // Build 2171 (M-1): awg-stderr.log.old is displayed by readLogs, so Clear empties it too
       try {
         await File('${dir.path}/$name').writeAsString('');
       } catch (_) {

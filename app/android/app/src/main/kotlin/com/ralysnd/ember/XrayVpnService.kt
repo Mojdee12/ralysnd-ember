@@ -459,7 +459,9 @@ class XrayVpnService : VpnService() {
                 if (paused &&
                     sessionConfig.isNotEmpty() &&
                     profileName.isNotEmpty() &&
-                    !ConnectWidget.appLockEnabled(this)
+                    !ConnectWidget.appLockEnabled(this) &&
+                    // LC2-1: no claim displacement mid-Lab-run.
+                    !ConnectWidget.dpiLabRunning(this)
                 ) {
                     claimName
                 } else {
@@ -489,6 +491,12 @@ class XrayVpnService : VpnService() {
         }
         when (intent?.action) {
             ACTION_STOP -> {
+                // Build 2190 (LC2-2): only the notification's
+                // Disconnect (no origin extra) advances the
+                // user-stop sequence.
+                if (intent.getStringExtra(EXTRA_STOP_ORIGIN) == null) {
+                    userStopSeqCounter.incrementAndGet()
+                }
                 // Build 2087 (analysis A2): this stop is the
                 // user's own (the notification's Disconnect, or
                 // the app's stop, which funnels through the same
@@ -3008,6 +3016,21 @@ class XrayVpnService : VpnService() {
         // backstop for a notification posted before the lock
         // was enabled.
         if (ConnectWidget.appLockEnabled(this)) return
+        // Build 2190 (LC2-1): a DPI Lab run is active —
+        // Resume stands down (the session stays paused,
+        // the action stays offered) instead of landing a
+        // connect mid-run that Dart never sees.
+        if (ConnectWidget.dpiLabRunning(this)) {
+            // Build 2190 (LC3-5): never a silent dead
+            // action — open the app, where Resume cancels
+            // the run honestly through the Dart gate.
+            CrashLog.breadcrumb(
+                this,
+                "xray:notification-resume-lab-stand-down",
+            )
+            ConnectWidget.openApp(this)
+            return
+        }
         if (!paused) return
         val config = sessionConfig
         val name = profileName
@@ -3380,6 +3403,10 @@ class XrayVpnService : VpnService() {
         private const val EXTRA_WG_WSTUNNEL = "wgWstunnel"
         private const val EXTRA_WSTUNNEL_ARGS = "wstunnelArgs"
         private const val EXTRA_ENGINE = "engine"
+        // Build 2190 (LC2-2): stop origin — the app's own
+        // stops carry "app"; the notification's Disconnect
+        // carries nothing and advances userStopSeq.
+        private const val EXTRA_STOP_ORIGIN = "stopOrigin"
         private const val EXTRA_MTU = "mtu"
 
         private const val CHANNEL = "xray_status"
@@ -3448,6 +3475,20 @@ class XrayVpnService : VpnService() {
         @Volatile
         var userStopped = false
             internal set
+
+        /**
+         * Build 2190 (LC2-2): the notification-stop
+         * sequence — advanced ONLY by the notification's
+         * Disconnect (an ACTION_STOP with no origin
+         * extra). The app's own stops carry
+         * EXTRA_STOP_ORIGIN="app" and never advance it,
+         * so the DPI Lab phase can tell a user stop in
+         * its borrow/settle/restore windows from its own
+         * internal stops. Reported in xrayState.
+         */
+        private val userStopSeqCounter =
+            java.util.concurrent.atomic.AtomicInteger(0)
+        val userStopSeq: Int get() = userStopSeqCounter.get()
 
         /**
          * Kill switch (build 2063): true while the service is
@@ -3679,7 +3720,11 @@ class XrayVpnService : VpnService() {
         fun stop(context: Context) {
             // Direct service intent: onStartCommand stops everything; a
             // plain stopService races the worker's startup sequence.
-            val intent = Intent(context, XrayVpnService::class.java).setAction(ACTION_STOP)
+            // Build 2190 (LC2-2): origin extra — an app stop
+            // never advances the notification-stop sequence.
+            val intent = Intent(context, XrayVpnService::class.java)
+                .setAction(ACTION_STOP)
+                .putExtra(EXTRA_STOP_ORIGIN, "app")
             try {
                 context.startService(intent)
             } catch (e: Exception) {

@@ -186,7 +186,7 @@ void main() {
       final wait = _region(
         dart,
         'Future<bool> _awaitWarpReady(',
-        'Future<void> connectWarp() async',
+        'Future<void> connectWarp({bool automatic = false}) async',
       );
       expect(wait, contains('greetingWaitMs: nativeWait?.inMilliseconds,'));
     });
@@ -324,14 +324,14 @@ void main() {
       // shipped 2098 tree, not broken by 2099.
       final connect = _region(
         dart,
-        'Future<void> connect({bool groupWalk = false}) async {',
+        'Future<void> connect({\n    bool groupWalk = false,\n    bool labRestoreDial = false,\n    Object? labInternalStopToken,\n  }) async {',
         'Future<void> disconnect({',
       );
       expect(connect, contains('_warpProvisionFailed = false;'));
       final wg = _region(
         dart,
-        'Future<void> connectWireGuardWithFallback(Profile first) async {',
-        'Future<void> connect({bool groupWalk = false}) async {',
+        'Future<void> connectWireGuardWithFallback(\n    Profile first, {\n    bool labRestoreDial = false,\n    bool automatic = false,\n    Object? labInternalStopToken,\n  }) async {',
+        'Future<void> connect({\n    bool groupWalk = false,\n    bool labRestoreDial = false,\n    Object? labInternalStopToken,\n  }) async {',
       );
       expect(wg, contains('_warpProvisionFailed = false;'));
     });
@@ -346,7 +346,7 @@ void main() {
       final wait = _region(
         dart,
         'Future<bool> _awaitWarpReady(',
-        'Future<void> connectWarp() async',
+        'Future<void> connectWarp({bool automatic = false}) async',
       );
       expect(
         wait,
@@ -475,7 +475,7 @@ void main() {
       // It sets the field directly — never select(), which can
       // switch a live session.
       expect(preselect, isNot(contains('select(winner)')));
-      final select = _region(ctl, 'void select(Profile p)', 'void sortProfilesByDelay()');
+      final select = _region(ctl, 'void select(Profile p, {bool labRestoreDial = false})', 'void sortProfilesByDelay()');
       expect(select, contains('_userChoseSelection = true;'));
     });
 
@@ -543,7 +543,7 @@ void main() {
 
     test('only the reconnect path opts into the walk', () {
       final ctl = _dart('xray/xray_controller.dart');
-      expect(ctl, contains('Future<void> connect({bool groupWalk = false})'));
+      expect(ctl, contains('Future<void> connect({\n    bool groupWalk = false,\n    bool labRestoreDial = false,\n    Object? labInternalStopToken,\n  })'));
       // PIN UPDATED by build 2162 (item 1, reason named):
       // priority failover is a second explicit opt-in for
       // the walk — a per-group gate, DEFAULT OFF — so the

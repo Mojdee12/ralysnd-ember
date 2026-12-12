@@ -115,7 +115,7 @@ void main() {
   final home = dartSrc('ui/ember/ember_home.dart');
 
   String switchBody() {
-    final start = ctrl.indexOf('Future<bool> switchServer(Profile next)');
+    final start = ctrl.indexOf('Future<bool> switchServer(Profile next, {bool automatic = false})');
     expect(start, greaterThan(0));
     final end = ctrl.indexOf('\n  Future<', start + 10);
     return ctrl.substring(start, end < 0 ? start + 16000 : end);
@@ -142,12 +142,13 @@ void main() {
 
     test('every pre-adoption refusal in switchServer records its reason', () {
       final body = switchBody();
-      // 11 refusal sites (busy, not-connectable, sidecar,
+      // 12 refusal sites (busy, not-connectable, sidecar,
       // no-live-session/same-profile, not-seamless, gateway,
-      // zapret, rotate-refused, state-unreadable, core-stopped,
+      // zapret, Lab automatic stand-down (build 2190),
+      // rotate-refused, state-unreadable, core-stopped,
       // pre-adoption error). The helper itself is defined
       // outside this body, so it is not counted here.
-      expect('_noteSwitchRefusal('.allMatches(body).length, 11);
+      expect('_noteSwitchRefusal('.allMatches(body).length, 12);
       expect(
         body,
         contains('switchFailureReason = \'\';'),
@@ -177,7 +178,7 @@ void main() {
       expect(stop, isNot(contains("switchNotice = '';")));
       final disconnect = region(
         ctrl,
-        'Future<void> disconnect({bool consumeChainExit = true}) async {',
+        'Future<void> disconnect({\n    bool consumeChainExit = true,\n    Object? labInternalStopToken,\n    bool labAutomatic = false,\n  }) async {',
         '\n  }\n',
       );
       expect(disconnect, contains("switchFailureReason = '';"));

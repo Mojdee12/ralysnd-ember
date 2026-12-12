@@ -27,6 +27,7 @@ import '../../openvpn/ovpn_link.dart';
 import '../../psiphon/psiphon_controller.dart';
 import '../../urnetwork/ur_engine_controller.dart';
 import '../../warp_country/warp_country.dart';
+import '../../xray/bridge_platform.dart';
 import '../../xray/fallback_groups.dart';
 import '../../xray/wg_conf.dart';
 import '../../xray/xray_controller.dart';
@@ -392,6 +393,31 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await _stopAether();
       await _stopUr();
     };
+    // Build 2190 (LC2-1): the Lab run-start refusal and
+    // phase/restore vetoes read the shell's engine state
+    // through these — a connect in flight (any engine,
+    // chain, emergency, bootstrap donor) refuses the run
+    // start; a live non-Xray session vetoes the phase
+    // borrow and the restore dial.
+    _xray.labExternalConnectInFlight = () =>
+        _anyEngineConnecting || _chainRunning || _emergencyRunning;
+    // Build 2190 (LC5-1): a live L3 Bridge session counts
+    // here too — it is the V2Ray/WireGuard sections'
+    // session (modes 1/5, so _engineActive(1)/(5) cannot
+    // name it without also naming the borrowable Xray
+    // session), but the phase must never borrow over it
+    // or restore over it. bridgeSessionActive is the
+    // Dart-adopted evidence beside the native claim
+    // (bridgeRunning) the controller also reads.
+    _xray.labExternalEngineActive = () =>
+        _xray.bridgeSessionActive ||
+        _engineActive(0) ||
+        _engineActive(2) ||
+        _engineActive(3) ||
+        _engineActive(4) ||
+        _engineActive(6) ||
+        _engineActive(7) ||
+        _engineActive(8);
     // Build 2116 (audit AB-04): Mozilla pass boundaries
     // land in the connect journal the Diagnostics export
     // carries.
@@ -408,8 +434,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // publish as long-press app-icon shortcuts while the switch
     // in Settings is on — the same callback shape as the tunnel
     // MTU and the local DNS below.
-    _xray.launcherShortcutsEnabled =
-        () => widget.settings.launcherShortcutsEnabled;
+    _xray.launcherShortcutsEnabled = () =>
+        widget.settings.launcherShortcutsEnabled;
     // The global tunnel MTU (build 2038, queue 2f) lives in the
     // Xray settings; the other engines read it at connect time
     // through these callbacks, so a change in Settings applies
@@ -434,14 +460,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     _masque.killSwitchEnabled = () => _xray.settings.killSwitch;
     // Build 2159 (B2): the WARP learning opt-ins reach the
     // Aether slots the same callback way.
-    _warp.warpPerNetworkLearning =
-        () => _xray.settings.warpPerNetworkLearning;
-    _masque.warpPerNetworkLearning =
-        () => _xray.settings.warpPerNetworkLearning;
-    _warp.warpDeepSearchEnabled =
-        () => _xray.settings.warpDeepSearchEnabled;
-    _masque.warpDeepSearchEnabled =
-        () => _xray.settings.warpDeepSearchEnabled;
+    _warp.warpPerNetworkLearning = () => _xray.settings.warpPerNetworkLearning;
+    _masque.warpPerNetworkLearning = () =>
+        _xray.settings.warpPerNetworkLearning;
+    _warp.warpDeepSearchEnabled = () => _xray.settings.warpDeepSearchEnabled;
+    _masque.warpDeepSearchEnabled = () => _xray.settings.warpDeepSearchEnabled;
     // Build 2175 fix C (H3 + M4): the Aether slots' connect-failure
     // demotion and ladder family fold reach the country plugin the
     // same callback way — the controller cannot import the country
@@ -582,9 +605,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // two one-time pins editing it concurrently could each
     // write back a copy missing the other's change.
     unawaited(
-      _applyTransportDefault().then(
-        (_) => _applyUpstreamConnectionsDefault(),
-      ),
+      _applyTransportDefault().then((_) => _applyUpstreamConnectionsDefault()),
     );
     // Keep the controllers' view of their services fresh on return.
     unawaited(_xray.refreshState());
@@ -904,6 +925,13 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// The Mozilla engine's matching hook, used by the home page:
   /// all other engines go off before Mozilla starts.
   Future<void> stopXray() async {
+    // Build 2190 (LC-1/LC-4): stopping the Xray engine to
+    // start another (or by hand) during a Lab run cancels
+    // the run first — even when no Xray session is up for
+    // disconnect() to cancel through — and waits out the
+    // Lab's restore dial so it cannot stop the session
+    // started after it.
+    await _xray.cancelDpiLabRunForUserAction();
     if (_xray.state.running || _xray.connecting) await _xray.disconnect();
     await _stopPsiphon();
     await _stopLantern();
@@ -955,14 +983,32 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // That is how the shell, which owns the journal
         // wiring, learns a floor-triggered refresh happened
         // without giving MozillaBootstrap journal access.
-        final floorRefresh =
-            _bootstrap.donor != 'off' && !_bootstrap.passReady;
-        final verdict = await _bootstrap.prepareIfNeeded(l: AppLocalizations.of(context));
+        final floorRefresh = _bootstrap.donor != 'off' && !_bootstrap.passReady;
+        final verdict = await _bootstrap.prepareIfNeeded(
+          l: AppLocalizations.of(context),
+        );
         if (verdict.cancelled) return;
+        // Build 2190 (LC2-1): a run that started during
+        // the bootstrap donor handoff — stand down before
+        // Mozilla lands in it (the donor is already
+        // stopped by prepareIfNeeded's own cleanup).
+        if (_labRunStartedAfterAction) {
+          _xray.diagnostics.add(
+            'dpilab',
+            'Mozilla connect stood down: a DPI Lab run '
+                'started while it was preparing.',
+          );
+          return;
+        }
         if (!verdict.proceed) {
           if (context.mounted) {
             ScaffoldMessenger.of(context).showSnackBar(
-              SnackBar(content: Text(verdict.message ?? AppLocalizations.of(context).emberShellBootstrapFailed)),
+              SnackBar(
+                content: Text(
+                  verdict.message ??
+                      AppLocalizations.of(context).emberShellBootstrapFailed,
+                ),
+              ),
             );
           }
           return;
@@ -976,6 +1022,21 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           );
         }
         await stopXray();
+        // Build 2190 (LC3-1): landing re-check after the
+        // stopXray await — a run that started while the
+        // previous session was stopping (stopXray's cancel
+        // hook ran before it existed) must not get Mozilla
+        // landed in it uncancelled. _mozBusy now also
+        // refuses that run start; this is the backstop.
+        if (_labRunStartedAfterAction) {
+          _xray.diagnostics.add(
+            'dpilab',
+            'Mozilla connect stood down: a DPI Lab run '
+                'started while the previous session was '
+                'stopping.',
+          );
+          return;
+        }
         // Build 2181 (F2): with the WARP-backup gate on, the
         // connect goes through the backup path — Mozilla gets
         // its full 45 s budget first, and only a failure after
@@ -992,6 +1053,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           await _toggleMozillaWithWarpBackup(context);
         } else {
           await core.setOn(true);
+          // Build 2190 (LC3-1): landing re-check after
+          // setOn — a run that started during the connect
+          // (the busy-flag refusal is the first line, this
+          // is the backstop) is cancelled honestly, as a
+          // user connect starting now would cancel it; the
+          // session the user asked for stays up.
+          if (_labRunStartedAfterAction) {
+            await _xray.cancelDpiLabRunForUserAction();
+          }
         }
       } else {
         await core.setOn(false);
@@ -1039,10 +1109,28 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         if (core.status?.state.phase == Phase.off) break;
         await Future<void>.delayed(const Duration(milliseconds: 500));
       }
-      running =
-          running || core.status?.state.phase == Phase.running;
+      running = running || core.status?.state.phase == Phase.running;
     }
-    if (running) return;
+    if (running) {
+      // Build 2190 (LC3-1): Mozilla landed during a run
+      // that started after this toggle began — cancel the
+      // run honestly (user connect), session stays up.
+      if (_labRunStartedAfterAction) {
+        await _xray.cancelDpiLabRunForUserAction();
+      }
+      return;
+    }
+    // Build 2190 (LC2-1): re-gate after the 45 s Mozilla
+    // budget — a run that started during it must not get
+    // the warp-backup fallback landed in it.
+    if (_labRunStartedAfterAction) {
+      _xray.diagnostics.add(
+        'dpilab',
+        'WARP backup stood down: a DPI Lab run started '
+            'while Mozilla was connecting.',
+      );
+      return;
+    }
     if (!MozillaWarpBackup.shouldAttempt(
       gateOn: widget.settings.mozillaWarpBackupEnabled,
       mozillaFailed: true,
@@ -1051,7 +1139,20 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       return;
     }
     // Mozilla failed: stop it, then try WARP by itself.
-    await _disconnectMode(0);
+    await _disconnectMode(0, automatic: true);
+    // Build 2190 (LC3-1): re-gate after the disconnect
+    // await too — the re-gate above ran before it, and a
+    // run starting in that window must not get the WARP
+    // fallback landed in it (its landing stop would come
+    // only after the connect churn was measured).
+    if (_labRunStartedAfterAction) {
+      _xray.diagnostics.add(
+        'dpilab',
+        'WARP backup stood down: a DPI Lab run started '
+            'while Mozilla was stopping.',
+      );
+      return;
+    }
     var warpConnected = false;
     String? warpError;
     try {
@@ -1066,6 +1167,13 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       warpError = '$e';
     }
     if (!mounted) return;
+    // Build 2190 (LC2-1): warp landed during a run that
+    // started after the backup began — stop it as an
+    // automatic cleanup, without cancelling the run.
+    if (warpConnected && _labRunStartedAfterAction) {
+      await _disconnectMode(6, automatic: true);
+      return;
+    }
     if (warpConnected) {
       setState(() => mode = 6);
       if (context.mounted) {
@@ -1102,12 +1210,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     await showDialog<void>(
       context: context,
       builder: (dialogContext) => AlertDialog(
-        title:  Text(AppLocalizations.of(context).emberShellPossibleInterference),
+        title: Text(
+          AppLocalizations.of(context).emberShellPossibleInterference,
+        ),
         content: Text(warnings.map((w) => w.text).join('\n\n')),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(dialogContext).pop(),
-            child:  Text(AppLocalizations.of(context).emberShellOk),
+            child: Text(AppLocalizations.of(context).emberShellOk),
           ),
         ],
       ),
@@ -1140,24 +1250,27 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // off — say so plainly (Map Control copy is
         // literal English, the l10n precedent for the
         // engine-specific refusals).
-        'quarantined' =>
-          AppLocalizations.of(context).emberShellThisConfigIsQuarantined,
-        'sudoku-off' =>
-          AppLocalizations.of(context).emberShellSudokuIsOffEnable,
+        'quarantined' => AppLocalizations.of(
+          context,
+        ).emberShellThisConfigIsQuarantined,
+        'sudoku-off' => AppLocalizations.of(
+          context,
+        ).emberShellSudokuIsOffEnable,
         // Build 2147 (feature #6): the SSH engine switch is
         // off — the same plain-words refusal.
-        'ssh-off' =>
-          AppLocalizations.of(context).emberShellSshIsOffEnable,
+        'ssh-off' => AppLocalizations.of(context).emberShellSshIsOffEnable,
         // Build 2162 (item 8): a gateway-mode SOCKS profile
         // on a network that reports no default gateway.
-        'gateway-unavailable' =>
-          AppLocalizations.of(context).emberShellThisConfigUsesThe,
+        'gateway-unavailable' => AppLocalizations.of(
+          context,
+        ).emberShellThisConfigUsesThe,
         // Build 2127 (H1): the session dials through the
         // Zapret desync proxy (a DPI Lab win) and the proxy
         // would not start — the connect failed loudly
         // rather than blackholing through a dead port.
-        'zapret-start' =>
-          AppLocalizations.of(context).emberShellTheZapretDesyncProxy,
+        'zapret-start' => AppLocalizations.of(
+          context,
+        ).emberShellTheZapretDesyncProxy,
         _ => l.startFailed,
       };
       ScaffoldMessenger.of(context)
@@ -1302,7 +1415,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // and light the V2Ray section from here.
         if (context.mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-             SnackBar(content: Text(AppLocalizations.of(context).emberShellSelectAWireguardConfig)),
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context).emberShellSelectAWireguardConfig,
+              ),
+            ),
           );
         }
       }
@@ -1501,7 +1618,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // preparation window counts too — it can run for up
         // to ~150 s before any setOn exists, and arbitration
         // used to see Mozilla as fully idle throughout it.
-        return core.switchingProxy ||
+        // Build 2190 (LC3-1): the toggle's own busy flag
+        // counts too — with the donor off / pass fresh,
+        // prepareIfNeeded returns at once and _bootstrap.busy
+        // never sets, so the stopXray() await before setOn
+        // read as fully idle and a DPI Lab run could start
+        // into the landing (the run-start refusal reads this
+        // through labExternalConnectInFlight).
+        return _mozBusy ||
+            core.switchingProxy ||
             core.status?.state.phase == Phase.starting ||
             _bootstrap.busy;
       case 1:
@@ -1533,14 +1658,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           wireGuardSection: true,
         );
       case 6:
-        return _warp.connecting ||
-            (_warp.state.running && !_warp.connected);
+        return _warp.connecting || (_warp.state.running && !_warp.connected);
       case 7:
         return _masque.connecting ||
             (_masque.state.running && !_masque.connected);
       case 8:
-        return _ur.connecting ||
-            (_ur.state.running && !_ur.state.connected);
+        return _ur.connecting || (_ur.state.running && !_ur.state.connected);
     }
     return false;
   }
@@ -1780,7 +1903,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              AppLocalizations.of(context).emberShellTheDataBudgetCannot((emergencyModeNames[mode] ?? AppLocalizations.of(context).emberShellThisEngine).toString()),
+              AppLocalizations.of(context).emberShellTheDataBudgetCannot(
+                (emergencyModeNames[mode] ??
+                        AppLocalizations.of(context).emberShellThisEngine)
+                    .toString(),
+              ),
             ),
           ),
         );
@@ -1797,12 +1924,20 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Text(
-                AppLocalizations.of(context).emberShellDataBudgetOfMb((fmtBytes(used)).toString(), (latDigits(capMb)).toString()),
+                AppLocalizations.of(context).emberShellDataBudgetOfMb(
+                  (fmtBytes(used)).toString(),
+                  (latDigits(capMb)).toString(),
+                ),
               ),
             ),
           );
         }
       case BudgetVerdict.exceeded:
+        // Build 2190 (LC2-3): the session-budget stop
+        // stands down during a Lab run — it must not stop
+        // the phase's test session or cancel the run. The
+        // tick repeats, so the cap applies after the run.
+        if (_xray.dpiLabRunActive) return;
         _budgetWarned = false;
         // Build 2097 (post-2096 audit L-n): once per
         // exceeded episode — build 2096 re-showed the
@@ -1812,8 +1947,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         _budgetDisconnecting = true;
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-             SnackBar(
-              content: Text(AppLocalizations.of(context).emberShellDataBudgetReachedDisconnecting),
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context)
+                    .emberShellDataBudgetReachedDisconnecting,
+              ),
             ),
           );
         }
@@ -1821,7 +1959,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // shell's serializer, like every other disconnect
         // the shell issues — the raw unawaited call used to
         // race a toggle the user tapped in the same moment.
-        unawaited(_serialized(() => _disconnectMode(mode)));
+        unawaited(_serialized(() => _disconnectMode(mode, automatic: true)));
       case BudgetVerdict.ok:
         // Build 2096 (post-2095 audit M25): the warn-once
         // flag resets when the verdict returns to ok —
@@ -1841,12 +1979,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     int failedMode,
     String errorText,
   ) {
-    final alt = alternativeForFailure(failedMode, errorText, AppLocalizations.of(context));
+    final alt = alternativeForFailure(
+      failedMode,
+      errorText,
+      AppLocalizations.of(context),
+    );
     if (alt == null || !context.mounted) return;
     final (altMode, label) = alt;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content:  Text(
+        content: Text(
           AppLocalizations.of(context).emberShellThisFailureLooksLike,
         ),
         duration: const Duration(seconds: 8),
@@ -1873,7 +2015,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       runEmergencyAttempt(
         mode: m,
         runningMode: _runningMode,
-        disconnectMode: _disconnectMode,
+        disconnectMode: (m) => _disconnectMode(m, automatic: true),
         toggle: (mode) => _toggleForMode(context, mode),
         engineActive: _engineActive,
         cancelled: () => _emergencyCancel,
@@ -1883,8 +2025,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// Build 2095 (feature 1): the emergency walk — engines
   /// in [emergencyModeOrder] until one proves a connect.
   /// Psiphon is skipped (parked). Cancellable throughout.
-  Future<void> _runEmergency() =>
-      _serialized(_runEmergencyInner);
+  Future<void> _runEmergency() => _serialized(_runEmergencyInner);
 
   Future<void> _runEmergencyInner() async {
     if (_emergencyRunning) return;
@@ -1894,7 +2035,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     if (_runningMode != null) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-           SnackBar(
+          SnackBar(
             content: Text(
               AppLocalizations.of(context).emberShellEmergencyConnectNeedsEvery,
             ),
@@ -1903,6 +2044,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       }
       return;
     }
+    // Build 2190 (LC-1): the emergency walk is a user
+    // connect — it cancels a Lab run cleanly before the
+    // first attempt (each attempt's toggle re-gates).
+    await _xray.cancelDpiLabRunForUserAction();
     _emergencyRunning = true;
     _emergencyCancel = false;
     _emergencyXraySection = 1;
@@ -1913,7 +2058,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         context: context,
         barrierDismissible: false,
         builder: (dialogContext) => AlertDialog(
-          title: Text(AppLocalizations.of(context).emberShellEmergencyConnect, style: Ember.heading),
+          title: Text(
+            AppLocalizations.of(context).emberShellEmergencyConnect,
+            style: Ember.heading,
+          ),
           content: ValueListenableBuilder<String>(
             valueListenable: progress,
             builder: (_, v, _) => Text(v, style: Ember.body),
@@ -1933,7 +2081,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                 _emergencyCancel = true;
                 progress.value = 'Stopping…';
               },
-              child:  Text(AppLocalizations.of(context).emberShellCancel),
+              child: Text(AppLocalizations.of(context).emberShellCancel),
             ),
           ],
         ),
@@ -1942,12 +2090,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     final winner = await runEmergencyWalk(
       order: emergencyModeOrder,
       cancelled: () => _emergencyCancel,
-      onTry: (m) => progress.value =
-          AppLocalizations.of(context).emberShellTryingPsiphonIsSkipped((emergencyModeNames[m]).toString()),
+      onTry: (m) => progress.value = AppLocalizations.of(context)
+          .emberShellTryingPsiphonIsSkipped((emergencyModeNames[m]).toString()),
       attempt: (m) => _emergencyAttempt(context, m),
       // Build 2098 (post-2097 audit L5): a winner cancelled
       // in its final moment is disconnected, not declared.
-      disconnectMode: (m) => _disconnectMode(m),
+      disconnectMode: (m) => _disconnectMode(m, automatic: true),
     );
     if (dialogOpen && mounted) Navigator.of(context).pop();
     _emergencyRunning = false;
@@ -1958,18 +2106,22 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     final winnerMode = winner == null
         ? null
         : (winner == 1 || winner == 5)
-            ? _emergencyXraySection
-            : winner;
+        ? _emergencyXraySection
+        : winner;
     if (winnerMode != null) {
       _chipTap(winnerMode);
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(AppLocalizations.of(context).emberShellConnectedVia((emergencyModeNames[winnerMode]).toString())),
+          content: Text(
+            AppLocalizations.of(context).emberShellConnectedVia(
+              (emergencyModeNames[winnerMode]).toString(),
+            ),
+          ),
         ),
       );
     } else if (!_emergencyCancel) {
       ScaffoldMessenger.of(context).showSnackBar(
-         SnackBar(
+        SnackBar(
           content: Text(
             AppLocalizations.of(context).emberShellNoEngineConnectedCheck,
           ),
@@ -1978,7 +2130,40 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _toggleForMode(BuildContext context, int m) {
+  /// Build 2190 (LC2-1): a Lab run is active and was NOT
+  /// cancelled by the action now landing — the run
+  /// started after that action began (its start refusal
+  /// is the primary guard; this is the landing-side
+  /// backstop). The landing connect stands down without
+  /// cancelling the run.
+  bool get _labRunStartedAfterAction =>
+      _xray.dpiLabRunActive && !_xray.dpiLabRunCancelledByConnect;
+
+  /// Build 2190 (LC-1): the one shell gate every engine
+  /// connect/stop entry passes through. A user action
+  /// during a DPI Lab run cancels the run cleanly (the
+  /// same honest path as a user Xray connect, restore
+  /// dial vetoed / waited out) and proceeds; an automatic
+  /// action stands down and never cancels the user's run.
+  /// Returns true when the caller may proceed.
+  Future<bool> _labGateForEngineAction({required bool automatic}) async {
+    if (!_xray.dpiLabRunActive) return true;
+    if (automatic) return false;
+    await _xray.cancelDpiLabRunForUserAction();
+    return true;
+  }
+
+  Future<void> _toggleForMode(
+    BuildContext context,
+    int m, {
+    bool automatic = false,
+  }) async {
+    // Build 2190 (LC-1): every engine toggle — Mozilla,
+    // Lantern, Psiphon, OpenVPN, Aether WARP/MASQUE,
+    // URnetwork, Xray/WireGuard — passes the Lab gate,
+    // connect and stop directions alike (LC-4).
+    if (!await _labGateForEngineAction(automatic: automatic)) return;
+    if (!context.mounted) return;
     switch (m) {
       case 0:
         return _toggleMozilla(context);
@@ -1999,7 +2184,6 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       case 8:
         return _toggleUr(context);
     }
-    return Future<void>.value();
   }
 
   bool get _anyEngineActive =>
@@ -2101,17 +2285,83 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // Build 2156: the URnetwork engine claims under its
       // EngineClaim name, like the other own-process engines.
       'urnetwork': {8},
+      // Build 2190 (LC5-1): the L3 Bridge session claims
+      // 'bridge' (BridgeVpnService, its own process) and
+      // is the V2Ray/WireGuard sections' session — its
+      // profiles are WireGuard (mode 5) or Tailscale
+      // (mode 1). Without this family every resume read
+      // the live claim as unknown and cleared it, which
+      // defeated bridgeRunning visibility entirely: a
+      // Lab run then snapshotted no Bridge session, its
+      // phase claim-displaced the Bridge TUN and
+      // restored nothing, and a resume mid-run read
+      // claim-gone as a shade stop and false-cancelled.
+      'bridge': {1, 5},
     };
     final family = families[owner];
     if (family == null) {
       await EngineClaimChannel.clear();
       return;
     }
+    // Build 2190 (LC6-1): Bridge is the one family Dart
+    // cannot positively see dead from its own state —
+    // bridgeSessionActive is process state set only by
+    // the connect that adopted it (dead after a process
+    // restart), and state.running is the Xray service's
+    // flag, false for a Bridge session. Every other
+    // family has a polling controller whose state is
+    // positive evidence; Bridge has only the native
+    // claim and its published snapshot. Consult that
+    // snapshot before any branch can clear the claim:
+    // a stopped publish (available, nothing running/
+    // ready/held, stage cleared by stopBridge) is
+    // positive evidence of death; anything else — a
+    // live, starting, held, stale-demoted or unreadable
+    // snapshot — is not, and the claim stands. A claim
+    // that is not positively dead re-adopts the session
+    // flag (and its kind, which names the section), so
+    // labExternalEngineActive and the Lab phase refusal
+    // see the session this process never connected.
+    var bridgePositivelyDead = false;
+    var bridgeKind = '';
+    if (owner == 'bridge') {
+      final bridge = await BridgePlatform.state();
+      if (!mounted) return;
+      bridgeKind = bridge.kind;
+      bridgePositivelyDead =
+          bridge.available &&
+          !bridge.running &&
+          !bridge.ready &&
+          !bridge.killSwitchHeld &&
+          bridge.stage.isEmpty;
+      if (!bridgePositivelyDead) {
+        _xray.bridgeSessionActive = true;
+        if (bridge.kind.isNotEmpty) {
+          _xray.bridgeSessionKind = bridge.kind;
+        }
+      }
+    }
     if (family.contains(mode)) return;
     final running = _runningMode;
     if (running != null && family.contains(running)) {
       setState(() => mode = running);
     } else if (running == null) {
+      if (owner == 'bridge' && !bridgePositivelyDead) {
+        // LC6-1: nothing Dart can see is live, but the
+        // Bridge claim is not positively dead either
+        // (restart + chip-switch away + resume was the
+        // reachable shape) — clearing it here blinded
+        // bridgeRunning, and a Lab phase then displaced
+        // the live Bridge TUN and restored nothing.
+        // Preserve the claim and adopt the session's
+        // section when its kind names one.
+        if (bridgeKind == 'tailscale') {
+          setState(() => mode = 1);
+        } else if (bridgeKind == 'wireguard') {
+          setState(() => mode = 5);
+        }
+        return;
+      }
       await EngineClaimChannel.clear();
     } else {
       // Build 2125 (audit A25-17 / P-24): a different
@@ -2120,6 +2370,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // the live session (no mode switch), and the marker
       // is corrected to the live engine's claim name so
       // native readers stop acting on the lie.
+      // LC6-1: a different engine verifiably holding the
+      // slot IS positive evidence the Bridge session was
+      // displaced from the TUN, so the flag re-adopted
+      // above ends here instead of refusing Lab phases
+      // for a session that no longer carries traffic.
+      if (owner == 'bridge') {
+        _xray.bridgeSessionActive = false;
+        _xray.bridgeSessionKind = '';
+      }
       final liveName = _liveClaimName;
       if (liveName != null && liveName != owner) {
         await EngineClaimChannel.setOwner(liveName);
@@ -2148,6 +2407,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     if (_engineActive(0)) return 'mozilla';
     if (_engineActive(6)) return 'aether';
     if (_engineActive(7)) return 'aether';
+    // Build 2190 (LC5-1): a live Bridge session is named
+    // before the Xray arm — it reports through the Xray
+    // state (running, its profile's section), so the arm
+    // below would rewrite its claim to 'xray'/'wireguard'
+    // and bridgeRunning would go blind the same way the
+    // missing family cleared it.
+    if (_xray.bridgeSessionActive && _xray.state.running) {
+      return 'bridge';
+    }
     if (_xray.state.running) {
       if (_xray.awgSession) return 'wireguard';
       if (_xray.warpSession) return 'warp';
@@ -2317,7 +2585,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       await Future<void>.delayed(const Duration(milliseconds: 200));
     }
     if (!done) {
-      await _disconnectMode(m);
+      // LC2-3: budget-expiry cleanup is automatic.
+      await _disconnectMode(m, automatic: true);
       final sw2 = Stopwatch()..start();
       while (!done && sw2.elapsed < const Duration(seconds: 10)) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
@@ -2326,7 +2595,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     return done && error == null;
   }
 
-  Future<bool> _tryConnectMode(int m) async {
+  Future<bool> _tryConnectMode(int m, {bool automatic = false}) async {
     try {
       switch (m) {
         case 0:
@@ -2338,11 +2607,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             return false;
           }
           for (var i = 0; i < 20; i++) {
-            if (core.status?.state.phase == Phase.running) return true;
+            if (core.status?.state.phase == Phase.running) break;
             if (core.status?.state.phase == Phase.off) break;
             await Future<void>.delayed(const Duration(milliseconds: 500));
           }
-          return core.status?.state.phase == Phase.running;
+          if (core.status?.state.phase != Phase.running) {
+            return false;
+          }
+          break;
         case 1:
         case 5:
           if (!await _connectWithBudget(
@@ -2352,7 +2624,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _xray.state.running;
+          if (!_xray.state.running) return false;
+          break;
         case 2:
           if (!await _connectWithBudget(
             m,
@@ -2361,7 +2634,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _psiphon.state.running;
+          if (!_psiphon.state.running) return false;
+          break;
         case 3:
           if (!await _connectWithBudget(
             m,
@@ -2370,7 +2644,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _lantern.state.running;
+          if (!_lantern.state.running) return false;
+          break;
         case 4:
           if (!await _connectWithBudget(
             m,
@@ -2379,7 +2654,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _openvpn.state.running;
+          if (!_openvpn.state.running) return false;
+          break;
         case 6:
           if (!await _connectWithBudget(
             m,
@@ -2388,7 +2664,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _warp.connected;
+          if (!_warp.connected) return false;
+          break;
         case 7:
           if (!await _connectWithBudget(
             m,
@@ -2397,15 +2674,52 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           )) {
             return false;
           }
-          return _masque.connected;
+          if (!_masque.connected) return false;
+          break;
+        default:
+          return false;
       }
     } catch (_) {
       return false;
     }
-    return false;
+    // Build 2190 (LC2-1): landing-side re-check — an
+    // automatic chain attempt that landed in a run that
+    // started during the attempt is stopped as an
+    // automatic cleanup (no cancel, no user implication)
+    // and the chain stands down at its per-step gate. A
+    // user chain attempt landing the same way cancels
+    // honestly, as a user connect starting now would —
+    // unless its entry gate already cancelled the run.
+    if (_labRunStartedAfterAction) {
+      if (automatic) {
+        await _disconnectMode(m, automatic: true);
+        return false;
+      }
+      await _xray.cancelDpiLabRunForUserAction();
+    }
+    return true;
   }
 
-  Future<void> _disconnectMode(int m) async {
+  Future<void> _disconnectMode(int m, {bool automatic = false}) async {
+    // Build 2190 (LC-4/LC2-3): a USER stop during a Lab
+    // run is a cancel, never a fabricated verdict —
+    // power and chip switch pass here. An AUTOMATIC
+    // cleanup (chain attempt cleanup, budget-expiry,
+    // emergency cleanup, warp-backup step) stands down
+    // without cancelling the run and without implying a
+    // user action in the journal. Idempotent when the
+    // connect that owns the stop already cancelled.
+    if (automatic) {
+      if (_xray.dpiLabRunActive) {
+        _xray.diagnostics.add(
+          'dpilab',
+          'Automatic cleanup stopped ${_engineLabel(m)} '
+              'without cancelling the DPI Lab run.',
+        );
+      }
+    } else {
+      await _xray.cancelDpiLabRunForUserAction(stopOrigin: true);
+    }
     try {
       switch (m) {
         case 0:
@@ -2426,7 +2740,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           // aborts the attempt instead of letting it complete
           // behind the screen the user switched to.
           if (_xray.state.running || _xray.connecting) {
-            await _xray.disconnect();
+            await _xray.disconnect(labAutomatic: automatic);
           }
         case 2:
           await _stopPsiphon();
@@ -2450,10 +2764,18 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// owner's chain starting from the selected engine, each with
   /// its own budget, until one connects. Bounded by the chain
   /// length — no loops.
-  Future<void> _connectWithChain(BuildContext context) async {
+  Future<void> _connectWithChain(
+    BuildContext context, {
+    bool automatic = false,
+  }) async {
     if (_chainRunning || _anyEngineActive || _anyEngineConnecting) return;
     final chain = widget.settings.fallbackChain;
     if (chain.isEmpty) return;
+    // Build 2190 (LC-1): a user power tap with the chain
+    // on is a user connect — it cancels a Lab run before
+    // the first engine (which may be Mozilla); an
+    // automatic chain stands down instead.
+    if (!await _labGateForEngineAction(automatic: automatic)) return;
     final start = mode;
     final idx = chain.indexOf(start);
     final order = idx >= 0
@@ -2464,31 +2786,45 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       for (var i = 0; i < order.length; i++) {
         final m = order[i];
         if (!mounted) return;
+        // Build 2190 (LC-1/LC-2): re-gate before every
+        // step — a run that started during the previous
+        // engine's attempt stands an automatic chain down
+        // before the next connect lands in it.
+        if (!await _labGateForEngineAction(automatic: automatic)) return;
         setState(() {
           mode = m;
           // Build 2074 (audit item 27): the counts route
           // through latDigits like every displayed number.
-          _chainStatus =
-              AppLocalizations.of(context).emberShellFallbackChainTryingOf((_engineLabel(m)).toString(), (latDigits(i + 1)).toString(), (latDigits(order.length)).toString(), (order.map(_engineLabel).join(' → ')).toString());
+          _chainStatus = AppLocalizations.of(context)
+              .emberShellFallbackChainTryingOf(
+                (_engineLabel(m)).toString(),
+                (latDigits(i + 1)).toString(),
+                (latDigits(order.length)).toString(),
+                (order.map(_engineLabel).join(' → ')).toString(),
+              );
         });
         _applyCadence();
-        final ok = await _tryConnectMode(m);
+        final ok = await _tryConnectMode(m, automatic: automatic);
         if (ok) {
           if (mounted) {
             setState(
-              () => _chainStatus =
-                  AppLocalizations.of(context).emberShellFallbackChainConnectedVia((_engineLabel(m)).toString()),
+              () => _chainStatus = AppLocalizations.of(context)
+                  .emberShellFallbackChainConnectedVia(
+                    (_engineLabel(m)).toString(),
+                  ),
             );
           }
           if (m == 1 || m == 5) unawaited(_recordXrayWinnerDelayed());
           return;
         }
-        await _disconnectMode(m);
+        // LC2-3: chain attempt cleanup is automatic.
+        await _disconnectMode(m, automatic: true);
       }
       if (mounted) {
         setState(
-          () => _chainStatus =
-              AppLocalizations.of(context).emberShellFallbackChainEveryEngine,
+          () =>
+              _chainStatus = AppLocalizations.of(context)
+                  .emberShellFallbackChainEveryEngine,
         );
       }
     } finally {
@@ -2549,10 +2885,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// _connectQueue — sharing that queue would deadlock.
   Future<void> _networkQueue = Future<void>.value();
 
-  Future<void> _handleNetwork(
-    NetworkIdentity id, {
-    required bool initial,
-  }) {
+  Future<void> _handleNetwork(NetworkIdentity id, {required bool initial}) {
     final run = _networkQueue.then(
       (_) => _handleNetworkInner(id, initial: initial),
     );
@@ -2571,13 +2904,26 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // void on the new one — the next Psiphon connect re-probes
     // before feeding anything to the core at probability 1.0.
     if (changed) unawaited(_psiphon.invalidateEdgeResults());
-    _xray.preselectForNetwork(id.key);
-    // Routing by network type (build 2075, feature item 26):
-    // the active preset follows the transport when enabled.
-    unawaited(_xray.applyRoutingForNetwork(id));
-    unawaited(_xray.maybeRunScheduledHealth());
+    // Build 2190 (LC-7): no measurement churn during a
+    // Lab run — preselection, routing-preset moves and
+    // scheduled health all stand down (the controller
+    // guards each too); the run's own sessions flip the
+    // network identity that lands here.
+    if (!_xray.dpiLabRunActive) {
+      _xray.preselectForNetwork(id.key);
+      // Routing by network type (build 2075, feature item 26):
+      // the active preset follows the transport when enabled.
+      unawaited(_xray.applyRoutingForNetwork(id));
+      unawaited(_xray.maybeRunScheduledHealth());
+    }
     final s = widget.settings;
+    // Build 2190: no network-change auto-connect into the
+    // middle of a DPI Lab run — the run's own real-check
+    // sessions flip the network identity, and an
+    // auto-connect landing mid-run failed every remaining
+    // strategy (owner report, v2189).
     if (!s.emberAutoConnect ||
+        _xray.dpiLabRunActive ||
         _anyEngineActive ||
         _anyEngineConnecting ||
         _chainRunning) {
@@ -2613,7 +2959,13 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   Future<void> _autoConnect() => _serialized(_autoConnectInner);
 
   Future<void> _autoConnectInner() async {
-    if (!mounted || _anyEngineActive || _anyEngineConnecting || _chainRunning) {
+    // Build 2190: auto-connect stands down during a DPI
+    // Lab run (see _handleNetworkInner).
+    if (!mounted ||
+        _xray.dpiLabRunActive ||
+        _anyEngineActive ||
+        _anyEngineConnecting ||
+        _chainRunning) {
       return;
     }
     // Build 2095 (whole-app journey audit #5): an automatic
@@ -2625,9 +2977,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
     final s = widget.settings;
     if (s.fallbackChainEnabled && s.fallbackChain.contains(mode)) {
-      await _connectWithChain(context);
+      await _connectWithChain(context, automatic: true);
     } else {
-      await _toggleForMode(context, mode);
+      await _toggleForMode(context, mode, automatic: true);
     }
   }
 
@@ -2642,8 +2994,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// below takes the full-connect path (verification
   /// iteration 2, L7: the previous "Disconnect only" claim
   /// went stale with the WG Tunnel port).
-  Future<void> _notificationRotate() =>
-      _serialized(_notificationRotateInner);
+  Future<void> _notificationRotate() => _serialized(_notificationRotateInner);
 
   Future<void> _notificationRotateInner() async {
     // Build 2095 (whole-app journey audit #5): a notification
@@ -2674,7 +3025,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // connect.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-           SnackBar(
+          SnackBar(
             content: Text(
               AppLocalizations.of(context).emberShellServerSwitchingIsNot,
             ),
@@ -2696,7 +3047,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (nextWg == null) {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
-             SnackBar(content: Text(AppLocalizations.of(context).emberShellNoOtherServerIn)),
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context).emberShellNoOtherServerIn,
+              ),
+            ),
           );
         }
         return;
@@ -2723,7 +3078,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // for a profile with no fallback group — say so.
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-           SnackBar(content: Text(AppLocalizations.of(context).emberShellNoOtherServerIn)),
+          SnackBar(
+            content: Text(
+              AppLocalizations.of(context).emberShellNoOtherServerIn,
+            ),
+          ),
         );
       }
       return;
@@ -2753,9 +3112,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   void _showSwitchFallbackReason() {
     final reason = _xray.switchFailureReason;
     if (reason.isEmpty || !mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(content: Text(reason)),
-    );
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(reason)));
   }
 
   /// An .ovpn file opened with / shared to Ember (build 2085,
@@ -2796,7 +3153,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     final payload = parseOvpnLink(link);
     if (payload == null) {
       ScaffoldMessenger.of(context).showSnackBar(
-         SnackBar(
+        SnackBar(
           content: Text(AppLocalizations.of(context).emberShellThatLinkIsNot),
         ),
       );
@@ -2804,7 +3161,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
     if (_pausedMode != null) _cancelPause();
     _bootstrap.cancel();
-    final name = payload.name.isEmpty ? AppLocalizations.of(context).emberShellImportedProfile : payload.name;
+    final name = payload.name.isEmpty
+        ? AppLocalizations.of(context).emberShellImportedProfile
+        : payload.name;
     switch (payload) {
       case OvpnLinkText(:final text):
         setState(() {
@@ -2817,8 +3176,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         if (!mounted) return;
         if (text == null || !isOvpnProfileText(text)) {
           ScaffoldMessenger.of(context).showSnackBar(
-             SnackBar(
-              content: Text(AppLocalizations.of(context).emberShellCouldNotDownloadThat),
+            SnackBar(
+              content: Text(
+                AppLocalizations.of(context).emberShellCouldNotDownloadThat,
+              ),
             ),
           );
           return;
@@ -2842,7 +3203,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     }
     if (file.isError) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(ovpnIntakeErrorText(file.error!, AppLocalizations.of(context)))),
+        SnackBar(
+          content: Text(
+            ovpnIntakeErrorText(file.error!, AppLocalizations.of(context)),
+          ),
+        ),
       );
       return;
     }
@@ -2867,12 +3232,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         base = base.substring(0, base.length - 5);
       }
       if (base.trim().isEmpty) base = 'WireGuard';
-      await importWgConfText(
-        context,
-        _xray,
-        file.content,
-        suggestedName: base,
-      );
+      await importWgConfText(context, _xray, file.content, suggestedName: base);
       return;
     }
     if (_pausedMode != null) _cancelPause();
@@ -2950,7 +3310,18 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (!mounted) return;
       final running = _runningMode;
       if (_xray.settings.stopVpnOnSleep && running != null) {
-        unawaited(_serialized(() => _disconnectMode(running)));
+        // Build 2190 (LC2-3): screen-off stop stands
+        // down during a Lab run instead of cancelling it
+        // or stopping the phase's test session.
+        if (_xray.dpiLabRunActive) {
+          _xray.diagnostics.add(
+            'dpilab',
+            'Screen-off stop stood down while the DPI '
+                'Lab run is active.',
+          );
+          return;
+        }
+        unawaited(_serialized(() => _disconnectMode(running, automatic: true)));
       }
     });
     // "Open with Ember" / share-to-Ember for an .ovpn file
@@ -2979,9 +3350,11 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     widget.settings.addListener(_syncBudgetTimer);
     // Build 2095 (feature 5): sync the widget's lock
     // marker with the stored setting at every start.
-    unawaited(
-      AndroidCore.setWidgetLock(widget.settings.appLockEnabled),
-    );
+    unawaited(AndroidCore.setWidgetLock(widget.settings.appLockEnabled));
+    // Build 2190 (LC2-1): heal a stale native Lab marker
+    // (process killed mid-run) — no run is active at
+    // shell start, so the widget/QS/Resume gate lifts.
+    unawaited(AndroidCore.setDpiLabRunning(false));
     unawaited(
       NetworkInfoService.current().then((id) {
         if (mounted) unawaited(_handleNetwork(id, initial: true));
@@ -3059,7 +3432,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       if (resumeMode != null || autoConnect) skippedQueued = true;
       if (skippedQueued && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-           SnackBar(
+          SnackBar(
             content: Text(
               AppLocalizations.of(context).emberShellAnActionQueuedBehind,
             ),
@@ -3073,7 +3446,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // Build 2097 (post-2096 audit C-L16): the queued
       // resume is an ensure-ON intent, re-evaluated when it
       // executes — not a bare toggle.
-      unawaited(_serialized(() => _ensureModeOn(context, resumeMode)));
+      unawaited(
+        _serialized(() => _ensureModeOn(context, resumeMode, automatic: true)),
+      );
     } else if (autoConnect) {
       unawaited(_autoConnect());
     }
@@ -3090,9 +3465,48 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   /// execution: ensure-on no-ops when the mode is already
   /// up or coming up; ensure-off no-ops when it is already
   /// down.
-  Future<void> _ensureModeOn(BuildContext context, int m) async {
+  Future<void> _ensureModeOn(
+    BuildContext context,
+    int m, {
+    bool automatic = false,
+  }) async {
+    // Build 2190 (LC-1): a scheduled resume (pause timer /
+    // unlock replay) is automatic — during a Lab run it
+    // defers like the pause timer does, re-arming the
+    // pause strip, instead of connecting into the run or
+    // cancelling it. A user Resume-now tap is not
+    // automatic: its toggle cancels the run and connects.
+    if (automatic && _xray.dpiLabRunActive) {
+      _pausedMode = m;
+      _resumeAt = DateTime.now().add(const Duration(seconds: 30));
+      _pauseTimer?.cancel();
+      _pauseTimer = Timer(const Duration(seconds: 30), _onPauseTimer);
+      _pauseTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+        if (mounted) _pauseTick.value++;
+      });
+      if (mounted) setState(() {});
+      return;
+    }
+    // Build 2190 (LC2-4): a user Resume-now gates FIRST —
+    // during the real-check phase mode 1 reads connecting
+    // (the phase's flag), and the active/connecting early
+    // return below swallowed the resume while the pause
+    // schedule was already cleared. Cancel the run
+    // honestly and connect; a genuinely active engine
+    // satisfies the resume as-is.
+    if (!automatic && _xray.dpiLabRunActive) {
+      final wasPhase = _xray.dpiLabPhaseOpen;
+      await _xray.cancelDpiLabRunForUserAction();
+      if ((m == 1 || m == 5) && wasPhase) {
+        await _xray.connect();
+        return;
+      }
+      if (_engineActive(m) || _engineConnecting(m)) return;
+      await _toggleForMode(context, m);
+      return;
+    }
     if (_engineActive(m) || _engineConnecting(m)) return;
-    await _toggleForMode(context, m);
+    await _toggleForMode(context, m, automatic: automatic);
   }
 
   Future<void> _ensureModeOff(BuildContext context, int m) async {
@@ -3137,6 +3551,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
   }
 
   void _onPauseTimer() {
+    // Build 2190: a scheduled pause-resume is a
+    // self-connect — it defers while a DPI Lab run is
+    // active instead of landing in the middle of it.
+    if (_xray.dpiLabRunActive) {
+      // Build 2190 (LC-7): the countdown follows the
+      // deferral instead of sitting at 0:00 for the run.
+      _resumeAt = DateTime.now().add(const Duration(seconds: 30));
+      _pauseTimer = Timer(const Duration(seconds: 30), _onPauseTimer);
+      return;
+    }
     _pauseTicker?.cancel();
     _pauseTicker = null;
     final m = _pausedMode;
@@ -3159,7 +3583,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // ensure-ON intent — the guards above ran at enqueue
     // time; the intent re-checks at execution, so a manual
     // reconnect during the queue wait is never toggled off.
-    unawaited(_serialized(() => _ensureModeOn(context, m)));
+    unawaited(_serialized(() => _ensureModeOn(context, m, automatic: true)));
   }
 
   /// Resume now: cancel the schedule and reconnect at once.
@@ -3174,7 +3598,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       _pausedMode = null;
       _resumeAt = null;
     });
-    if (_anyEngineActive || _anyEngineConnecting) return;
+    // Build 2190 (LC-1): during a Lab run the connecting
+    // engine may be the Lab's own phase — a user Resume
+    // must not be swallowed by it; the serialized
+    // ensure-ON gates on the run (cancel + connect) and
+    // re-evaluates the engine state at execution.
+    if ((_anyEngineActive || _anyEngineConnecting) && !_xray.dpiLabRunActive) {
+      return;
+    }
     // Build 2096 (post-2095 audit M24): serialized, like
     // every other engine action. Build 2097 (C-L16):
     // ensure-ON intent, re-evaluated at execution.
@@ -3238,7 +3669,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
               child: ValueListenableBuilder<int>(
                 valueListenable: _pauseTick,
                 builder: (context, _, _) => Text(
-                  AppLocalizations.of(context).emberShellPausedResumesIn((_pauseCountdown).toString()),
+                  AppLocalizations.of(context)
+                      .emberShellPausedResumesIn((_pauseCountdown).toString()),
                   style: Ember.caption.copyWith(color: Ember.text),
                   overflow: TextOverflow.ellipsis,
                   maxLines: 1,
@@ -3248,9 +3680,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             const SizedBox(width: 10),
             TextButton(
               onPressed: () => _resumePause(context),
-              child:  Text(AppLocalizations.of(context).emberShellResumeNow),
+              child: Text(AppLocalizations.of(context).emberShellResumeNow),
             ),
-            TextButton(onPressed: _cancelPause, child:  Text(AppLocalizations.of(context).emberShellCancel)),
+            TextButton(
+              onPressed: _cancelPause,
+              child: Text(AppLocalizations.of(context).emberShellCancel),
+            ),
           ],
         ),
       );
@@ -3263,7 +3698,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         child: TextButton.icon(
           onPressed: () => unawaited(_pickPauseDuration(context)),
           icon: const Icon(Icons.pause_rounded, size: 16),
-          label:  Text(AppLocalizations.of(context).emberShellPause),
+          label: Text(AppLocalizations.of(context).emberShellPause),
         ),
       ),
     );
@@ -3290,15 +3725,30 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                     color: Ember.orange,
                   ),
                   const SizedBox(width: 8),
-                  Text(AppLocalizations.of(context).emberShellPauseConnection, style: Ember.heading),
+                  Text(
+                    AppLocalizations.of(context).emberShellPauseConnection,
+                    style: Ember.heading,
+                  ),
                 ],
               ),
             ),
             for (final (label, dur) in [
-              (AppLocalizations.of(context).emberShellPauseFor5Minutes, const Duration(minutes: 5)),
-              (AppLocalizations.of(context).emberShellPauseFor15Minutes, const Duration(minutes: 15)),
-              (AppLocalizations.of(context).emberShellPauseFor30Minutes, const Duration(minutes: 30)),
-              (AppLocalizations.of(context).emberShellPauseFor1Hour, const Duration(hours: 1)),
+              (
+                AppLocalizations.of(context).emberShellPauseFor5Minutes,
+                const Duration(minutes: 5),
+              ),
+              (
+                AppLocalizations.of(context).emberShellPauseFor15Minutes,
+                const Duration(minutes: 15),
+              ),
+              (
+                AppLocalizations.of(context).emberShellPauseFor30Minutes,
+                const Duration(minutes: 30),
+              ),
+              (
+                AppLocalizations.of(context).emberShellPauseFor1Hour,
+                const Duration(hours: 1),
+              ),
             ])
               ListTile(
                 leading: const Icon(
@@ -3380,7 +3830,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           connected: state.connected,
           badge: code == null
               ? null
-              : AppLocalizations.of(context).emberShellExit((regionName(code).toUpperCase()).toString()),
+              : AppLocalizations.of(
+                  context,
+                ).emberShellExit((regionName(code).toUpperCase()).toString()),
         );
       case 3:
         final state = _lantern.state;
@@ -3389,7 +3841,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitLine.isEmpty
             ? null
-            : AppLocalizations.of(context).emberShellExit2((state.exitLine.toUpperCase()).toString());
+            : AppLocalizations.of(context)
+                  .emberShellExit2((state.exitLine.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3407,7 +3860,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitCountry.isEmpty
             ? null
-            : AppLocalizations.of(context).emberShellExit2((state.exitCountry.toUpperCase()).toString());
+            : AppLocalizations.of(
+                context,
+              ).emberShellExit2((state.exitCountry.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3445,7 +3900,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         final code = c.connected && loc.length == 2 ? loc : null;
         final badge = code == null
             ? null
-            : AppLocalizations.of(context).emberShellExit2(((t?['ip'] ?? '').isEmpty ? code : '${t!['ip']} • $code').toString());
+            : AppLocalizations.of(context).emberShellExit2(
+                ((t?['ip'] ?? '').isEmpty ? code : '${t!['ip']} • $code')
+                    .toString(),
+              );
         return (
           pins: <String>{},
           selected: code,
@@ -3461,7 +3919,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             : null;
         final badge = !state.connected || state.exitLine.isEmpty
             ? null
-            : AppLocalizations.of(context).emberShellExit2((state.exitLine.toUpperCase()).toString());
+            : AppLocalizations.of(context)
+                  .emberShellExit2((state.exitLine.toUpperCase()).toString());
         return (
           pins: <String>{},
           selected: code,
@@ -3576,7 +4035,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             ),
           ],
           microLine: on && test != null && test.ok && test.responseMs > 0
-              ? AppLocalizations.of(context).emberShellLatencyMsMozilla((latDigits(test.responseMs)).toString())
+              ? AppLocalizations.of(context).emberShellLatencyMsMozilla(
+                  (latDigits(test.responseMs)).toString(),
+                )
               : 'MOZILLA',
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
@@ -3607,7 +4068,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                     ? AppLocalizations.of(context).emberHomeConnected
                     : _xray.connecting
                     ? 'Connecting…'
-                    : AppLocalizations.of(context).emberShellConnectedNotAnswering)
+                    : AppLocalizations.of(context)
+                          .emberShellConnectedNotAnswering)
               : _xray.connecting
               ? 'Connecting…'
               : AppLocalizations.of(context).emberShellNotConnected,
@@ -3618,11 +4080,15 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             // beside a connected engine.
             (
               label: AppLocalizations.of(context).emberShellActiveConfig,
-              value: p?.displayName ?? (on ? AppLocalizations.of(context).emberLabelRunning : '—'),
+              value:
+                  p?.displayName ??
+                  (on ? AppLocalizations.of(context).emberLabelRunning : '—'),
             ),
             (
               label: AppLocalizations.of(context).emberShellExitIp,
-              value: on && showIp && exit != null && exit.ip.isNotEmpty ? exit.ip : '—',
+              value: on && showIp && exit != null && exit.ip.isNotEmpty
+                  ? exit.ip
+                  : '—',
             ),
             (label: 'UP', value: on ? fmtRate(_xray.upRate) : '—'),
             (label: 'DOWN', value: on ? fmtRate(_xray.downRate) : '—'),
@@ -3632,7 +4098,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           // possibly hours old — it is labelled as what it
           // is, not as the live session's latency.
           microLine: on && p != null && p.delayMs >= 0
-              ? AppLocalizations.of(context).emberShellLastTestMs((latDigits(p.delayMs)).toString(), (proto!.toUpperCase()).toString())
+              ? AppLocalizations.of(context).emberShellLastTestMs(
+                  (latDigits(p.delayMs)).toString(),
+                  (proto!.toUpperCase()).toString(),
+                )
               : (proto?.toUpperCase() ?? 'V2RAY'),
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
@@ -3730,7 +4199,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             (label: 'PROFILE', value: p?.name ?? '—'),
             (
               label: AppLocalizations.of(context).emberShellExitIp,
-              value: on && showIp && state.exitIp.isNotEmpty ? state.exitIp : '—',
+              value: on && showIp && state.exitIp.isNotEmpty
+                  ? state.exitIp
+                  : '—',
             ),
             (
               label: 'UP',
@@ -3766,15 +4237,23 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                     ? AppLocalizations.of(context).emberHomeConnected
                     : _xray.connecting
                     ? 'Connecting…'
-                    : AppLocalizations.of(context).emberShellConnectedNotAnswering)
+                    : AppLocalizations.of(context)
+                          .emberShellConnectedNotAnswering)
               : _xray.connecting
               ? 'Connecting…'
               : AppLocalizations.of(context).emberShellNotConnected,
           cells: [
-            (label: AppLocalizations.of(context).emberLabelConfig, value: wg?.displayName ?? (on ? AppLocalizations.of(context).emberLabelRunning : '—')),
+            (
+              label: AppLocalizations.of(context).emberLabelConfig,
+              value:
+                  wg?.displayName ??
+                  (on ? AppLocalizations.of(context).emberLabelRunning : '—'),
+            ),
             (
               label: AppLocalizations.of(context).emberShellExitIp,
-              value: on && showIp && exit != null && exit.ip.isNotEmpty ? exit.ip : '—',
+              value: on && showIp && exit != null && exit.ip.isNotEmpty
+                  ? exit.ip
+                  : '—',
             ),
             (label: 'UP', value: on ? fmtRate(_xray.upRate) : '—'),
             (label: 'DOWN', value: on ? fmtRate(_xray.downRate) : '—'),
@@ -3793,7 +4272,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           on: on,
           busy: busy,
           stateWord: on
-              ? AppLocalizations.of(context).emberShellConnectedVia((mode == 6 ? 'WARP' : 'MASQUE').toString())
+              ? AppLocalizations.of(context).emberShellConnectedVia(
+                  (mode == 6 ? 'WARP' : 'MASQUE').toString(),
+                )
               : busy
               ? (state.stageLabel.isNotEmpty ? state.stageLabel : 'Connecting…')
               : AppLocalizations.of(context).emberShellNotConnected,
@@ -3819,7 +4300,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           ],
           microLine: mode == 6
               ? 'WARP'
-              : AppLocalizations.of(context).emberShellMasque((c.options.protocol.toUpperCase()).toString()),
+              : AppLocalizations.of(context).emberShellMasque(
+                  (c.options.protocol.toUpperCase()).toString(),
+                ),
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
       case 8:
@@ -3848,20 +4331,16 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                   ? state.reqName
                   : AppLocalizations.of(context).emberShellBestAvailable,
             ),
-            (
-              label: 'UP',
-              value: state.running ? fmtRate(_ur.upRate) : '—',
-            ),
-            (
-              label: 'DOWN',
-              value: state.running ? fmtRate(_ur.downRate) : '—',
-            ),
+            (label: 'UP', value: state.running ? fmtRate(_ur.upRate) : '—'),
+            (label: 'DOWN', value: state.running ? fmtRate(_ur.downRate) : '—'),
           ],
           microLine: 'URNETWORK',
           onToggle: () => unawaited(_powerToggle(context, mode)),
         );
     }
-    throw StateError(AppLocalizations.of(context).emberShellUnknownMode((mode).toString()));
+    throw StateError(
+      AppLocalizations.of(context).emberShellUnknownMode((mode).toString()),
+    );
   }
 
   // --------------------------------------------------------------- build
@@ -3932,7 +4411,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                         color: Ember.orange,
                       ),
                       const SizedBox(width: 6),
-                      Text(AppLocalizations.of(context).emberShellBack, style: Ember.microLabelOrange),
+                      Text(
+                        AppLocalizations.of(context).emberShellBack,
+                        style: Ember.microLabelOrange,
+                      ),
                     ],
                   ),
                 ),
@@ -3940,7 +4422,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             ),
             const SizedBox(width: 10),
           ],
-           Text(
+          Text(
             AppLocalizations.of(context).emberShellEmber,
             style: TextStyle(
               fontSize: Ember.fontDisplay,
@@ -3975,7 +4457,9 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             children: [
               Text(
-                protectedNow ? 'PROTECTED' : AppLocalizations.of(context).emberShellNotProtected,
+                protectedNow
+                    ? 'PROTECTED'
+                    : AppLocalizations.of(context).emberShellNotProtected,
                 style: Ember.microLabel,
               ),
               // Fidelity repair (post-batch-3, widget_test):
@@ -3997,7 +4481,10 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                   onTap: () => setState(() => _tab = 2),
                   child: Padding(
                     padding: const EdgeInsets.only(top: 4),
-                    child: Text(AppLocalizations.of(context).emberShellAccount, style: Ember.microLabelOrange),
+                    child: Text(
+                      AppLocalizations.of(context).emberShellAccount,
+                      style: Ember.microLabelOrange,
+                    ),
                   ),
                 ),
             ],
@@ -4456,8 +4943,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                                   child: Material(
                                     color: Colors.transparent,
                                     child: InkWell(
-                                      onTap: () =>
-                                          unawaited(_runEmergency()),
+                                      onTap: () => unawaited(_runEmergency()),
                                       borderRadius: BorderRadius.circular(8),
                                       child: Padding(
                                         padding: const EdgeInsets.symmetric(
@@ -4474,7 +4960,8 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
                                             ),
                                             const SizedBox(width: 6),
                                             Text(
-                                              AppLocalizations.of(context).emberShellEmergencyConnect,
+                                              AppLocalizations.of(context)
+                                                  .emberShellEmergencyConnect,
                                               style: Ember.microLabelOrange,
                                             ),
                                           ],
@@ -4673,7 +5160,9 @@ class _ShellControlBar extends StatelessWidget {
       if (stateWord == AppLocalizations.of(context).emberShellNotConnected) {
         return AppLocalizations.of(context).emberHomeConnect;
       }
-      if (stateWord.startsWith(AppLocalizations.of(context).emberHomeConnected)) {
+      if (stateWord.startsWith(
+        AppLocalizations.of(context).emberHomeConnected,
+      )) {
         return AppLocalizations.of(context).emberShellDisconnect;
       }
     }
@@ -4745,87 +5234,87 @@ class _ShellControlBar extends StatelessWidget {
         const SizedBox(height: 8),
         Row(
           children: [
-        _roundButton(
-          icon: Icons.settings_rounded,
-          tooltip: AppLocalizations.of(context).navSettings,
-          onTap: onSettings,
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Material(
-            color: Colors.transparent,
-            child: InkWell(
-              onTap: busy ? null : onToggle,
-              borderRadius: BorderRadius.circular(999),
-              child: Container(
-                // Build 2147 (strict-audit F10): 46 -> 48,
-                // the sample's slim-pill height.
-                // Build 2148: the fill follows the state (see
-                // _pillConnected) — orange while a session is
-                // up, the hairline dark pill otherwise.
-                height: 48,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: _pillConnected(context) ? Ember.orange : null,
+            _roundButton(
+              icon: Icons.settings_rounded,
+              tooltip: AppLocalizations.of(context).navSettings,
+              onTap: onSettings,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: busy ? null : onToggle,
                   borderRadius: BorderRadius.circular(999),
-                  border: Border.all(
-                    color: _pillConnected(context)
-                        ? Ember.orange
-                        : const Color(0x40FFFFFF),
-                  ),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (busy) ...[
-                      SizedBox(
-                        width: 16,
-                        height: 16,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: _pillConnected(context)
-                              ? const Color(0xFF1A1206)
-                              : Ember.orange,
-                        ),
-                      ),
-                      const SizedBox(width: 10),
-                    ] else ...[
-                      Icon(
-                        Icons.power_settings_new_rounded,
-                        size: 16,
+                  child: Container(
+                    // Build 2147 (strict-audit F10): 46 -> 48,
+                    // the sample's slim-pill height.
+                    // Build 2148: the fill follows the state (see
+                    // _pillConnected) — orange while a session is
+                    // up, the hairline dark pill otherwise.
+                    height: 48,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: _pillConnected(context) ? Ember.orange : null,
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
                         color: _pillConnected(context)
-                            ? const Color(0xFF1A1206)
-                            : Ember.orange,
-                      ),
-                      const SizedBox(width: 10),
-                    ],
-                    Flexible(
-                      child: Text(
-                        _actionWord(context),
-                        style: TextStyle(
-                          fontSize: Ember.fontBody,
-                          fontWeight: FontWeight.w600,
-                          letterSpacing: 2,
-                          color: _pillConnected(context)
-                              ? const Color(0xFF1A1206)
-                              : MapUi.text,
-                        ),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
+                            ? Ember.orange
+                            : const Color(0x40FFFFFF),
                       ),
                     ),
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (busy) ...[
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _pillConnected(context)
+                                  ? const Color(0xFF1A1206)
+                                  : Ember.orange,
+                            ),
+                          ),
+                          const SizedBox(width: 10),
+                        ] else ...[
+                          Icon(
+                            Icons.power_settings_new_rounded,
+                            size: 16,
+                            color: _pillConnected(context)
+                                ? const Color(0xFF1A1206)
+                                : Ember.orange,
+                          ),
+                          const SizedBox(width: 10),
+                        ],
+                        Flexible(
+                          child: Text(
+                            _actionWord(context),
+                            style: TextStyle(
+                              fontSize: Ember.fontBody,
+                              fontWeight: FontWeight.w600,
+                              letterSpacing: 2,
+                              color: _pillConnected(context)
+                                  ? const Color(0xFF1A1206)
+                                  : MapUi.text,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
                 ),
               ),
             ),
-          ),
-        ),
-        const SizedBox(width: 10),
-        _roundButton(
-          icon: Icons.shield_rounded,
-          tooltip: AppLocalizations.of(context).locationsSection,
-          onTap: onServers,
-        ),
+            const SizedBox(width: 10),
+            _roundButton(
+              icon: Icons.shield_rounded,
+              tooltip: AppLocalizations.of(context).locationsSection,
+              onTap: onServers,
+            ),
           ],
         ),
       ],
@@ -4866,105 +5355,107 @@ class _ShellControlBar extends StatelessWidget {
           ),
         ),
         const SizedBox(height: 8),
-      Row(
-        children: [
-          _roundButton(
-            icon: Icons.settings_rounded,
-            tooltip: AppLocalizations.of(context).navSettings,
-            onTap: onSettings,
-          ),
-          const SizedBox(width: 10),
-          Expanded(
-            child: Material(
-              color: Colors.transparent,
-              child: InkWell(
-                onTap: busy ? null : onToggle,
-                borderRadius: BorderRadius.circular(999),
-                child: Container(
-                  height: 52,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                    // Build 2148 (see _pillConnected): the
-                    // pill used to be filled orange in EVERY
-                    // state — 'Not connected' rode the same
-                    // orange as 'Connected'. Now orange is
-                    // the connected state only; disconnected
-                    // and busy wear the neutral dark pill
-                    // (near-black fill, hairline rim), the
-                    // same treatment as the slim bar's.
-                    color: _pillConnected(context) ? Ember.orange : MapUi.card,
-                    borderRadius: BorderRadius.circular(999),
-                    border: _pillConnected(context)
-                        ? null
-                        : Border.all(color: const Color(0x40FFFFFF)),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      if (busy) ...[
-                        SizedBox(
-                          width: 16,
-                          height: 16,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
+        Row(
+          children: [
+            _roundButton(
+              icon: Icons.settings_rounded,
+              tooltip: AppLocalizations.of(context).navSettings,
+              onTap: onSettings,
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Material(
+                color: Colors.transparent,
+                child: InkWell(
+                  onTap: busy ? null : onToggle,
+                  borderRadius: BorderRadius.circular(999),
+                  child: Container(
+                    height: 52,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      // Build 2148 (see _pillConnected): the
+                      // pill used to be filled orange in EVERY
+                      // state — 'Not connected' rode the same
+                      // orange as 'Connected'. Now orange is
+                      // the connected state only; disconnected
+                      // and busy wear the neutral dark pill
+                      // (near-black fill, hairline rim), the
+                      // same treatment as the slim bar's.
+                      color: _pillConnected(context)
+                          ? Ember.orange
+                          : MapUi.card,
+                      borderRadius: BorderRadius.circular(999),
+                      border: _pillConnected(context)
+                          ? null
+                          : Border.all(color: const Color(0x40FFFFFF)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (busy) ...[
+                          SizedBox(
+                            width: 16,
+                            height: 16,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: _pillConnected(context)
+                                  ? const Color(0xFF1A1206)
+                                  : Ember.orange,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                        ] else ...[
+                          // Build 2144: the samples' power glyph
+                          // rides the pill beside the state word
+                          // (pro5-off centres the whole state on
+                          // this glyph); same icon the pre-reskin
+                          // power switch carried. Build 2148:
+                          // dark on the orange (connected) pill,
+                          // orange on the dark pill.
+                          Icon(
+                            Icons.power_settings_new_rounded,
+                            size: 18,
                             color: _pillConnected(context)
                                 ? const Color(0xFF1A1206)
                                 : Ember.orange,
                           ),
-                        ),
-                        const SizedBox(width: 8),
-                      ] else ...[
-                        // Build 2144: the samples' power glyph
-                        // rides the pill beside the state word
-                        // (pro5-off centres the whole state on
-                        // this glyph); same icon the pre-reskin
-                        // power switch carried. Build 2148:
-                        // dark on the orange (connected) pill,
-                        // orange on the dark pill.
-                        Icon(
-                          Icons.power_settings_new_rounded,
-                          size: 18,
-                          color: _pillConnected(context)
-                              ? const Color(0xFF1A1206)
-                              : Ember.orange,
-                        ),
-                        const SizedBox(width: 8),
-                      ],
-                      Flexible(
-                        child: Text(
-                          // Build 2149 (audit A48-01): the
-                          // action word, as the slim bar —
-                          // DISCONNECT on the connected pill,
-                          // not the state word 'Connected'.
-                          // Caveat words ('Connected — not
-                          // answering') still render verbatim
-                          // via _actionWord's fall-through.
-                          _actionWord(context),
-                          style: TextStyle(
-                            fontSize: Ember.fontTitle,
-                            fontWeight: FontWeight.w600,
-                            color: _pillConnected(context)
-                                ? const Color(0xFF1A1206)
-                                : MapUi.text,
+                          const SizedBox(width: 8),
+                        ],
+                        Flexible(
+                          child: Text(
+                            // Build 2149 (audit A48-01): the
+                            // action word, as the slim bar —
+                            // DISCONNECT on the connected pill,
+                            // not the state word 'Connected'.
+                            // Caveat words ('Connected — not
+                            // answering') still render verbatim
+                            // via _actionWord's fall-through.
+                            _actionWord(context),
+                            style: TextStyle(
+                              fontSize: Ember.fontTitle,
+                              fontWeight: FontWeight.w600,
+                              color: _pillConnected(context)
+                                  ? const Color(0xFF1A1206)
+                                  : MapUi.text,
+                            ),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
                           ),
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
                         ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-          const SizedBox(width: 10),
-          _roundButton(
-            icon: Icons.shield_rounded,
-            tooltip: AppLocalizations.of(context).locationsSection,
-            onTap: onServers,
-          ),
-        ],
-      ),
+            const SizedBox(width: 10),
+            _roundButton(
+              icon: Icons.shield_rounded,
+              tooltip: AppLocalizations.of(context).locationsSection,
+              onTap: onServers,
+            ),
+          ],
+        ),
       ],
     );
   }
@@ -4974,7 +5465,7 @@ class _ShellControlBar extends StatelessWidget {
 /// (home marker, exit pin and badge, arc). Pointer-transparent:
 /// it is pure decoration over the map.
 class _ActorsLayer extends StatefulWidget {
-   _ActorsLayer({
+  _ActorsLayer({
     required this.pins,
     required this.selected,
     required this.connected,
@@ -5070,8 +5561,7 @@ class _ActorsLayerState extends State<_ActorsLayer>
         selected: widget.selected,
         connected: widget.connected,
         homeLabel:
-            widget.homeLabel ??
-            AppLocalizations.of(context).emberShellHomeIran,
+            widget.homeLabel ?? AppLocalizations.of(context).emberShellHomeIran,
         exitBadge: widget.badge,
         pulseAnim: _pulse,
         filament: widget.filament,

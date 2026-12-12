@@ -527,6 +527,16 @@ class UrVpnService : VpnService() {
         underlyingWatch.start()
         when (intent?.action) {
             ACTION_STOP -> {
+                // Build 2190 (LC3-2): a shade Disconnect
+                // (no origin extra) during a DPI Lab run
+                // advances the shared stop sequence Dart
+                // watches — the stop lands, and the run
+                // cancels honestly instead of recording
+                // the post-stop network as verdicts. App
+                // and claim stops carry the origin extra.
+                if (intent.getStringExtra(EXTRA_STOP_ORIGIN) == null) {
+                    ConnectWidget.noteLabNotificationStop(this)
+                }
                 stopTunnel()
                 EngineClaim.release(this, EngineClaim.URNETWORK)
                 return START_NOT_STICKY
@@ -1327,6 +1337,7 @@ class UrVpnService : VpnService() {
 
     companion object {
         const val ACTION_START = "com.ralysnd.ember.URNETWORK_START"
+        private const val EXTRA_STOP_ORIGIN = "stopOrigin"
         const val ACTION_STOP = "com.ralysnd.ember.URNETWORK_STOP"
         private const val EXTRA_JWT = "jwt"
         private const val EXTRA_LOCATION_ID = "locationId"
@@ -1372,7 +1383,12 @@ class UrVpnService : VpnService() {
 
         fun stop(context: Context) {
             context.startService(
-                Intent(context, UrVpnService::class.java).apply { action = ACTION_STOP },
+                Intent(context, UrVpnService::class.java).apply {
+                    action = ACTION_STOP
+                    // Build 2190 (LC3-2): an app stop never
+                    // advances the Lab shade-stop sequence.
+                    putExtra(EXTRA_STOP_ORIGIN, "app")
+                },
             )
         }
     }

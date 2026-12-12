@@ -87,6 +87,32 @@ class XrayState {
   /// natively by any fresh start.
   final bool userStopped;
 
+  /// Build 2190 (LC2-2): the notification-stop sequence —
+  /// advanced ONLY by the Xray notification's Disconnect
+  /// entry point (the app's own stops carry an origin
+  /// extra and do not advance it), so the DPI Lab phase
+  /// can tell a user stop in its borrow/settle/restore
+  /// windows from its own internal stops. The AWG
+  /// precedent is [awgUserStopSeq].
+  final int xrayUserStopSeq;
+
+  /// Build 2190 (LC3-2): the shared other-engine shade-
+  /// stop sequence — advanced ONLY by a Psiphon/Lantern/
+  /// OpenVPN/UR notification Disconnect while the DPI
+  /// Lab marker is active (app/claim stops carry an
+  /// origin extra and never advance it), so a Lab run
+  /// can cancel honestly instead of recording the
+  /// post-stop network as strategy verdicts.
+  final int labUserStopSeq;
+
+  /// Build 2190 (LC4-1): the Bridge (:bridge libbox)
+  /// session holds the engine claim — its running state
+  /// was invisible in this sample, so no Dart path could
+  /// see its shade stop or refuse to borrow over it.
+  /// Claim evidence, not proof of life (a killed process
+  /// leaves the claim until the shell re-arbitrates).
+  final bool bridgeRunning;
+
   /// Build 2110 (wg-start diagnosis, defect 2): a tunnel is
   /// still REGISTERED with the WG Tunnel backend — the
   /// merged [running] flag flips false before the backend
@@ -128,6 +154,9 @@ class XrayState {
     this.killSwitchHeld = false,
     this.paused = false,
     this.userStopped = false,
+    this.xrayUserStopSeq = 0,
+    this.labUserStopSeq = 0,
+    this.bridgeRunning = false,
     this.awgTunnelPresent = false,
     this.verified = false,
   });
@@ -156,15 +185,30 @@ class XrayState {
     killSwitchHeld: killSwitchHeld,
     paused: paused,
     userStopped: userStopped,
+    xrayUserStopSeq: xrayUserStopSeq,
+    labUserStopSeq: labUserStopSeq,
+    bridgeRunning: bridgeRunning,
     awgTunnelPresent: awgTunnelPresent,
     verified: value,
   );
+
+  /// Build 2190 (LC4-2): the failed-sample shape — the
+  /// stop sequences are -1, never 0, so a failed state
+  /// read is distinguishable from a real sample whose
+  /// sequences happen to be 0. Every Lab comparison is
+  /// strictly-greater against a successful snapshot, so
+  /// this sample can neither false-cancel a run nor be
+  /// adopted as a snapshot a later real sample then
+  /// "advances" past.
   static const stopped = XrayState(
     running: false,
     name: '',
     sinceMs: 0,
     upBytes: 0,
     downBytes: 0,
+    awgUserStopSeq: -1,
+    xrayUserStopSeq: -1,
+    labUserStopSeq: -1,
   );
 }
 
@@ -194,10 +238,7 @@ class XrayPlatform {
     // that launched it.
     SystemUiFlight.begin();
     try {
-      await _channel.invokeMethod('shareText', {
-        'text': text,
-        'title': title,
-      });
+      await _channel.invokeMethod('shareText', {'text': text, 'title': title});
     } finally {
       SystemUiFlight.end();
     }
@@ -526,11 +567,14 @@ class XrayPlatform {
       awgRxBytes: (m['awgRxBytes'] as num?)?.toInt() ?? 0,
       awgTxBytes: (m['awgTxBytes'] as num?)?.toInt() ?? 0,
       awgProblemSeq: (m['awgProblemSeq'] as num?)?.toInt() ?? 0,
-      awgUserStopSeq: (m['awgUserStopSeq'] as num?)?.toInt() ?? 0,
+      awgUserStopSeq: (m['awgUserStopSeq'] as num?)?.toInt() ?? -1,
       rotationGen: (m['rotationGen'] as num?)?.toInt() ?? 0,
       killSwitchHeld: m['killSwitchHeld'] as bool? ?? false,
       paused: m['paused'] as bool? ?? false,
       userStopped: m['userStopped'] as bool? ?? false,
+      xrayUserStopSeq: (m['xrayUserStopSeq'] as num?)?.toInt() ?? -1,
+      labUserStopSeq: (m['labUserStopSeq'] as num?)?.toInt() ?? -1,
+      bridgeRunning: m['bridgeRunning'] as bool? ?? false,
       awgTunnelPresent: m['awgTunnelPresent'] as bool? ?? false,
     );
   }
@@ -641,12 +685,37 @@ class XrayPlatform {
   /// through the core and tries v6 literals after v4, so an
   /// IPv6-only exit no longer false-fails; OFF is exactly
   /// the 2189 A-only behaviour.
-  static Future<RealPathFetchResult?> realPathFetch({required String url, required int minBytes, required int timeoutMs, required int socksPort, String socksUser = '', String socksPass = '', bool ipv6Route = false}) async {
+  static Future<RealPathFetchResult?> realPathFetch({
+    required String url,
+    required int minBytes,
+    required int timeoutMs,
+    required int socksPort,
+    String socksUser = '',
+    String socksPass = '', bool ipv6Route = false}) async {
     try {
-      final m = await _channel.invokeMapMethod<String, dynamic>('xrayRealPathFetch', {'url': url, 'minBytes': minBytes, 'timeoutMs': timeoutMs, 'socksPort': socksPort, 'socksUser': socksUser, 'socksPass': socksPass, 'ipv6Route': ipv6Route});
+      final m = await _channel.invokeMapMethod<String, dynamic>(
+        'xrayRealPathFetch',
+        {
+          'url': url,
+          'minBytes': minBytes,
+          'timeoutMs': timeoutMs,
+          'socksPort': socksPort,
+          'socksUser': socksUser,
+          'socksPass': socksPass,
+          'ipv6Route': ipv6Route,
+        },
+      );
       if (m == null) return null;
-      return RealPathFetchResult(ok: (m['ok'] as num?)?.toInt() == 1, ms: (m['ms'] as num?)?.toInt() ?? -1, bytes: (m['bytes'] as num?)?.toInt() ?? 0, status: (m['status'] as num?)?.toInt() ?? -1, error: m['error'] is String ? m['error'] as String : '');
-    } catch (_) { return null; }
+      return RealPathFetchResult(
+        ok: (m['ok'] as num?)?.toInt() == 1,
+        ms: (m['ms'] as num?)?.toInt() ?? -1,
+        bytes: (m['bytes'] as num?)?.toInt() ?? 0,
+        status: (m['status'] as num?)?.toInt() ?? -1,
+        error: m['error'] is String ? m['error'] as String : '',
+      );
+    } catch (_) {
+      return null;
+    }
   }
 
   /// The real through-tunnel delay plus the exit identity
@@ -785,15 +854,12 @@ class XrayPlatform {
     int timeoutMs = 5000,
   }) async {
     try {
-      final m = await _channel.invokeMapMethod<String, dynamic>(
-        'xrayDnsPing',
-        {
-          'mode': 'config',
-          'config': testConfig,
-          'servers': servers,
-          'timeoutMs': timeoutMs,
-        },
-      );
+      final m = await _channel.invokeMapMethod<String, dynamic>('xrayDnsPing', {
+        'mode': 'config',
+        'config': testConfig,
+        'servers': servers,
+        'timeoutMs': timeoutMs,
+      });
       return _dnsPingResults(m, servers);
     } catch (_) {
       return {for (final s in servers) s: -1};
@@ -811,17 +877,14 @@ class XrayPlatform {
     int timeoutMs = 5000,
   }) async {
     try {
-      final m = await _channel.invokeMapMethod<String, dynamic>(
-        'xrayDnsPing',
-        {
-          'mode': 'port',
-          'socksPort': socksPort,
-          'socksUser': socksUser,
-          'socksPass': socksPass,
-          'servers': servers,
-          'timeoutMs': timeoutMs,
-        },
-      );
+      final m = await _channel.invokeMapMethod<String, dynamic>('xrayDnsPing', {
+        'mode': 'port',
+        'socksPort': socksPort,
+        'socksUser': socksUser,
+        'socksPass': socksPass,
+        'servers': servers,
+        'timeoutMs': timeoutMs,
+      });
       return _dnsPingResults(m, servers);
     } catch (_) {
       return {for (final s in servers) s: -1};
@@ -836,10 +899,11 @@ class XrayPlatform {
     int timeoutMs = 5000,
   }) async {
     try {
-      final m = await _channel.invokeMapMethod<String, dynamic>(
-        'xrayDnsPing',
-        {'mode': 'direct', 'servers': servers, 'timeoutMs': timeoutMs},
-      );
+      final m = await _channel.invokeMapMethod<String, dynamic>('xrayDnsPing', {
+        'mode': 'direct',
+        'servers': servers,
+        'timeoutMs': timeoutMs,
+      });
       return _dnsPingResults(m, servers);
     } catch (_) {
       return {for (final s in servers) s: -1};

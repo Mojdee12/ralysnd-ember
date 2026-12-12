@@ -45,6 +45,9 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="dpi_lab_running" />
+    <exclude domain="file" path="lab_user_stop_seq" />
+    <exclude domain="file" path="lab_user_stop_seq.lock" />
     <!-- Build 2181 (F9): the L3 bridge service's published state
          file — live operational state, never rides a backup. -->
     <exclude domain="file" path="bridge_state.json" />

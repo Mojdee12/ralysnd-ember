@@ -239,6 +239,23 @@ class CoreService : VpnService() {
 
     private fun onStartCommandGuarded(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            // Build 2190 (LC2-1): the notification's
+            // Disconnect stands down during a DPI Lab run
+            // (Dart-initiated stops call turnOff directly
+            // and are unaffected) — the session stays up
+            // and the action stays offered after the run.
+            if (ConnectWidget.dpiLabRunning(this)) {
+                // Build 2190 (LC3-5): never a silent dead
+                // action — open the app, where the same
+                // stop cancels the run honestly through
+                // the Dart gate.
+                CrashLog.breadcrumb(
+                    this,
+                    "mozilla:notification-stop-lab-stand-down",
+                )
+                ConnectWidget.openApp(this)
+                return START_STICKY
+            }
             turnOff(this)
             // Build 2116 (B7-1): a stopped engine releases
             // the VPN-slot claim.

@@ -67,6 +67,18 @@ void _mockBlockedProbes() {
         if (call.method == 'xrayMeasureDelayEx') {
           return {'ms': -1, 'ip': '', 'countryCode': ''};
         }
+        // Build 2190 (LC6-2): the native xrayState always
+        // carries the shade-stop sequences; a null reply
+        // reads as a failed sample (-1) and the per-probe
+        // check now cancels the run could-not-judge.
+        if (call.method == 'xrayState') {
+          return {
+            'running': false,
+            'xrayUserStopSeq': 0,
+            'labUserStopSeq': 0,
+            'awgUserStopSeq': 0,
+          };
+        }
         return null;
       });
 }
@@ -127,10 +139,10 @@ void main() {
       // bulk-written set (the set is one store, two doors).
       final some = all.first;
       await xray.setDpiLabCandidateExcluded(some, false);
-      expect(
-        xray.dpiLabSweepExcluded,
-        {'leftover-id', ...all.difference({some})},
-      );
+      expect(xray.dpiLabSweepExcluded, {
+        'leftover-id',
+        ...all.difference({some}),
+      });
     });
 
     test('a solo candidate the profile does not offer is refused', () async {
@@ -281,12 +293,12 @@ void main() {
         // on screen — the golden renders show the list
         // starting at ≈50% of the first screen).
         await tester.tap(find.text('Test only this').first);
+        await _pumpUntil(tester, () => xray.dpiLabSavedFor('p1').isNotEmpty);
+        // Let the run finish (the page returns to idle).
         await _pumpUntil(
           tester,
-          () => xray.dpiLabSavedFor('p1').isNotEmpty,
+          () => find.text('Run discovery').evaluate().isNotEmpty,
         );
-        // Let the run finish (the page returns to idle).
-        await _pumpUntil(tester, () => find.text('Run discovery').evaluate().isNotEmpty);
 
         // Exactly one candidate was probed and recorded.
         final book = xray.dpiLabSavedFor('p1');
@@ -299,83 +311,77 @@ void main() {
       },
     );
 
-    testWidgets(
-      'C2: a solo run of an UNTICKED candidate probes it, and its '
-      'no-traffic verdict is scoped — never a full-network claim',
-      (tester) async {
-        _device(tester);
-        final p = _profile();
-        final xray = _controller(p);
-        addTearDown(xray.dispose);
-        xray.settings.dpiLabEnabled = true;
-        final candidates = dpiLabCandidatesFor(p);
-        final target = candidates[1];
-        // The candidate starts UNTICKED — the primary solo
-        // use case: test the one strategy the sweep would
-        // skip, without re-ticking it.
-        xray.dpiLabSweepExcluded = {target.id};
-
-        await tester.pumpWidget(
-          _ground(DpiLabPage(xray: xray, initialProfileId: 'p1')),
-        );
-        await tester.pump();
-        await tester.pump(const Duration(milliseconds: 300));
-
-        // The second row's solo action (rows render in
-        // probe order).
-        await tester.tap(find.text('Test only this').at(1));
-        await _pumpUntil(
-          tester,
-          () => xray.dpiLabSavedFor('p1').isNotEmpty,
-        );
-        await _pumpUntil(
-          tester,
-          () => find.text('Run discovery').evaluate().isNotEmpty,
-        );
-
-        // Exactly the unticked candidate was probed, and
-        // the tick selection is untouched.
-        expect(xray.dpiLabSavedFor('p1').keys, [target.id]);
-        expect(xray.dpiLabSweepExcluded, {target.id});
-
-        // The journal's closing line is scoped to the solo
-        // probe — the full-network negative verdict must
-        // NOT appear (2168 adversarial Blocker fix).
-        final journal = xray.diagnostics.entries
-            .where((e) => e.source == 'dpilab')
-            .map((e) => e.text)
-            .toList();
-        expect(
-          journal.any(
-            (t) => t.contains('solo test') && t.contains('were not probed'),
-          ),
-          isTrue,
-          reason: journal.join(' | '),
-        );
-        expect(
-          journal.any(
-            (t) => t.contains('no strategy carried traffic on this network'),
-          ),
-          isFalse,
-          reason: journal.join(' | '),
-        );
-
-        // The page's no-winner card is scoped the same
-        // way: the solo wording shows, the full-network
-        // wording never does.
-        await tester.scrollUntilVisible(
-          find.text('This strategy carried no traffic'),
-          300,
-          scrollable: find.byType(Scrollable).first,
-        );
-        expect(find.text('This strategy carried no traffic'), findsOneWidget);
-        expect(find.text('No strategy carried traffic'), findsNothing);
-      },
-    );
-
-    testWidgets('the new controls are full-size targets too', (
+    testWidgets('C2: a solo run of an UNTICKED candidate probes it, and its '
+        'no-traffic verdict is scoped — never a full-network claim', (
       tester,
     ) async {
+      _device(tester);
+      final p = _profile();
+      final xray = _controller(p);
+      addTearDown(xray.dispose);
+      xray.settings.dpiLabEnabled = true;
+      final candidates = dpiLabCandidatesFor(p);
+      final target = candidates[1];
+      // The candidate starts UNTICKED — the primary solo
+      // use case: test the one strategy the sweep would
+      // skip, without re-ticking it.
+      xray.dpiLabSweepExcluded = {target.id};
+
+      await tester.pumpWidget(
+        _ground(DpiLabPage(xray: xray, initialProfileId: 'p1')),
+      );
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+
+      // The second row's solo action (rows render in
+      // probe order).
+      await tester.tap(find.text('Test only this').at(1));
+      await _pumpUntil(tester, () => xray.dpiLabSavedFor('p1').isNotEmpty);
+      await _pumpUntil(
+        tester,
+        () => find.text('Run discovery').evaluate().isNotEmpty,
+      );
+
+      // Exactly the unticked candidate was probed, and
+      // the tick selection is untouched.
+      expect(xray.dpiLabSavedFor('p1').keys, [target.id]);
+      expect(xray.dpiLabSweepExcluded, {target.id});
+
+      // The journal's closing line is scoped to the solo
+      // probe — the full-network negative verdict must
+      // NOT appear (2168 adversarial Blocker fix).
+      final journal = xray.diagnostics.entries
+          .where((e) => e.source == 'dpilab')
+          .map((e) => e.text)
+          .toList();
+      expect(
+        journal.any(
+          (t) => t.contains('solo test') && t.contains('were not probed'),
+        ),
+        isTrue,
+        reason: journal.join(' | '),
+      );
+      expect(
+        journal.any(
+          (t) => t.contains('no strategy carried traffic on this network'),
+        ),
+        isFalse,
+        reason: journal.join(' | '),
+      );
+
+      // The page's no-winner card is scoped the same
+      // way: the solo wording shows, the full-network
+      // wording never does.
+      await tester.scrollUntilVisible(
+        find.text('This strategy carried no traffic'),
+        300,
+        scrollable: find.byType(Scrollable).first,
+      );
+      expect(find.text('This strategy carried no traffic'), findsOneWidget);
+      expect(find.text('No strategy carried traffic'), findsNothing);
+    });
+
+    testWidgets('the new controls are full-size targets too', (tester) async {
       _device(tester);
       final p = _profile();
       final xray = _controller(p);
@@ -427,6 +433,14 @@ void main() {
             if (call.method == 'xrayMeasureDelayEx') {
               await Future<void>.delayed(const Duration(milliseconds: 400));
               return {'ms': -1, 'ip': '', 'countryCode': ''};
+            }
+            if (call.method == 'xrayState') {
+              return {
+                'running': false,
+                'xrayUserStopSeq': 0,
+                'labUserStopSeq': 0,
+                'awgUserStopSeq': 0,
+              };
             }
             return null;
           });

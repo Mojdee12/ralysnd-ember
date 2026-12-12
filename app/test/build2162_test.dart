@@ -210,7 +210,12 @@ void main() {
       expect(tick.contains('Timer('), isFalse);
       expect(tick.contains('priorityEarlierMembers('), isTrue);
       expect(tick.contains('await testDelay(member);'), isTrue);
-      expect(tick.contains('switchServer(member)'), isTrue);
+      // PIN UPDATED by build 2190: the recovery switch is an
+      // automatic origin now (stands down during a Lab run).
+      expect(
+        tick.contains('switchServer(member, automatic: true)'),
+        isTrue,
+      );
       // The sidecar-busy caveat is stated in the code.
       expect(tick.contains('sidecar-busy'), isTrue);
       // The walk uses list order only in priority mode, and

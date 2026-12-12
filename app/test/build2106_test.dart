@@ -102,7 +102,18 @@ void main() {
       expect(walk, contains('awgFailureWasSilence = !_awgProofDied'));
       // The proof-failure stop is a walk step, not a session
       // end — the deferred chain exit survives it.
-      expect(walk, contains('await disconnect(consumeChainExit: false)'));
+      // PIN UPDATED by build 2190: the walk stop also
+      // carries the Lab internal-stop token, split across
+      // lines; consumeChainExit: false stands.
+      expect(
+        walk,
+        contains(
+          'await disconnect(\n'
+          '            consumeChainExit: false,\n'
+          '            labInternalStopToken: labInternalStopToken,\n'
+          '          );',
+        ),
+      );
     });
 
     test('_connectAwg itself still has NO gate (pin)', () {
@@ -158,7 +169,12 @@ void main() {
         'Future<bool> _connectAwg',
       );
       final snapAt = walk.indexOf('final userStopSeqBefore = state.awgUserStopSeq;');
-      final stopAt = walk.indexOf('await disconnect(consumeChainExit: false)');
+      final stopAt = walk.indexOf(
+        'await disconnect(\n'
+          '            consumeChainExit: false,\n'
+          '            labInternalStopToken: labInternalStopToken,\n'
+          '          );',
+      );
       final checkAt = walk.indexOf('state.awgUserStopSeq != userStopSeqBefore');
       expect(snapAt, greaterThanOrEqualTo(0));
       expect(stopAt, greaterThan(snapAt));

@@ -152,7 +152,7 @@ void main() {
   group('build 2151 — item C: the switch no longer triples', () {
     String switchBody() {
       final ctrl = dartSrc('xray/xray_controller.dart');
-      final sw = ctrl.indexOf('Future<bool> switchServer(Profile next)');
+      final sw = ctrl.indexOf('Future<bool> switchServer(Profile next, {bool automatic = false})');
       expect(sw, greaterThan(0));
       final end = ctrl.indexOf('\n  Future<', sw + 10);
       return ctrl.substring(sw, end < 0 ? sw + 16000 : end);

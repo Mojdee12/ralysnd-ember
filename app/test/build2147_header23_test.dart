@@ -137,7 +137,16 @@ void main() {
     // PIN UPDATED by build 2167 (WS4): 'BACK' is localized
     // now — the header reads it from the ARB key
     // emberShellBack (en text preserved: 'BACK').
-    expect(homeHeader, contains('Text(AppLocalizations.of(context).emberShellBack'));
+    // PIN UPDATED by build 2190: formatter split the
+    // Text call; same localized BACK label.
+    expect(
+      homeHeader,
+      contains(
+        'Text(\n'
+        '                        AppLocalizations.of(context)'
+        '.emberShellBack,',
+      ),
+    );
     expect(homeHeader, contains('setState(() => _tab = 0)'));
   });
 

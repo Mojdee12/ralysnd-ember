@@ -367,10 +367,19 @@ void main() {
     test('connect() tries the bridge before the WG fallback', () {
       final src = _dart('xray/xray_controller.dart');
       final method = src.substring(
-        src.indexOf('Future<void> connect({bool groupWalk = false})'),
+        src.indexOf('Future<void> connect({\n    bool groupWalk = false,\n    bool labRestoreDial = false,\n    Object? labInternalStopToken,\n  })'),
       );
       final bridgeAt = method.indexOf('if (await _connectBridge(p)) return;');
-      final wgAt = method.indexOf('await connectWireGuardWithFallback(p);');
+      // PIN UPDATED by build 2190: the WG fallback call
+      // carries the Lab restore/token arguments, split
+      // across lines; bridge-before-WG order stands.
+      final wgAt = method.indexOf(
+        'await connectWireGuardWithFallback(\n'
+        '        p,\n'
+        '        labRestoreDial: labRestoreDial,\n'
+        '        labInternalStopToken: labInternalStopToken,\n'
+        '      );',
+      );
       expect(bridgeAt, isNot(-1));
       expect(wgAt, isNot(-1));
       expect(bridgeAt, lessThan(wgAt));

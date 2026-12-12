@@ -38,6 +38,17 @@ class BridgeState {
   final int upBytes;
   final int downBytes;
 
+  /// Build 2190 (LC6-1): the published session's name and
+  /// kind ('wireguard' / 'tailscale') and whether the
+  /// kill-switch hold owns the TUN — the native snapshot
+  /// always carried them; Dart now reads them so claim
+  /// re-arbitration after a process restart can re-adopt
+  /// a Bridge session it never saw connect (kind names
+  /// its section) instead of clearing its claim blind.
+  final String name;
+  final String kind;
+  final bool killSwitchHeld;
+
   const BridgeState({
     this.available = false,
     this.running = false,
@@ -48,6 +59,9 @@ class BridgeState {
     this.trafficProven = false,
     this.upBytes = 0,
     this.downBytes = 0,
+    this.name = '',
+    this.kind = '',
+    this.killSwitchHeld = false,
   });
 }
 
@@ -63,6 +77,9 @@ BridgeState _stateFrom(Map<String, dynamic>? m) {
     trafficProven: m['trafficProven'] as bool? ?? false,
     upBytes: m['upBytes'] as int? ?? 0,
     downBytes: m['downBytes'] as int? ?? 0,
+    name: m['name'] as String? ?? '',
+    kind: m['kind'] as String? ?? '',
+    killSwitchHeld: m['killSwitchHeld'] as bool? ?? false,
   );
 }
 
@@ -84,6 +101,9 @@ BridgeState _withStartError(BridgeState s, String startError) {
     trafficProven: s.trafficProven,
     upBytes: s.upBytes,
     downBytes: s.downBytes,
+    name: s.name,
+    kind: s.kind,
+    killSwitchHeld: s.killSwitchHeld,
   );
 }
 

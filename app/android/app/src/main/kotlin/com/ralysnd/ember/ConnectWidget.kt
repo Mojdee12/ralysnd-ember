@@ -12,6 +12,7 @@ import android.net.NetworkCapabilities
 import android.net.VpnService
 import android.util.Log
 import android.widget.RemoteViews
+import java.io.File
 
 /**
  * The home-screen widget: one round button showing the
@@ -49,6 +50,13 @@ class ConnectWidget : AppWidgetProvider() {
                 // App lock set: the tap only opens the app —
                 // the PIN gates any connect (feature 5).
                 appLockEnabled(context) -> openApp(context)
+                // Build 2190 (LC2-1): a DPI Lab run is
+                // active — the tap opens the app instead of
+                // landing a Mozilla start/stop mid-run
+                // (this entry never reaches Dart). In the
+                // app, a connect/stop cancels the run
+                // honestly through the Dart gate.
+                dpiLabRunning(context) -> openApp(context)
                 CoreService.on -> CoreService.turnOff(context)
                 // Another engine holds the tunnel: never
                 // start Mozilla over it (arbitration) — the
@@ -72,13 +80,8 @@ class ConnectWidget : AppWidgetProvider() {
             updateAll(context)
         }
 
-        private fun openApp(context: Context) {
-            try {
-                context.startActivity(appIntent(context).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            } catch (e: Exception) {
-                Log.w(TAG, "opening the app failed", e)
-            }
-        }
+        private fun openApp(context: Context) =
+            ConnectWidget.openApp(context)
     }
 
     /** What the button shows; [needsApp]: a tap opens the app (no VPN permission). */
@@ -116,6 +119,179 @@ class ConnectWidget : AppWidgetProvider() {
         fun appLockEnabled(context: Context): Boolean =
             context.getSharedPreferences("ember_widget", Context.MODE_PRIVATE)
                 .getBoolean("lock_enabled", false)
+
+        // Build 2190 (LC4-1): the Lab marker and the
+        // shade-stop sequence live in FILES in filesDir,
+        // the EngineClaim precedent — Psiphon, Lantern,
+        // URnetwork and Bridge run in their own processes
+        // (:psiphon/:lantern/:urnetwork/:bridge in the
+        // manifest), so an in-memory counter (LC3-2's
+        // shape) advanced a copy MainActivity never read,
+        // and a SharedPreferences marker read could serve
+        // that process's stale cache. A file is read fresh
+        // by every process; AtomicFile writes never tear.
+        private const val LAB_MARKER_FILE = "dpi_lab_running"
+        private const val LAB_STOP_SEQ_FILE = "lab_user_stop_seq"
+
+        private fun labMarkerFile(context: Context) =
+            File(context.filesDir, LAB_MARKER_FILE)
+
+        private fun labStopSeqFile(context: Context) =
+            File(context.filesDir, LAB_STOP_SEQ_FILE)
+
+        /**
+         * Build 2190 (LC2-1): the DPI Lab marker Dart
+         * maintains (channel "setDpiLabRunning" in
+         * MainActivity, written by [setDpiLabRunning]).
+         * A marker older than 30 minutes is stale
+         * (process killed mid-run; the shell also clears
+         * it at start) and no longer gates.
+         * Build 2190 (LC3-5): the age is bounded on BOTH
+         * sides — a future timestamp (clock rollback)
+         * is stale too, never a gate that outlives the
+         * 30 minutes by the size of the rollback.
+         * Build 2190 (LC4-1): read from the marker file
+         * fresh on every call — no per-process cache can
+         * hide a marker set after this process started.
+         * The file holds the set/heartbeat timestamp in
+         * ms, or 0 when no run is active.
+         */
+        fun dpiLabRunning(context: Context): Boolean {
+            val at = try {
+                val f = labMarkerFile(context)
+                if (f.exists()) {
+                    f.readText().trim().toLongOrNull() ?: 0L
+                } else {
+                    0L
+                }
+            } catch (e: Exception) {
+                0L
+            }
+            if (at == 0L) return false
+            val ageMs = System.currentTimeMillis() - at
+            return ageMs in 0 until 30 * 60 * 1000L
+        }
+
+        /**
+         * Build 2190 (LC4-1): writes the Lab marker —
+         * the file is the cross-process authority every
+         * engine process reads; the SharedPreferences
+         * pair is kept beside it for the main-process
+         * readers that predate the file. Never throws:
+         * a failed marker write must not break the
+         * channel call that carries it.
+         */
+        fun setDpiLabRunning(context: Context, on: Boolean) {
+            val now = System.currentTimeMillis()
+            try {
+                AtomicFile.writeText(
+                    labMarkerFile(context),
+                    if (on) now.toString() else "0",
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "writing the Lab marker failed", e)
+            }
+            context.getSharedPreferences(
+                "ember_widget", Context.MODE_PRIVATE,
+            ).edit()
+                .putBoolean("dpi_lab_running", on)
+                .putLong("dpi_lab_running_at", now)
+                .apply()
+        }
+
+        /**
+         * Build 2190 (LC3-2): the shared other-engine
+         * shade-stop sequence. A Psiphon/Lantern/OpenVPN/
+         * UR/Bridge notification Disconnect (no origin
+         * extra; app and claim-displacement stops carry
+         * one) advances it ONLY while the Lab marker is
+         * active — Dart snapshots it at run start and
+         * cancels the run honestly when it advances,
+         * instead of recording the post-stop network as
+         * verdicts. Reported in xrayState (MainActivity).
+         * Build 2190 (LC4-1): file-based and monotonic
+         * across processes (see LAB_MARKER_FILE above);
+         * the increment runs under the EngineClaim
+         * two-level lock shape (in-process monitor plus
+         * a FileLock on a sibling lock file) so two
+         * engine processes noting at once cannot lose
+         * an advance. A failed/corrupt read reports -1
+         * (LC4-2) — distinguishable from a real 0, so
+         * Dart never reads it as an advance.
+         */
+        private val labStopSeqMonitor = Any()
+
+        fun labUserStopSeq(context: Context): Long = try {
+            val f = labStopSeqFile(context)
+            if (f.exists()) {
+                f.readText().trim().toLongOrNull() ?: -1L
+            } else {
+                0L
+            }
+        } catch (e: Exception) {
+            -1L
+        }
+
+        fun noteLabNotificationStop(context: Context) {
+            if (!dpiLabRunning(context)) return
+            try {
+                synchronized(labStopSeqMonitor) {
+                    val lockFile = File(
+                        context.filesDir,
+                        "$LAB_STOP_SEQ_FILE.lock",
+                    )
+                    java.io.RandomAccessFile(lockFile, "rw")
+                        .use { raf ->
+                            val lock = try {
+                                raf.channel.lock()
+                            } catch (e: Exception) {
+                                // Fail open like EngineClaim:
+                                // the increment proceeds
+                                // unguarded rather than not
+                                // landing at all.
+                                null
+                            }
+                            try {
+                                val next =
+                                    labUserStopSeq(context)
+                                        .coerceAtLeast(0L) + 1L
+                                AtomicFile.writeText(
+                                    labStopSeqFile(context),
+                                    next.toString(),
+                                )
+                            } finally {
+                                try {
+                                    lock?.release()
+                                } catch (e: Exception) {
+                                    // Released by the
+                                    // channel close anyway.
+                                }
+                            }
+                        }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "noting a Lab shade stop failed", e)
+            }
+        }
+
+        /**
+         * Build 2190 (LC3-5): a notification action that
+         * stands down for a Lab run (Mozilla Disconnect,
+         * Xray Resume) opens the app instead of silently
+         * doing nothing — in the app the same action
+         * cancels the run honestly through the Dart gate,
+         * so the tap is never a dead button.
+         */
+        fun openApp(context: Context) {
+            try {
+                context.startActivity(
+                    appIntent(context)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                )
+            } catch (e: Exception) {
+                Log.w(TAG, "opening the app failed", e)
+            }
+        }
 
         /**
          * Shows the current state on every widget. Cheap when nothing

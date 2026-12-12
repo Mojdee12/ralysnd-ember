@@ -326,7 +326,35 @@ class _DpiLabPageState extends State<DpiLabPage> {
           // leaves a complete result set (iteration 4).
           // Build 2120: completeness is judged against the
           // run's own ticked subset, not the full list.
-          _stoppedRun = _stop && results.length < _runOrder.length;
+          // Build 2190: a user connect cancelling the run
+          // is a stopped run too — the untested strategies
+          // are not-run, never failed. LC-6: a cancel
+          // during the final real check keeps the full
+          // result count with an unverified (never-ran)
+          // grade — that is a stopped run too, not a
+          // complete one.
+          // LC2-6: a begin-abort/begin-failed phase is
+          // incomplete too — unverified grades from a
+          // phase that never opened must not read as a
+          // completed run.
+          // LC3-3: derived from the grades too — a begin
+          // throw or every check could-not-run leaves
+          // unverified grades with no winner and no
+          // refused flag; that run is not complete either.
+          _stoppedRun =
+              ((_stop ||
+                      xray.dpiLabRunCancelledByConnect ||
+                      xray.dpiLabRealPhaseRefused) &&
+                  (results.length < _runOrder.length ||
+                      results.any(
+                        (r) => r.verdict == DpiLabVerdict.unverified,
+                      ))) ||
+              (results.any(
+                    (r) => r.verdict == DpiLabVerdict.unverified,
+                  ) &&
+                  !results.any(
+                    (r) => r.verdict == DpiLabVerdict.works,
+                  ));
         });
         // An empty result set means either the user stopped
         // before the first probe landed, or the controller

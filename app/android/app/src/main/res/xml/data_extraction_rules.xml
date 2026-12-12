@@ -29,6 +29,9 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="dpi_lab_running" />
+    <exclude domain="file" path="lab_user_stop_seq" />
+    <exclude domain="file" path="lab_user_stop_seq.lock" />
     <exclude domain="file" path="bridge_state.json" />
     <exclude domain="file" path="bridge/" />
     <exclude domain="file" path="psiphonbox/" />
@@ -63,6 +66,9 @@
     <exclude domain="file" path="crash.log.old" />
     <exclude domain="file" path="engine_claim" />
     <exclude domain="file" path="engine_claim.lock" />
+    <exclude domain="file" path="dpi_lab_running" />
+    <exclude domain="file" path="lab_user_stop_seq" />
+    <exclude domain="file" path="lab_user_stop_seq.lock" />
     <exclude domain="file" path="bridge_state.json" />
     <exclude domain="file" path="bridge/" />
     <exclude domain="file" path="psiphonbox/" />

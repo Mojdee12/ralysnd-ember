@@ -28,6 +28,11 @@ class QuickTile : TileService() {
             // ConnectWidget, so the tile started (and
             // stopped) the VPN behind the PIN.
             openApp()
+        } else if (ConnectWidget.dpiLabRunning(this)) {
+            // Build 2190 (LC2-1): a DPI Lab run is active —
+            // open the app instead of landing a Mozilla
+            // start/stop mid-run (never reaches Dart).
+            openApp()
         } else if (CoreService.on) {
             CoreService.turnOff(this)
         } else if (anotherEngineUp()) {

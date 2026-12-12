@@ -356,12 +356,20 @@ object EngineClaim {
             LANTERN -> stopByIntent(
                 context,
                 Intent(context, LanternVpnService::class.java)
-                    .setAction(LanternVpnService.ACTION_STOP),
+                    .setAction(LanternVpnService.ACTION_STOP)
+                    // Build 2190 (LC3-2): a displacement is
+                    // not a shade stop — never advances
+                    // the Lab stop sequence.
+                    .putExtra("stopOrigin", "app"),
             )
             OPENVPN -> stopByIntent(
                 context,
                 Intent(context, OpenVpnService::class.java)
-                    .setAction(OpenVpnService.ACTION_STOP),
+                    .setAction(OpenVpnService.ACTION_STOP)
+                    // Build 2190 (LC3-2): a displacement is
+                    // not a shade stop — never advances
+                    // the Lab stop sequence.
+                    .putExtra("stopOrigin", "app"),
             )
             PSIPHON -> stopByIntent(
                 context,
@@ -383,12 +391,17 @@ object EngineClaim {
             URNETWORK -> stopByIntent(
                 context,
                 Intent(context, UrVpnService::class.java)
-                    .setAction(UrVpnService.ACTION_STOP),
+                    .setAction(UrVpnService.ACTION_STOP)
+                    // Build 2190 (LC3-2): a displacement is
+                    // not a shade stop — never advances
+                    // the Lab stop sequence.
+                    .putExtra("stopOrigin", "app"),
             )
             BRIDGE -> stopByIntent(
                 context,
                 Intent(context, BridgeVpnService::class.java)
-                    .setAction(BridgeVpnService.ACTION_STOP),
+                    .setAction(BridgeVpnService.ACTION_STOP)
+                    .putExtra("stopOrigin", "app"),
             )
         }
     }

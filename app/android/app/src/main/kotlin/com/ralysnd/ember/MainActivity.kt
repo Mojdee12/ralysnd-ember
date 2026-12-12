@@ -647,6 +647,19 @@ class MainActivity : FlutterActivity() {
                         .edit().putBoolean("lock_enabled", on).apply()
                     result.success(null)
                 }
+                // Build 2190 (LC2-1): the DPI Lab marker the
+                // widget / QS tile / notification Resume
+                // gate on (ConnectWidget.dpiLabRunning).
+                // Build 2190 (LC4-1): written through
+                // ConnectWidget so the marker file — the
+                // copy the :psiphon/:lantern/:urnetwork/
+                // :bridge processes read fresh — is the
+                // one that lands.
+                "setDpiLabRunning" -> {
+                    val on = call.argument<Boolean>("on") ?: false
+                    ConnectWidget.setDpiLabRunning(this, on)
+                    result.success(null)
+                }
                 "setSecureFlag" -> {
                     // Build 2095 (whole-app journey audit
                     // #45): FLAG_SECURE while the lock page or
@@ -1105,6 +1118,34 @@ class MainActivity : FlutterActivity() {
                         // ends the reconnect expectation
                         // instead of resurrecting the session.
                         "userStopped" to XrayVpnService.userStopped,
+                        // Build 2190 (LC2-2): notification-stop
+                        // sequence (see XrayVpnService).
+                        "xrayUserStopSeq" to
+                            XrayVpnService.userStopSeq,
+                        // Build 2190 (LC3-2): shared other-
+                        // engine shade-stop sequence (see
+                        // ConnectWidget). Build 2190
+                        // (LC4-1): read from its file, so a
+                        // shade stop noted in the
+                        // :psiphon/:lantern/:urnetwork/
+                        // :bridge process is visible here.
+                        "labUserStopSeq" to
+                            ConnectWidget.labUserStopSeq(this),
+                        // Build 2190 (LC4-1): Bridge running
+                        // visibility — the :bridge session
+                        // was invisible in this state (no
+                        // expectation-flag path covered its
+                        // shade stop). The engine claim is
+                        // the cross-process evidence: the
+                        // bridge claims it on start and
+                        // releases it on stop, in its own
+                        // process. Evidence, not proof of
+                        // life (EngineClaim's own rule): a
+                        // killed process leaves it behind
+                        // until the shell re-arbitrates.
+                        "bridgeRunning" to
+                            (EngineClaim.owner(this) ==
+                                EngineClaim.BRIDGE),
                         // Build 2110 (wg-start diagnosis,
                         // defect 2): a tunnel is still
                         // registered with the WG Tunnel

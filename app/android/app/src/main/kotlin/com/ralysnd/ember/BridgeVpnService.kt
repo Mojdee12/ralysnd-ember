@@ -80,6 +80,7 @@ class BridgeVpnService : VpnService() {
         const val TAG = "BridgeVpnService"
         const val ACTION_START = "com.ralysnd.ember.BRIDGE_START"
         const val ACTION_STOP = "com.ralysnd.ember.BRIDGE_STOP"
+        private const val EXTRA_STOP_ORIGIN = "stopOrigin"
         const val EXTRA_CONFIG_JSON = "config_json"
         const val EXTRA_NAME = "name"
         const val EXTRA_KIND = "kind"
@@ -128,6 +129,9 @@ class BridgeVpnService : VpnService() {
         fun stop(context: Context) {
             val intent = Intent(context, BridgeVpnService::class.java)
                 .setAction(ACTION_STOP)
+                // Build 2190 (LC3-2): an app stop never
+                // advances the Lab shade-stop sequence.
+                .putExtra(EXTRA_STOP_ORIGIN, "app")
             context.startService(intent)
         }
 
@@ -385,7 +389,18 @@ class BridgeVpnService : VpnService() {
                 sessionKillSwitch = intent.getBooleanExtra(EXTRA_KILL_SWITCH, false)
                 startBridge(config)
             }
-            ACTION_STOP -> stopBridge()
+            ACTION_STOP -> {
+                // Build 2190 (LC3-2): a shade Disconnect
+                // (no origin extra) during a DPI Lab run
+                // advances the shared stop sequence Dart
+                // watches — the stop lands, and the run
+                // cancels honestly instead of recording
+                // the post-stop network as verdicts.
+                if (intent.getStringExtra(EXTRA_STOP_ORIGIN) == null) {
+                    ConnectWidget.noteLabNotificationStop(this)
+                }
+                stopBridge()
+            }
         }
         return START_STICKY
     }
