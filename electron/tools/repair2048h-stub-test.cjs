@@ -324,6 +324,16 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
     const ZAPRET_STRATEGIES = [{ id: 'zap-split', label: 'SNI split' }, { id: 'zap-fake', label: 'Fake first packet' }];
     const scanSeq = [];
     const BYEDPI = { running: false, strategy: null, socksPort: 20864, hopOwned: false,
+      /* BUILD 2067 ADV7-4 harness carry: scan flag + hopInUse
+       * mirror the real controller's shape. */
+      _dpiScanActive: false, _hopShared: false,
+      get hopInUse() { return this.hopOwned || this._hopShared; },
+      beginDpiScan() {
+        if (this._dpiScanActive) throw new Error('A DPI strategy scan is already running.');
+        if (this.hopInUse) throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
+        this._dpiScanActive = true;
+      },
+      endDpiScan() { this._dpiScanActive = false; },
       async start(id) { scanSeq.push('start:' + id); this.running = true; this.strategy = id; },
       async stop() { scanSeq.push('stop'); this.running = false; this.strategy = null; },
       async stopVerified() { await this.stop(); return true; } };

@@ -3730,23 +3730,54 @@ async function pingProfileInto(p, el) {
   if (r.ok) { p.ping = r.ms; await persistProfiles(); }
   setTimeout(() => { el.textContent = old; }, 4000);
 }
+/* BUILD 2067 fix ADV7-3 (adversarial round-7 Medium): cycles
+ * are serialized on one chain (the killSwitchCall shape) —
+ * a second tap recomputes from the first tap's landed pick
+ * instead of both computing the same next — and each tap
+ * captures its cycle guard synchronously, before queueing,
+ * so a connect/disconnect landing while it waits or while
+ * its reads hold makes it settle as an honest no-op below
+ * instead of switching the server under the newer session.
+ * The stored chain swallows each link's outcome so one
+ * refused/failed cycle never kills later taps; the tap's
+ * own promise still carries its error to the row's toast. */
+let lanternCycleChain = Promise.resolve();
 async function cycleLanternServer(valEl) {
-  const servers = await CTRLS.lantern.servers();
-  const list = Array.isArray(servers) ? servers : (servers && (servers.servers || servers.data)) || [];
-  if (!list.length) throw new Error('The Lantern daemon returned no servers.');
-  const sel = await CTRLS.lantern.selected().catch(() => null);
-  const curId = sel && (sel.id || sel.serverId);
-  const idx = list.findIndex(s => (s.id || s.serverId) === curId);
-  const next = list[(idx + 1) % list.length];
-  /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
-   * cycle pick is a mutating daemon POST and must be
-   * settlement-tracked like the connect-path pick — issued
-   * directly it landed under a newer session and switched
-   * its server. selectServer registers it, so a reconnect
-   * gates on its settlement. No state guard: tracking is
-   * the fix, and cycling while connected keeps working. */
-  await CTRLS.lantern.selectServer(next.id || next.serverId);
-  if (valEl) valEl.innerHTML = esc(next.name || next.id || 'Selected') + ' <span class="chev">›</span>';
+  const guard = CTRLS.lantern.cycleGuard();
+  const run = async () => {
+    const servers = await CTRLS.lantern.servers();
+    const list = Array.isArray(servers) ? servers : (servers && (servers.servers || servers.data)) || [];
+    if (!list.length) throw new Error('The Lantern daemon returned no servers.');
+    const sel = await CTRLS.lantern.selected().catch(() => null);
+    const curId = sel && (sel.id || sel.serverId);
+    const idx = list.findIndex(s => (s.id || s.serverId) === curId);
+    const next = list[(idx + 1) % list.length];
+    /* ADV7-3 guard at issue: recheck gen+word in the same
+     * synchronous block that issues the tracked POST (no
+     * await between), so the computation above can never
+     * land under a session that started, finished
+     * starting, or was adopted after the tap. A stale tap
+     * issues nothing and paints nothing — the row keeps
+     * showing the session's real server. */
+    if (CTRLS.lantern.cycleGuardStale(guard)) {
+      const e = new Error('Lantern server selection unchanged — Lantern connected, disconnected, or changed state while the server list was loading. Tap again to cycle from the current state.');
+      e.cancelled = true;
+      throw e;
+    }
+    /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
+     * cycle pick is a mutating daemon POST and must be
+     * settlement-tracked like the connect-path pick — issued
+     * directly it landed under a newer session and switched
+     * its server. selectServer registers it, so a reconnect
+     * gates on its settlement. Cycling while connected
+     * keeps working (ADV7-3 guard above is about the stale
+     * computation, not the Connected word). */
+    await CTRLS.lantern.selectServer(next.id || next.serverId);
+    if (valEl) valEl.innerHTML = esc(next.name || next.id || 'Selected') + ' <span class="chev">›</span>';
+  };
+  const p = lanternCycleChain.then(run, run);
+  lanternCycleChain = p.then(() => {}, () => {});
+  return p;
 }
 function wireChipbtns() {
   document.querySelectorAll('#app .chipbtn').forEach(btn => {
@@ -6081,17 +6112,32 @@ function dpiScanResultText(label, r) {
   return label + ' — fails: ' + (r.error || 'unknown error');
 }
 async function scanDpiStrategies(onLine) {
-  if (BYEDPI.hopOwned) {
-    throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
-  }
+  /* BUILD 2067 fix ADV7-4 (adversarial round-7 Low): claim
+   * the scan on the controller synchronously at entry —
+   * refusing a hop in use (owned OR shared Lab ciadpi) and
+   * a second scan — so a V2Ray hop connect during the scan
+   * refuses honestly instead of adopting the scan's ciadpi
+   * and having the next stopVerified kill it under the
+   * session. Released in the outer finally, after the
+   * restore below, so the hop can never start into a
+   * restore still in flight. */
+  BYEDPI.beginDpiScan();
+  try {
   const wasRunning = BYEDPI.running;
   const prevStrategy = BYEDPI.strategy;
   const results = [];
   dpiScanCancelRequested = false;
   try {
     for (const s of ZAPRET_STRATEGIES) {
-      if (dpiScanCancelRequested) {
-        results.push({ id: s.id, label: s.label, ok: false, error: 'not run — scan cancelled' });
+      /* ADV7-4 belt-and-braces: hop adoption refuses while
+       * the scan flag is held, so a hop in use here means
+       * ownership changed outside that door — stop
+       * marching and never stop/restart ciadpi under it. */
+      if (dpiScanCancelRequested || BYEDPI.hopInUse) {
+        results.push({ id: s.id, label: s.label, ok: false,
+          error: BYEDPI.hopInUse
+            ? 'not run — ciadpi became the V2Ray ByeDPI hop'
+            : 'not run — scan cancelled' });
         if (onLine) onLine(results[results.length - 1], results.slice());
         continue;
       }
@@ -6116,7 +6162,8 @@ async function scanDpiStrategies(onLine) {
       } catch (e) {
         r = { ok: false, error: String(e.message || e) };
       } finally {
-        try { if (BYEDPI.running) await BYEDPI.stopVerified(); } catch { /* verified stop attempted between strategies */ }
+        /* ADV7-4: never stop ciadpi under a hop session. */
+        try { if (BYEDPI.running && !BYEDPI.hopInUse) await BYEDPI.stopVerified(); } catch { /* verified stop attempted between strategies */ }
       }
       const entry = { id: s.id, label: s.label, ...r };
       results.push(entry);
@@ -6124,8 +6171,9 @@ async function scanDpiStrategies(onLine) {
     }
   } finally {
     // Restore the lab's previous state exactly: running strategy
-    // back on, or stopped stays stopped.
-    if (wasRunning && prevStrategy && !BYEDPI.running) {
+    // back on, or stopped stays stopped. ADV7-4: never
+    // restart a strategy under a hop session.
+    if (wasRunning && prevStrategy && !BYEDPI.running && !BYEDPI.hopInUse) {
       try { await BYEDPI.start(prevStrategy); }
       catch (e) {
         if (onLine) onLine(null, results.slice(),
@@ -6134,6 +6182,9 @@ async function scanDpiStrategies(onLine) {
     }
   }
   return results;
+  } finally {
+    BYEDPI.endDpiScan();
+  }
 }
 
 /* ---------- DPI Lab card (task 7) ---------- */
