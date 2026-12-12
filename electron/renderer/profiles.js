@@ -1977,6 +1977,32 @@ function ipTokenInterval(tok) {
  * the minus lookalikes. Mandatory dead regexp atoms
  * widen over the same gap class (widenDeadWhitespace-
  * Atoms), possessive quantifier included.
+ * BUILD 2066 IA (round-4 L-1R3): that bound still did
+ * not name two fail-safe accept classes — the
+ * parenthesized-capital kind block U+1F110-U+1F129
+ * (NFKC '(R)'-shaped, so the by-construction fold
+ * missed it beside parenthesized-small U+249C) and
+ * modifier-letter (Lm) splits (U+02BC/U+02B9/U+02C8/
+ * U+A71B in a kind, a literal rest or a mandatory
+ * regexp atom). The enclosed sets now take the
+ * U+1F110 block, and the gap takes every Lm beside
+ * the HB class, dead atoms included. Lm partitions
+ * by the fold: a modifier form whose NFKC is one
+ * ASCII letter (ʰ ᴰ ᵉ ˣ, plus ᶜ/ᶠ/ᶻ/꟱ and the
+ * outlined capitals U+1CCD6-U+1CCEF, whose ranges
+ * join the by-construction fold) spells that letter,
+ * so literal rests fold homoglyphs BEFORE stripping
+ * the gap — keyword:ᵉˣᵃᵐᵖˡᵉ, domain:ᴰᴱ and
+ * geoip:/geosite:ᶜⁿ keep building narrow, pooled
+ * modifier ccTLDs refuse like circled ones — while
+ * an Lm with no letter fold is padding wherever the
+ * gap strips/widens. In a kind, the gap takes only
+ * the non-foldable Lm: a foldable form there spells
+ * its letter (regʰexp = reghexp, bound below), and
+ * excluding it keeps gap and kind-letter alphabets
+ * disjoint — whole-Lm kind gap backtracks
+ * exponentially on a repeated modifier kind with a
+ * failing suffix (probe-proven, 8 s at 120 chars).
  * Residual bound, precisely: a catch-all spelled
  * ONLY with one of these stays fail-safe dead in the
  * core and is not folded — spacing marks (Mc, visible
@@ -1984,18 +2010,28 @@ function ipTokenInterval(tok) {
  * scripts beyond the Cyrillic/Greek table (Armenian,
  * Cherokee, Coptic, Georgian…) and Latin/IPA
  * lookalikes with no single-letter NFKC (ɑ ɛ ɔ ʃ…);
- * visible punctuation/symbol/digit kind splits other
- * than U+00B7 and the folded colon/bang/dash sets
- * (reg/exp, reg.exp, reg-exp, reg2exp); colon
- * lookalikes beyond the folded set (script colons
- * U+0705-0709/U+1365/U+1366…, tricolon U+205D,
- * U+05C3, U+20A1); bang lookalikes beyond the folded
- * set (ornaments U+2757/U+2762, script bangs,
- * U+2048/U+2049, modifier U+A71D); dash lookalikes
- * beyond Pd and the minus list (symbol dashes
- * U+2296/U+207B/U+208B, box-drawing U+2500…). */
+ * visible letter/punctuation/symbol/digit splits
+ * other than U+00B7 and the folded colon/bang/dash
+ * sets (regxexp, reg/exp, reg.exp, reg-exp, reg2exp;
+ * a foldable enclosed/modifier form spells its
+ * letter in a kind and in a literal rest, so
+ * regʰexp:, domain:dʰe pooled and keyword:.ʰ judge
+ * as reghexp/dhe/.h, never as padding);
+ * homoglyph letters (Cyrillic/Greek/enclosed/
+ * mathematical) as mandatory regexp atoms or
+ * classes, the regexp rest never being folded
+ * (regexp:ⓔ…/е… accept, [^ⓐ-ⓩ] stays live and
+ * refuses); colon lookalikes beyond the folded set
+ * (script colons U+0705-0709/U+1365/U+1366…,
+ * tricolon U+205D, U+05C3, U+20A1); bang lookalikes
+ * beyond the folded set (ornaments U+2757/U+2762,
+ * script bangs, U+2048/U+2049, modifier U+A71D —
+ * as a bang; as kind/rest padding it now strips
+ * with the Lm gap); dash lookalikes beyond Pd and
+ * the minus list (symbol dashes U+2296/U+207B/
+ * U+208B, box-drawing U+2500…). */
 const GUARD_GAP_CLASS = '[\\s\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}\\p{Cs}' +
-  '\\p{Mn}\\p{Me}\\u00b7' +
+  '\\p{Lm}\\p{Mn}\\p{Me}\\u00b7' +
   '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180e' +
   '\\u2800\\u3164\\uffa0\\ufe00-\\ufe0f\\u{e0100}-\\u{e01ef}]';
 /* A gap char may carry a regexp quantifier as padding
@@ -2005,7 +2041,10 @@ const GUARD_GAP_CLASS = '[\\s\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}\\p{Cs}' +
  * quantifier included. Gap and quantifier alphabets
  * are disjoint, so the pad partitions one way. */
 const GUARD_GAP_QUANT = '(?:(?:[+*?]|\\{\\d+(?:,\\d*)?\\})[?+]?)?';
-const GUARD_GAP = '(?:' + GUARD_GAP_CLASS + GUARD_GAP_QUANT + ')*';
+/* GUARD_GAP (the kind/bang gap) is built after the
+ * homoglyph fold below: IA L-1R3 excludes foldable Lm
+ * from it, which needs the finished fold set. The
+ * strip/dead-atom gap keeps the whole class above. */
 const GUARD_KIND_HOMOGLYPHS = {
   a: '\u0430\u03b1', b: '\u0432', c: '\u0441\u03c2',
   d: '\u0501\u03b4', e: '\u0435\u03b5', f: '\u03dd',
@@ -2025,9 +2064,11 @@ const GUARD_KIND_HOMOGLYPHS = {
  * ᴬ/ᵃ/ₐ/ʰ, small-capital and letterlike forms,
  * mathematical alphanumerics, Roman numerals), plus
  * the enclosed forms NFKC leaves alone (parenthesized
- * ⒜, negative circled/squared, regional indicators)
- * and the small-capital set. One-to-one only: a fold
- * that changed length would move the colon boundary.
+ * ⒜ and, BUILD 2066 IA L-1R3, parenthesized-capital
+ * U+1F110-U+1F129, negative circled/squared, regional
+ * indicators) and the small-capital set. One-to-one
+ * only: a fold that changed length would move the
+ * colon boundary.
  * Kind and literal rests only (guardKindPattern /
  * guardFoldHomoglyphs); the regexp rest is never
  * folded, where [^ⓐ-ⓩ] would narrow a live pattern. */
@@ -2036,11 +2077,17 @@ const GUARD_KIND_HOMOGLYPHS = {
     const cur = GUARD_KIND_HOMOGLYPHS[latin] || '';
     if (!cur.includes(ch)) GUARD_KIND_HOMOGLYPHS[latin] = cur + ch;
   };
+  /* IA (L-1R3): ranges complete over every form whose
+   * NFKC is one ASCII letter outside fullwidth (folded
+   * in guardFoldFullwidth) — phonetic modifier ᶜ/ᶠ/ᶻ
+   * (U+1D9B-U+1DBF), ꟱ (U+A7F1) and outlined capitals
+   * U+1CCD6-U+1CCEF join beside the HB ranges. */
   const ranges = [[0x00aa, 0x00ba], [0x017f, 0x017f],
-    [0x02b0, 0x02e3], [0x1d00, 0x1d7f], [0x2071, 0x207f],
-    [0x2090, 0x209c], [0x2100, 0x214f], [0x2160, 0x2188],
-    [0x2460, 0x24ff], [0x2c7c, 0x2c7d], [0xa7f2, 0xa7f4],
-    [0x107a5, 0x107a5], [0x1d400, 0x1d7cb],
+    [0x02b0, 0x02e3], [0x1d00, 0x1d7f], [0x1d9b, 0x1dbf],
+    [0x2071, 0x207f], [0x2090, 0x209c], [0x2100, 0x214f],
+    [0x2160, 0x2188], [0x2460, 0x24ff], [0x2c7c, 0x2c7d],
+    [0xa7f1, 0xa7f4], [0x107a5, 0x107a5],
+    [0x1ccd6, 0x1ccef], [0x1d400, 0x1d7cb],
     [0x1f110, 0x1f189]];
   for (const [lo, hi] of ranges) {
     for (let cp = lo; cp <= hi; cp++) {
@@ -2049,9 +2096,12 @@ const GUARD_KIND_HOMOGLYPHS = {
       if (/^[A-Za-z]$/.test(n)) add(n.toLowerCase(), ch);
     }
   }
-  /* Enclosed A-Z/a-z blocks with no single-letter NFKC. */
-  for (const [lo, base] of [[0x249c, 0x61], [0x1f150, 0x41],
-      [0x1f170, 0x41], [0x1f1e6, 0x41]]) {
+  /* Enclosed A-Z/a-z blocks with no single-letter NFKC:
+   * parenthesized-small U+249C, parenthesized-capital
+   * U+1F110 (IA L-1R3 — NFKC '(A)'-shaped), negative
+   * circled/squared, regional indicators. */
+  for (const [lo, base] of [[0x249c, 0x61], [0x1f110, 0x41],
+      [0x1f150, 0x41], [0x1f170, 0x41], [0x1f1e6, 0x41]]) {
     for (let i = 0; i < 26; i++) {
       add(String.fromCharCode(base + i).toLowerCase(),
         String.fromCodePoint(lo + i));
@@ -2065,6 +2115,25 @@ const GUARD_KIND_HOMOGLYPHS = {
     u: '\u1d1c', v: '\u1d20', w: '\u1d21', y: '\u028f',
     z: '\u1d22' };
   for (const [latin, ch] of Object.entries(smallCaps)) add(latin, ch);
+})();
+/* BUILD 2066 IA (L-1R3): the kind/bang gap. The strip
+ * class above takes every Lm, but in a kind a foldable
+ * modifier form (ʰ ᴰ ᵉ ˣ ᶢ…) is a kind letter, not
+ * padding: taking it as gap too makes the two
+ * alphabets overlap and a repeated modifier kind with
+ * a failing suffix backtracks exponentially. Excluding
+ * every Lm that sits in the fold set keeps them
+ * disjoint (no other fold char is in the gap class);
+ * a non-foldable Lm (ʼ ʹ ˈ ꜛ) still splits a kind,
+ * and regʰexp: spells reghexp (bound at GUARD_GAP). */
+const GUARD_GAP = (() => {
+  const foldableLm = [...new Set(
+    Object.values(GUARD_KIND_HOMOGLYPHS).join(''))]
+    .filter(ch => /\p{Lm}/u.test(ch))
+    .map(ch => '\\u{' + ch.codePointAt(0).toString(16) + '}')
+    .join('');
+  return '(?:(?![' + foldableLm + '])' +
+    GUARD_GAP_CLASS + GUARD_GAP_QUANT + ')*';
 })();
 function guardFoldFullwidth(s) {
   return String(s).replace(
@@ -2151,6 +2220,16 @@ const GUARD_HOMOGLYPH_FOLD = (() => {
 function guardFoldHomoglyphs(s) {
   return [...String(s)].map(ch => GUARD_HOMOGLYPH_FOLD.get(ch) || ch).join('');
 }
+/* BUILD 2066 IA (L-1R3): a literal rest folds homoglyphs
+ * BEFORE the gap strips, because the gap now takes every
+ * Lm and a foldable modifier form (ᵉ ᴰ ʰ) spells its
+ * letter — strip-first would empty keyword:ᵉˣᵃᵐᵖˡᵉ /
+ * domain:ᴰᴱ / geoip:ᶜⁿ, fold-first judges them as
+ * example/de/cn while an Lm with no letter fold (ʼ ʹ ˈ)
+ * still strips as padding (keyword:.ʼ = keyword:.). */
+function guardFoldStripGap(s) {
+  return guardStripGap(guardFoldHomoglyphs(s));
+}
 /* BUILD 2066 FA (adversarial H-2): one IP token judged by
  * core semantics (rule_parser.go ParseIPRules):
  * cutReversePrefix toggles on EACH leading '!' (!!x is x
@@ -2180,7 +2259,7 @@ function parseIpTokenForGuard(tok) {
     if (km.kind !== 'geoip') {
       const cut = km.rest.indexOf(':');
       if (cut >= 0) {
-        file = guardStripGap(km.rest.slice(0, cut)).toLowerCase();
+        file = guardFoldStripGap(km.rest.slice(0, cut)).toLowerCase();
         codeRaw = km.rest.slice(cut + 1);
       }
     }
@@ -2192,7 +2271,7 @@ function parseIpTokenForGuard(tok) {
       codeReverse = !codeReverse;
       code = code.slice(m[0].length);
     }
-    code = guardStripGap(code).toUpperCase();
+    code = guardFoldStripGap(code).toUpperCase();
     return { geo: true, reverse: reverse !== codeReverse,
       inverse: code.includes('!'), key: file + ':' + code };
   }
@@ -2579,7 +2658,12 @@ const RE2_MATCH_CACHE = new Map();
  * and the atom quantifier takes its possessive
  * suffix ('\u2063++…' — RE2-valid, JS-invalid, so it
  * failed closed even when narrow before). Mc stays
- * live literal content, per the bound at GUARD_GAP. */
+ * live literal content, per the bound at GUARD_GAP.
+ * BUILD 2066 IA (round-4 L-1R3): deadCp takes every
+ * Lm with the gap class, so a mandatory 'ʼ\.[a-z]{2}$'
+ * atom/class widens/strips like the HB class while a
+ * specific 'hawaiʼ\.example\.com$' stays narrow and a
+ * negated [^ʼ] class stays live. */
 function widenDeadWhitespaceAtoms(source, strip) {
   const src = String(source);
   const quantifierAt = (s, j) => {
@@ -2587,7 +2671,7 @@ function widenDeadWhitespaceAtoms(source, strip) {
     return m ? m[0].length : 0;
   };
   const DEAD_INVISIBLE_RE =
-    /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Mn}\p{Me}\u00b7]/u;
+    /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Lm}\p{Mn}\p{Me}\u00b7]/u;
   const deadCp = cp => {
     if (cp <= 0x20 || cp === 0x7f || cp === 0x115f ||
         cp === 0x1160 || cp === 0x2800 || cp === 0x3164 ||
@@ -3781,7 +3865,7 @@ function normalizeDomainTokenForGuard(tok) {
   const m = matchGuardKind(folded,
     ['ext-domain', 'ext-site', 'regexp', 'keyword', 'geosite',
      'dotless', 'domain', 'full', 'ext']);
-  if (!m) return guardFoldHomoglyphs(guardStripGap(folded));
+  if (!m) return guardFoldStripGap(folded);
   const rest = m.rest;
   if (m.kind === 'dotless') {
     return 'regexp:' + (rest ? '^[^.]*' + rest + '[^.]*$' : '^[^.]*$');
@@ -3798,10 +3882,10 @@ function normalizeDomainTokenForGuard(tok) {
       const cut = rest.indexOf(':');
       if (cut >= 0) codeAttrs = rest.slice(cut + 1);
     }
-    return 'geosite:' + guardStripGap(codeAttrs);
+    return 'geosite:' + guardFoldStripGap(codeAttrs);
   }
   if (m.kind === 'keyword' || m.kind === 'domain' || m.kind === 'full') {
-    return m.kind + ':' + guardFoldHomoglyphs(guardStripGap(rest));
+    return m.kind + ':' + guardFoldStripGap(rest);
   }
   return m.kind + ':' + rest;
 }

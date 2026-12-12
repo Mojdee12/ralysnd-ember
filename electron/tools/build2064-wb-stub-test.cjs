@@ -1587,6 +1587,162 @@ const echDialer = (cfg, tag) => {
         'ext\ufe58domain:geosite.dat:cn' &&
     buildCustomIp(['\u203cgeoip:cn'])
       .config.routing.rules[0].ip[0] === '\u203cgeoip:cn');
+
+  /* BUILD 2066 IA (round-4 L-1R3): parenthesized-
+   * capital kind block U+1F110-U+1F129 joins the
+   * enclosed sets and modifier letters (Lm) fold into
+   * the gap — non-foldable Lm (U+02BC/U+02B9/U+02C8/
+   * U+A71B/U+02BB) is padding in kind, literal rest
+   * and mandatory atom; foldable Lm (ʰ ᴰ ᵉ ᶜ ᶠ ᶻ ꟱,
+   * outlined capitals) spells its letter, literal
+   * rests folding before the strip so modifier-
+   * spelled narrows keep building. Narrow same-
+   * spelling builds beside every refusal, tokens
+   * verbatim, bound residuals build as named. */
+  const parenCap = s => [...s].map(c =>
+    String.fromCodePoint(0x1f110 + c.charCodeAt(0) - 65)).join('');
+  const outlined = s => [...s].map(c =>
+    String.fromCodePoint(0x1ccd6 + c.charCodeAt(0) - 65)).join('');
+  for (const [name, tok] of [
+      ['paren-cap regexp', parenCap('REGEXP') + ':\\.[a-z]{2}$'],
+      ['paren-cap geosite inverse',
+        parenCap('GEOSITE') + ':geolocation-!cn'],
+      ['paren-cap keyword dot', parenCap('KEYWORD') + ':.'],
+      ['paren-cap ext inverse',
+        parenCap('EXT') + ':geosite.dat:geolocation-!cn'],
+      ['outlined regexp', outlined('REGEXP') + ':\\.[a-z]{2}$'],
+      ['Lm U+02BC in regexp', 'reg\u02bcexp:\\.[a-z]{2}$'],
+      ['Lm U+02B9 in regexp', 'reg\u02b9exp:\\.[a-z]{2}$'],
+      ['Lm U+02C8 in regexp', 'reg\u02c8exp:\\.[a-z]{2}$'],
+      ['Lm U+A71B in regexp', 'reg\ua71bexp:\\.[a-z]{2}$'],
+      ['Lm U+02BB in geosite', 'geo\u02bbsite:geolocation-!cn'],
+      ['Lm in ext-domain', 'ext\u02bcdomain:geosite.dat:geolocation-!cn'],
+      ['Lm in geosite inverse code', 'geosite:geolocation\u02bc!cn'],
+      ['Lm before kind', '\u02bcregexp:\\.[a-z]{2}$'],
+      ['Lm before colon', 'regexp\u02bc:\\.[a-z]{2}$'],
+      ['keyword dot Lm pad', 'keyword:.\u02bc'],
+      ['keyword dot Lm lazy pad', 'keyword:.\u02bc+?'],
+      ['keyword dot Lm possessive pad', 'keyword:.\ua71b++'],
+      ['keyword Lm only', 'keyword:\u02bc\u02b9'],
+      ['long Lm pad (no ReDoS)',
+        'reg' + '\u02bc+?'.repeat(60) + 'exp:\\.[a-z]{2}$']]) {
+    check('2066 IA L-1R3 paren-cap/Lm sole-direct refused ' +
+      'custom: ' + name,
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['paren-cap geoip inverse', parenCap('GEOIP') + ':!cn'],
+      ['Lm in geoip', 'geo\u02bcip:!cn'],
+      ['Lm before bang geoip', '\u02bc!geoip:cn'],
+      ['Lm after bang geoip', '!\u02bcgeoip:cn'],
+      ['Lm code bang geoip', 'geoip:\u02bc!cn'],
+      ['Lm in geoip inverse code', 'geoip:!c\u02bcn']]) {
+    check('2066 IA L-1R3 paren-cap/Lm reverse-IP refused ' +
+      'custom: ' + name,
+      throws(() => buildCustomIp([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['paren-cap regexp specific',
+        parenCap('REGEXP') + ':example\\.com$'],
+      ['paren-cap geosite cn', parenCap('GEOSITE') + ':cn'],
+      ['paren-cap keyword specific', parenCap('KEYWORD') + ':example'],
+      ['outlined regexp specific',
+        outlined('REGEXP') + ':example\\.com$'],
+      ['Lm split regexp specific', 'reg\u02bcexp:example\\.com$'],
+      ['modifier kind specific',
+        '\u02b3\u1d49\u1d4d\u1d49\u02e3\u1d56:example\\.com$'],
+      ['modifier keyword example',
+        'keyword:\u1d49\u02e3\u1d43\u1d50\u1d43\u02e1\u1d49'],
+      ['modifier domain DE single', 'domain:\u1d30\u1d31'],
+      ['bare modifier DE single', '\u1d30\u1d31'],
+      ['geosite modifier cn', 'geosite:\u1d9c\u207f'],
+      ['full modifier-f specific', '\u1da0ull:example.com'],
+      ['keyword modifier-s specific', 'keyword:\ua7f1pecific'],
+      ['keyword okina word', 'keyword:hawai\u02bbi'],
+      ['keyword Lm specific', 'keyword:exam\u02bcple'],
+      ['domain okina specific', 'domain:hawai\u02bbi.example.com'],
+      ['regexp okina specific',
+        'regexp:^hawai\u02bbi\\.example\\.com$'],
+      ['foldable Lm kind split (bound residual)',
+        'reg\u02b0exp:\\.[a-z]{2}$'],
+      ['foldable Lm keyword dot (bound residual)',
+        'keyword:.\u02b0'],
+      ['repeated modifier kind fail (bound, no ReDoS)',
+        '\u02b3\u1d49\u1d4d\u1d49\u02e3\u1d56'.repeat(20) +
+        '!:\\.[a-z]{2}$']]) {
+    check('2066 IA L-1R3 legit narrow same spelling builds ' +
+      'custom: ' + name,
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['paren-cap geoip cn', parenCap('GEOIP') + ':cn'],
+      ['Lm geoip cn', 'geo\u02bcip:cn'],
+      ['geoip modifier cn', 'geoip:\u1d9c\u207f']]) {
+    check('2066 IA L-1R3 legit narrow IP same spelling builds ' +
+      'custom: ' + name,
+      buildCustomIp([tok]).config.routing.rules.length === 2);
+  }
+  const modLetter = { a: '\u1d43', b: '\u1d47', c: '\u1d9c',
+    d: '\u1d48', e: '\u1d49', f: '\u1da0', g: '\u1d4d',
+    h: '\u02b0', i: '\u2071', j: '\u02b2', k: '\u1d4f',
+    l: '\u02e1', m: '\u1d50', n: '\u207f', o: '\u1d52',
+    p: '\u1d56', r: '\u02b3', s: '\u02e2', t: '\u1d57',
+    u: '\u1d58', v: '\u1d5b', w: '\u02b7', x: '\u02e3',
+    y: '\u02b8', z: '\u1dbb' };
+  const modCc = c => [...c].map(x => modLetter[x]).join('');
+  check('2066 IA L-1R3 pooled Lm/modifier ccTLD enumeration ' +
+    'refused, 11 narrow build',
+    throws(() => buildCustom(cc58.slice(0, 12).map(c =>
+      'domain:' + c[0] + '\u02bc' + c[1])), CUSTOM_NAMED) &&
+    throws(() => buildCustom(cc58.slice(0, 12).map(c =>
+      'domain:' + modCc(c))), CUSTOM_NAMED) &&
+    throws(() => buildCustom(cc58.slice(0, 12).map(modCc)),
+      CUSTOM_NAMED) &&
+    throws(() => buildCustom(cc58.slice(0, 12).map(c =>
+      c === 'se' ? 'domain:\ua7f1e' : 'domain:' + c)),
+      CUSTOM_NAMED) &&
+    buildCustom(cc58.slice(0, 11).map(c => 'domain:' + modCc(c)))
+      .config.routing.rules.length === 2);
+  for (const [name, tok] of [
+      ['Lm atom', 'regexp:\u02bc\\.[a-z]{2}$'],
+      ['Lm class', 'regexp:[\u02bc\u02b9]\\.[a-z]{2}$'],
+      ['Lm hex atom', 'regexp:\\x{2bc}\\.[a-z]{2}$'],
+      ['foldable Lm atom', 'regexp:\u1d49\\.[a-z]{2}$']]) {
+    check('2066 IA L-1R3 mandatory Lm atom refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  check('2066 IA L-1R3 pooled Lm halves + enumeration refused, ' +
+    'negated Lm class stays live (refused)',
+    throws(() => P.compileRoutingRules([
+      { domain: ['regexp:\u02bc\\.[a-m]{2}$'],
+        outboundTag: 'direct' },
+      { domain: ['regexp:\ua71b\\.[n-z]{2}$'],
+        outboundTag: 'direct' }]), /catch-all across rules/) &&
+    throws(() => buildCustom(
+      ['regexp:\\.(d\u02bce|f\u02bcr|i\u02bct|e\u02bcs|n\u02bcl|' +
+       'b\u02bce|c\u02bch|a\u02bct|p\u02bcl|s\u02bce|n\u02bco|' +
+       'd\u02bck)$']), CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      ['regexp:[^\u02bc]\\.[a-z]{2}$']), CUSTOM_NAMED));
+  /* Judging-only: paren-cap/Lm tokens verbatim. */
+  check('2066 IA compiled tokens verbatim (judging only)',
+    buildCustom([parenCap('REGEXP') + ':example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        parenCap('REGEXP') + ':example\\.com$' &&
+    buildCustom(['reg\u02bcexp:example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        'reg\u02bcexp:example\\.com$' &&
+    buildCustom(['keyword:\u1d49xample'])
+      .config.routing.rules[0].domain[0] ===
+        'keyword:\u1d49xample' &&
+    buildCustomIp([parenCap('GEOIP') + ':cn'])
+      .config.routing.rules[0].ip[0] === parenCap('GEOIP') + ':cn');
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
