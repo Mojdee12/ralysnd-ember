@@ -2194,10 +2194,11 @@ function domainTokenMatchesHost(tok, host) {
  * major delegated gTLDs; enumerating >=12 obscure gTLDs
  * outside it stays a documented residual (it directs
  * obscure-TLD traffic only). ccTLD and major-gTLD labels
- * count under the alternation spellings normalised in
- * regexpEnumerationLabels below (F1 + F2a H-1); branch
- * cores obscured beyond that grammar stay a residual
- * (precise bound at domainTokensCoverAll). Reserved/
+ * count under the alternation grammar expanded in
+ * regexpEnumerationLabels below (F1 + F2a + F3 H-1R3
+ * bounded exact branch expansion); branch cores
+ * outside that grammar stay a residual (precise bound
+ * at domainTokensCoverAll). Reserved/
  * intranet labels (local, internal, corp, home, lan,
  * example, test,
  * invalid) are deliberately absent. */
@@ -2243,7 +2244,8 @@ const COMMON_GTLDS = new Set(('com net org io co me tv cc biz info xyz top ' +
 function isTldLikeLabel(label) {
   return /^[a-z]{2}$/.test(label) || COMMON_GTLDS.has(label);
 }
-/* BUILD 2065 F1+F2a (H-1): TLD-enumeration labels inside
+/* BUILD 2065 F1+F2a+F3 (H-1/H-1R3): TLD-enumeration
+ * labels inside
  * a regexp, under the alternation spellings the reviews
  * proved: [.](de|fr|…)$, \.(de|fr|…)\.?$, \.(de|fr|…)(?:$),
  * per-TLD alternatives \.de$|\.fr$|…, nested groups
@@ -2255,11 +2257,18 @@ function isTldLikeLabel(label) {
  * with a bare-end branch — $, \b, empty, trailing dot —
  * comes off, since the enumeration then matches the bare
  * host), an OPTIONAL named prefix before a generic SLD
- * ^(www\.)?[^.]+\.(de|…)$ (optional groups are absent
- * for prefix genericity; a mandatory www\./mail\. stays
- * specific), and branch cores spelled per-char groups
- * ((d)(e)|(f)(r)|…), internal optional dot (d\.?e|…),
- * or degenerate single-char ranges (d[e-e]|…).
+ * ^(www\.)?[^.]+\.(de|…)$ and its empty-branch form
+ * ^(www\.|)[^.]+\.(de|…)$ (groups that may match empty
+ * are absent for prefix genericity, nested ones too,
+ * and a factored prefix alternation is generic when
+ * any alternative is; a mandatory www\./mail\. stays
+ * specific), and branch cores under the F3 bounded
+ * exact expansion (regexpBranchLabels): per-char and
+ * single-char groups (d)e / ((d))e, exact factored
+ * alternation d(e|k|z)|f(r|i)|… and cross products,
+ * duplicate-char classes [dd][ee], bounded quantifiers
+ * d{0,1}e, optional separators d-?e / d\.?e,
+ * duplicate-branch groups (d|d)e.
  * RE2 spellings of the dot/labels normalise too (the
  * pattern is read through the translator first, so
  * \Q.\E / \x{2e} / \144 spellings normalise, and the
@@ -2272,8 +2281,10 @@ function isTldLikeLabel(label) {
  * (\.|$)), ^(www\.)?example\.(de|…)$, and a subdomain
  * alternation (www|mail|…)\.example\.com stay narrow
  * and accepted. Only TLD-like branch labels count
- * (M-2 above). Branch cores obscured beyond this
- * grammar are a residual, bounded at
+ * (M-2 above). Branch cores outside the exact
+ * expansion grammar (class shapes with >2 distinct
+ * chars, wildcard dot, interior anchors, expansion
+ * over budget) are a residual, bounded at
  * domainTokensCoverAll — not "every spelling counts". */
 function splitTopLevelAlternation(s) {
   const parts = [];
@@ -2310,7 +2321,12 @@ function unwrapRegexpGroup(s) {
     const m = /^\(\?(?::|[a-z]*-[a-z]*:|[a-z]+:|p<[a-z0-9_]+>|<[a-z0-9_]+>)/.exec(t) ||
       (/^\(/.test(t) ? { 0: '(' } : null);
     if (!m) return t;
-    if (matchingParenOpen(t, t.length - 1) !== 0) return t;
+    /* F3 H-1R3: only a string ENDING in ) can be a
+     * whole group — (d)e is a group plus a char, and
+     * matchingParenOpen on its last char wrongly
+     * reported the (d) open, slicing it to "d)". */
+    if (!t.endsWith(')') ||
+        matchingParenOpen(t, t.length - 1) !== 0) return t;
     t = t.slice(m[0].length, -1).trim();
   }
 }
@@ -2330,10 +2346,72 @@ function regexpGroupHasBareEndBranch(inner) {
   return splitTopLevelAlternation(inner)
     .some(b => regexpBranchIsBareEnd(b));
 }
-function regexpBranchLabel(branch) {
+/* BUILD 2065 F3 (H-1R3): grammar-complete branch
+ * expansion. Instead of normalising spellings one by
+ * one (rounds 1-3 each closed the named rows and left
+ * the next spelling open), a branch core is parsed as
+ * a small regex AST — alternation, concatenation,
+ * groups, quantifiers, small classes, literals,
+ * escapes — and its exact language is expanded to a
+ * set of candidate label strings; only TLD-like
+ * labels count. This closes by construction: group
+ * on one char (d)e / (?:d)e / ((d))e, exact factored
+ * alternation d(e|k|z)|f(r|i)|…, cross products
+ * (d|f)(e|r), duplicate-char classes [dd][ee],
+ * bounded quantifiers d{0,1}e / d{1,2}e / d{0,2}e,
+ * optional separators d-?e / d\.?e, duplicate-branch
+ * groups (d|d)e / d(e|e), empty branches (d|)e.
+ * Partial strings that can never become a TLD-like
+ * label are pruned (a non-letter anywhere, or 3+
+ * letters that are not a prefix of a common gTLD), so
+ * expansion stays bounded: candidate strings are
+ * 1-2 letters or gTLD prefixes. Constructs outside
+ * the exact grammar BAIL that atom — a character
+ * class with >2 distinct chars ([a-z], [a-m], [^.]),
+ * the wildcard dot, \d\w\s classes, interior anchors
+ * — with definite-subset semantics: a bailed
+ * alternation branch contributes nothing, an optional
+ * bailed atom contributes its empty path, a mandatory
+ * bailed atom makes the concatenation contribute
+ * nothing. Every counted label is therefore really
+ * matched by the branch, and the class-shape residual
+ * (\.[a-m]{2}$, per-branch d[a-z] — governed by the
+ * 18/26 template bar, not enumeration) is preserved.
+ * `complete` means the expansion is exact for label
+ * purposes; callers then skip the legacy nested-group
+ * recursion, which false-counted x(de|fr|…) as de/fr
+ * and co\.uk as uk. Incomplete branches still get
+ * the legacy recursion (generic-prefix shapes like
+ * [^.]+\.(de|fr)). A mandatory d\.e stays a
+ * second-level label and never collapses to de. */
+const COMMON_GTLD_PREFIXES = (() => {
+  const out = new Set();
+  for (const g of COMMON_GTLDS) {
+    for (let i = 3; i <= g.length; i++) out.add(g.slice(0, i));
+  }
+  return out;
+})();
+function regexpLabelPartialKeep(s) {
+  /* A LEADING dot is kept as a separator marker so
+   * dot-inside branches (\.de|\.fr) and bare-branch
+   * enumerations \.(de|…|$) expand to .de/.fr and the
+   * label after it counts; a dot after letters
+   * (co\.uk, d\.e) prunes — second-level, never a
+   * bare TLD label. */
+  const body = s.startsWith('.') ? s.slice(1) : s;
+  return body === '' || (/^[a-z]+$/.test(body) &&
+    (body.length <= 2 || COMMON_GTLD_PREFIXES.has(body)));
+}
+function regexpBranchLabels(branch) {
   let t = unwrapRegexpGroup(branch);
+  let forceIncomplete = false;
   /* Trailing end-anchor alternation group on the branch
-   * itself: \.de(\.|$) as a per-TLD alternative. */
+   * itself: \.de(\.|$) as a per-TLD alternative. Only
+   * stripped when it carries no TLD label of its own:
+   * \.(de|…|$) IS the enumeration, and de($|uk)
+   * carries uk beside the bare end — expansion alone
+   * would miss it, so those stay and force the legacy
+   * recursion that counts both sides. */
   for (;;) {
     const qm = /([+*?]\??|\{\d+(?:,\d*)?\}\??)$/.exec(t);
     const core = qm ? t.slice(0, -qm[0].length) : t;
@@ -2342,6 +2420,11 @@ function regexpBranchLabel(branch) {
     if (open <= 0) break;
     const inner = unwrapRegexpGroup(core.slice(open));
     if (!regexpGroupHasBareEndBranch(inner)) break;
+    if (splitTopLevelAlternation(inner)
+        .some(b => regexpBranchLabels(b).labels.size > 0)) {
+      forceIncomplete = true;
+      break;
+    }
     t = core.slice(0, open);
   }
   t = t.replace(/\$$/, '').replace(/\\b$/, '')
@@ -2349,32 +2432,201 @@ function regexpBranchLabel(branch) {
   t = unwrapRegexpGroup(t);
   t = t.replace(/^\^/, '')
     .replace(/^(?:\\\.|\[\.\]|\.)/, '');
-  /* F2a H-1 branch-core normalisation, to a fixed point:
-   * per-char groups (d)(e) / (?:d)(?:e), degenerate
-   * single-char ranges d[e-e] / [d-d]e, single-char
-   * classes [d][e], {1} and +*? quantifiers, and an
-   * internal OPTIONAL dot d\.?e / d[.]?e / d(?:\.)?e
-   * (a mandatory d\.e is a second-level label and does
-   * NOT collapse). Only a final all-letter TLD-like
-   * label counts, so (www)/(example) branches stay
-   * narrow. */
-  for (;;) {
-    const before = t;
-    t = unwrapRegexpGroup(t)
-      .replace(/\(\?:([a-z])\)(?:[+*?]|\{1(?:,1)?\})?\??/g, '$1')
-      .replace(/\(([a-z])\)(?:[+*?]|\{1(?:,1)?\})?\??/g, '$1')
-      .replace(/\[([a-z0-9])-\1\]/g, '$1')
-      .replace(/\[([a-z0-9])\]/g, '$1')
-      .replace(/([a-z])\{1(?:,1)?\}\??/g, '$1')
-      .replace(/([a-z])[+*?]\??/g, '$1')
-      .replace(/([a-z])(?:\(\?:(?:\\\.|\[\.\])\)|\((?:\\\.|\[\.\])\)|\\\.|\[\.\])\?\??([a-z])/g,
-        '$1$2')
-      .replace(/([a-z])\(\?:(?:\\\.|\[\.\])\?\)\??([a-z])/g, '$1$2')
-      .replace(/([a-z])\((?:\\\.|\[\.\])\?\)\??([a-z])/g, '$1$2')
-      .replace(/([a-z])(?:\\\.|\[\.\])\{0,1\}\??([a-z])/g, '$1$2');
-    if (t === before) break;
+  /* Expansion state: {set:Set<string>|null, complete}.
+   * set null = bailed atom (unknown language, no
+   * definite strings). Budget bounds total cross
+   * products; exceeding it bails the whole branch to
+   * the legacy recursion (recorded residual). */
+  let pos = 0, budget = 200000;
+  const bail = () => ({ set: null, complete: false });
+  const exact = set => ({ set, complete: true });
+  const concatSets = (a, b) => {
+    const out = new Set();
+    for (const x of a) for (const y of b) {
+      if (--budget < 0) throw new Error('expansion budget');
+      const s = x + y;
+      if (regexpLabelPartialKeep(s)) out.add(s);
+    }
+    return out;
+  };
+  const parseClass = () => {
+    /* pos at '['; returns exact small set or bail. */
+    let i = pos + 1;
+    if (t[i] === '^') { /* negated: skip to close, bail */
+      const close = classClose(i);
+      pos = close < 0 ? t.length : close + 1;
+      return bail();
+    }
+    const close = classClose(i);
+    if (close < 0) { pos = t.length; return bail(); }
+    const body = t.slice(i, close);
+    pos = close + 1;
+    const chars = [];
+    for (let j = 0; j < body.length; j++) {
+      let c = body[j];
+      if (c === '\\') {
+        const e = body[j + 1];
+        if (e === undefined || /[A-Za-z0-9]/.test(e)) return bail();
+        c = e; j++;
+      }
+      if (body[j + 1] === '-' && j + 2 < body.length &&
+          body[j + 2] !== ']') {
+        let hi = body[j + 2], adv = 2;
+        if (hi === '\\') {
+          hi = body[j + 3]; adv = 3;
+          if (hi === undefined || /[A-Za-z0-9]/.test(hi)) return bail();
+        }
+        const lo = c.charCodeAt(0), up = hi.charCodeAt(0);
+        if (up < lo || up - lo > 2) return bail();
+        for (let k = lo; k <= up; k++) chars.push(String.fromCharCode(k));
+        j += adv;
+      } else chars.push(c);
+    }
+    const distinct = [...new Set(chars)];
+    /* >2 distinct chars is a class SHAPE ([a-z],
+     * [a-m]), not an exact enumeration spelling:
+     * bail so the 18/26 template bar governs it. */
+    if (!distinct.length || distinct.length > 2) return bail();
+    return exact(new Set(distinct));
+  };
+  const classClose = (from) => {
+    let i = from;
+    if (t[i] === ']') i++; /* literal ] first */
+    for (; i < t.length; i++) {
+      if (t[i] === '\\') { i++; continue; }
+      if (t[i] === ']') return i;
+    }
+    return -1;
+  };
+  const parseAtom = (depth) => {
+    const c = t[pos];
+    if (c === '(') {
+      if (depth > 32) { pos = t.length; return bail(); }
+      if (t.startsWith('(?:', pos)) pos += 3;
+      else if (t[pos + 1] === '?') {
+        /* Flag/named groups are normalised away by the
+         * RE2 translator before counting; anything else
+         * here is unmodelled — bail the whole group. */
+        const close = matchingParenClose(t, pos);
+        pos = close < 0 ? t.length : close + 1;
+        return bail();
+      } else pos += 1;
+      const inner = parseAlternation(depth + 1);
+      if (t[pos] === ')') pos++; else return bail();
+      return inner;
+    }
+    if (c === '[') return parseClass();
+    if (c === '\\') {
+      const e = t[pos + 1];
+      pos += 2;
+      if (e === 'b') return { set: new Set(['']), complete: true, anchor: true };
+      if (e === undefined || /[A-Za-z0-9]/.test(e)) return bail();
+      return exact(new Set([e])); /* \. \- \\ \/ … literal */
+    }
+    if (c === '^' || c === '$') {
+      pos++;
+      return { set: new Set(['']), complete: true, anchor: true };
+    }
+    if (c === '.') { pos++; return bail(); } /* wildcard shape */
+    pos++;
+    return exact(new Set([c]));
+  };
+  const applyQuantifier = (atom) => {
+    let min = 1, max = 1;
+    const c = t[pos];
+    if (c === '?' || c === '*' || c === '+') {
+      min = c === '+' ? 1 : 0;
+      max = c === '?' ? 1 : Infinity;
+      pos++;
+    } else if (c === '{') {
+      const m = /^\{(\d+)(?:,(\d*))?\}/.exec(t.slice(pos));
+      if (!m) return atom; /* literal { — next atom */
+      min = Number(m[1]);
+      max = m[2] === undefined ? min
+        : m[2] === '' ? Infinity : Number(m[2]);
+      pos += m[0].length;
+    } else return { ...atom, min: 1 };
+    if (t[pos] === '?') pos++; /* lazy suffix: same language */
+    if (atom.anchor || max < min) return { ...bail(), min: 1 };
+    if (!atom.set) {
+      /* Optional bailed atom: empty path is definite. */
+      return min === 0
+        ? { set: new Set(['']), complete: false, min: 0 }
+        : { set: null, complete: false, min };
+    }
+    /* Repetitions min..max, pruned. Powers stabilise:
+     * with '' in the atom set they grow monotonically
+     * inside the bounded pruned universe; without it
+     * minimum length grows past every label. */
+    let power = new Set(['']);
+    const out = new Set();
+    for (let r = 0; ; r++) {
+      if (r >= min) for (const s of power) out.add(s);
+      if (r >= max || !power.size) break;
+      if (r >= 40) return { set: out, complete: false, min };
+      const next = concatSets(power, atom.set);
+      if (next.size === power.size &&
+          [...next].every(s => power.has(s)) && r >= min) {
+        for (const s of next) out.add(s);
+        break;
+      }
+      power = next;
+    }
+    return { set: out, complete: atom.complete, min };
+  };
+  const parseConcat = (depth) => {
+    const elems = [];
+    while (pos < t.length && t[pos] !== '|' && t[pos] !== ')') {
+      elems.push(applyQuantifier(parseAtom(depth)));
+    }
+    let complete = elems.every(e => e.complete);
+    /* Anchors are exact only at a concat edge (de$,
+     * ^de, \bde); interior anchors (d$e, d\be) never
+     * match a label — bail the definite subset. */
+    elems.forEach((e, i) => {
+      if (e.anchor && i > 0 && i < elems.length - 1) {
+        e.set = null; e.min = 1; complete = false;
+      }
+    });
+    if (elems.some(e => !e.set && e.min > 0)) {
+      return { set: new Set(), complete: false };
+    }
+    let acc = new Set(['']);
+    for (const e of elems) {
+      acc = concatSets(acc, e.set || new Set(['']));
+      if (!acc.size) break;
+    }
+    return { set: acc, complete };
+  };
+  const parseAlternation = (depth) => {
+    let acc = parseConcat(depth);
+    while (t[pos] === '|') {
+      pos++;
+      const next = parseConcat(depth);
+      acc = {
+        set: new Set([...(acc.set || []), ...(next.set || [])]),
+        complete: acc.complete && next.complete,
+      };
+    }
+    return acc;
+  };
+  let result;
+  try {
+    result = parseAlternation(0);
+    if (pos < t.length) result = { set: result.set || new Set(), complete: false };
+  } catch {
+    result = { set: new Set(), complete: false };
   }
-  return /^[a-z]{2,}$/.test(t) && isTldLikeLabel(t) ? t : null;
+  const labels = new Set();
+  for (const s of result.set || []) {
+    const label = s.startsWith('.') ? s.slice(1) : s;
+    if (isTldLikeLabel(label)) labels.add(label);
+  }
+  return { labels, complete: result.complete && !forceIncomplete };
+}
+function regexpBranchLabel(branch) {
+  const { labels } = regexpBranchLabels(branch);
+  return labels.size ? [...labels][0] : null;
 }
 function matchingParenClose(s, openIdx) {
   let depth = 0, inClass = false;
@@ -2389,10 +2641,16 @@ function matchingParenClose(s, openIdx) {
   return -1;
 }
 function stripOptionalRegexpGroups(s) {
-  /* F2a H-1: an optional group may be absent, so it
-   * cannot make a prefix specific: ^(www\.)?[^.]+ is
-   * generic (it matches bare sld.<cc>), while mandatory
-   * ^www\.[^.]+ and ^(www\.)?example\. stay specific. */
+  /* F2a H-1 + F3 H-1R3: a group that may match empty
+   * cannot make a prefix specific: quantifier-optional
+   * ^(www\.)?[^.]+ and empty-branch ^(www\.|)[^.]+ /
+   * ^(|www\.)[^.]+ / ^(www\.|mail\.|)[^.]+ are
+   * generic (they match bare sld.<cc>), while
+   * mandatory ^www\.[^.]+, ^(www\.|mail\.)[^.]+ and
+   * ^(www\.|)example\. stay specific. Optional/empty
+   * groups nested inside mandatory groups strip too
+   * (^((www\.)?[^.]+), ^((www\.|))[^.]+), so the scan
+   * descends into groups instead of skipping them. */
   let t = s;
   for (;;) {
     let changed = false;
@@ -2409,23 +2667,47 @@ function stripOptionalRegexpGroups(s) {
       if (close < 0) return t;
       const rest = t.slice(close + 1);
       const qm = /^([?*]\??|\{0(?:,\d*)?\}\??)/.exec(rest);
-      if (qm) {
-        t = t.slice(0, i) + rest.slice(qm[0].length);
+      const inner = unwrapRegexpGroup(t.slice(i, close + 1));
+      const emptyBranch = splitTopLevelAlternation(inner)
+        .some(b => b.trim() === '');
+      if (qm || emptyBranch) {
+        const anyQ = /^([+*?]\??|\{\d+(?:,\d*)?\}\??)/.exec(rest);
+        t = t.slice(0, i) +
+          rest.slice(qm ? qm[0].length : anyQ ? anyQ[0].length : 0);
         changed = true;
         break;
       }
-      i = close;
+      /* Descend: an optional/empty group may nest
+       * inside this mandatory one. */
     }
     if (!changed) return t;
   }
 }
 function regexpPrefixIsGeneric(prefix) {
   /* Literal letter runs outside classes/escapes and
-   * outside optional groups: a run of 3+ letters is a
-   * named label (example, www, mail) and makes the rule
-   * specific; 2-letter runs (co, xn) and class/escape
-   * machinery stay generic. */
-  const p = stripOptionalRegexpGroups(prefix);
+   * outside optional/empty-branch groups: a run of 3+
+   * letters is a named label (example, www, mail) and
+   * makes the rule specific; 2-letter runs (co, xn)
+   * and class/escape machinery stay generic. F3: a
+   * factored prefix alternation is generic when ANY
+   * alternative is — ^(www\.[^.]+|[^.]+)\.(de|…)
+   * matches bare sld.<cc> through its second branch —
+   * while ^(www|mail)\.[^.]+\.(de|…) and
+   * ^(www|mail)\.example\.(de|…) stay specific. */
+  const p = stripOptionalRegexpGroups(prefix).replace(/^\^/, '');
+  const branches = splitTopLevelAlternation(p);
+  if (branches.length > 1) {
+    return branches.some(b => regexpPrefixIsGeneric(b));
+  }
+  if (p.startsWith('(')) {
+    const close = matchingParenClose(p, 0);
+    if (close > 0) {
+      const inner = unwrapRegexpGroup(p.slice(0, close + 1));
+      const rest = p.slice(close + 1);
+      return splitTopLevelAlternation(inner)
+        .some(b => regexpPrefixIsGeneric(b + rest));
+    }
+  }
   let run = 0, inClass = false;
   for (let i = 0; i < p.length; i++) {
     const c = p[i];
@@ -2471,7 +2753,7 @@ function regexpEnumerationLabels(pat) {
                * counts both sides instead. */
               (regexpGroupHasBareEndBranch(inner) &&
                 !splitTopLevelAlternation(inner)
-                  .some(b => regexpBranchLabel(b))) ||
+                  .some(b => regexpBranchLabels(b).labels.size > 0)) ||
               (qm && /^(\\\.|\[\.\])/.test(inner))) {
             t = core.slice(0, open);
           } else if (qm) t = core;
@@ -2488,14 +2770,27 @@ function regexpEnumerationLabels(pat) {
     if (depth > 6) return;
     const s = stripEnd(raw.trim());
     if (!s) return;
+    /* F3 H-1R3: bounded exact expansion of a branch
+     * (factored alternation, per-char groups, duplicate
+     * classes/branches, bounded quantifiers, optional
+     * separators). Complete expansion is authoritative
+     * — no legacy recursion, so x(de|fr|…) and co\.uk
+     * never false-count. Incomplete branches (class
+     * shapes, generic-prefix machinery) still recurse. */
+    const addBranch = (b) => {
+      const r = regexpBranchLabels(b);
+      for (const x of r.labels) labels.add(x);
+      if (!r.complete) process(b, depth + 1);
+    };
     const branches = splitTopLevelAlternation(s);
     if (branches.length > 1) {
-      for (const b of branches) {
-        const label = regexpBranchLabel(b);
-        if (label) labels.add(label);
-        else process(b, depth + 1);
-      }
+      for (const b of branches) addBranch(b);
       return;
+    }
+    {
+      const r = regexpBranchLabels(s);
+      for (const x of r.labels) labels.add(x);
+      if (r.complete) return;
     }
     if (s.endsWith(')')) {
       const open = matchingParenOpen(s, s.length - 1);
@@ -2517,20 +2812,16 @@ function regexpEnumerationLabels(pat) {
           .replace(/(?:\\\.|\[\.\]|\.|\?)$/, '')
           .replace(/\(\?:(?:\\\.|\[\.\])\)\?$/, '');
         if (regexpPrefixIsGeneric(prefixCore)) {
-          for (const b of innerBranches) {
-            const label = regexpBranchLabel(b);
-            if (label) labels.add(label);
-            else process(b, depth + 1);
-          }
+          for (const b of innerBranches) addBranch(b);
         }
         return;
       }
       if (regexpPrefixIsGeneric(prefix)) process(inner, depth + 1);
       return;
     }
-    const label = regexpBranchLabel(s);
-    if (label) { labels.add(label); return; }
-    /* Generic prefix + dot + final label: [^.]*\.de,
+    /* Expansion above was incomplete (generic-prefix
+     * machinery): generic prefix + dot + final label:
+     * [^.]*\.de,
      * ^[a-z]+\.de — but not ^example\.de. */
     const m = /^(.*)(?:\\\.|\[\.\])([a-z]{2,})$/.exec(s);
     if (m && isTldLikeLabel(m[2]) && regexpPrefixIsGeneric(m[1])) {
@@ -2597,13 +2888,16 @@ function domainTokensCoverAll(tokens) {
    *      single-label suffixes (domain:<tld>, keyword:.<tld>
    *      / keyword:<tld>, bare <tld> on the raw custom
    *      path, or regexp alternation branches under the
-   *      spellings normalised in regexpEnumerationLabels:
-   *      F1 alternation shapes plus F2a trailing bare-end
-   *      alternation groups (\.|$)/($|\.)/(\b|$), optional
-   *      named prefix ^(www\.)?[^.]+, and per-char-group /
-   *      internal-optional-dot / degenerate-range branch
-   *      cores). Arbitrary keywords/intranet labels do
-   *      not count (M-2).
+   *      grammar expanded in regexpEnumerationLabels:
+   *      F1 alternation shapes, F2a trailing bare-end
+   *      alternation groups (\.|$)/($|\.)/(\b|$) and
+   *      optional named prefix ^(www\.)?[^.]+, and F3
+   *      bounded exact branch expansion — factored
+   *      alternation d(e|k|z)|…, (d)e, [dd][ee],
+   *      d{0,1}e, d-?e, (d|d)e — plus empty-branch
+   *      optional prefixes ^(www\.|)[^.]+ and factored
+   *      generic prefix alternations). Arbitrary
+   *      keywords/intranet labels do not count (M-2).
    * What remains inherent, precisely: enumerations below
    * 12 TLD-like labels; >=12 obscure gTLDs outside the
    * common list; 12 two-letter intranet labels (spelled
@@ -2612,11 +2906,12 @@ function domainTokensCoverAll(tokens) {
    * length (e.g. \.[a-m]{2}$ — half of ccTLD space, and
    * vowel-start shapes); a single TLD length > 24;
    * second-level enumerations (domain:co.uk + …); regexp
-   * branch cores obscured beyond the normalised grammar
-   * above (multi-letter classes inside a branch such as
-   * d[a-z] spelled per ccTLD, mandatory-dot branch cores
-   * d\.e, branch interiors with anchors/quantified
-   * multi-char groups); regexp shapes anchored on SLD
+   * branch cores outside the exact expansion grammar
+   * above (class shapes with >2 distinct chars inside a
+   * branch such as d[a-z] spelled per ccTLD, wildcard-dot
+   * cores d.e, mandatory-dot branch cores d\.e,
+   * interior anchors, a branch expansion over its
+   * bounded budget); regexp shapes anchored on SLD
    * forms no template carries (alpha SLD > 32 chars, a
    * mandatory named subdomain word like
    * ^mail\..*\.[a-z]{2}$ or ^www\.[^.]+\.(de|…)$,

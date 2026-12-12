@@ -132,6 +132,9 @@ ok(/paintMozillaSignedOutControls/.test(app) &&
    /mozillaAccountState === 'not-signed-in'/.test(app) &&
    /disableWithReason\(b, 'Sign in first/.test(app),
   'A2-5: known signed-out disables Refresh/Prepare/Sign out with reason');
+ok(/btn\.classList\.remove\('dis'\); btn\.removeAttribute\('title'\);/.test(app) &&
+   /if \(reenable && currentScreen === 'mozilla'\) wireChipbtns\(\);/.test(app),
+  'F3 Moz3-1: Prepare/Sign out chips re-enable + rebind when fresh status is not signed-out');
 
 // L-2065-9 donor-off + stale pass: non-forced prepare proceeds
 // (the exact post-login state that errored on the owner's PC).

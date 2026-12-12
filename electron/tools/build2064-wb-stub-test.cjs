@@ -647,6 +647,142 @@ const echDialer = (cfg, tag) => {
         domain: ['regexp:' + rx], outboundTag: 'direct' }]).rules.length === 1 &&
       buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
   }
+  /* BUILD 2065 F3 (H-1R3, adversarial round 3): exact
+   * enumeration spellings one step sideways from F2a —
+   * group on first char only, exact factored
+   * alternation, empty-branch optional prefix,
+   * duplicate-char classes, bounded quantifiers,
+   * optional hyphen separator, duplicate-branch groups.
+   * Closed by bounded exact branch expansion
+   * (regexpBranchLabels), not a spelling list. Per-row
+   * locks editor + raw + custom, legit narrow /
+   * specific / subdomain controls beside them. */
+  const factored = list => {
+    const m = {};
+    for (const c of list) (m[c[0]] = m[c[0]] || []).push(c[1]);
+    return Object.entries(m)
+      .map(([a, bs]) => a + '(' + bs.join('|') + ')').join('|');
+  };
+  for (const [name, rx] of [
+      ['group on first char (d)e',
+        '\\.(' + cc58.map(c => '(' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['non-capturing first char (?:d)e',
+        '\\.(' + cc58.map(c => '(?:' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['double group ((d))e',
+        '\\.(' + cc58.map(c => '((' + c[0] + '))' + c[1]).join('|') + ')$'],
+      ['mixed plain + (d)e 12',
+        '\\.(' + cc58.slice(0, 6).join('|') + '|' +
+          cc58.slice(6, 12).map(c => '(' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['12-at-bar (d)e',
+        '\\.(' + cc58.slice(0, 12).map(c => '(' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['factored alternation 12 exact',
+        '\\.(' + factored(cc58.slice(0, 12)) + ')$'],
+      ['factored alternation 58',
+        '\\.(' + factored(cc58) + ')$'],
+      ['nested factored alternation',
+        '\\.((d(e|k))|(f(r|i))|(i(t|e|s))|(n(l|o))|(b(e|g|a|d)))$'],
+      ['cross product (d|f|i|n)(e|r|t) 12',
+        '\\.((d|f|i|n)(e|r|t))$'],
+      ['single factored branch 12',
+        '\\.(d(e|k|z|a|b|c|f|g|h|i|j|l))$'],
+      ['empty-branch optional prefix (www\\.|)',
+        '^(www\\.|)[^.]+\\.(' + alt + ')$'],
+      ['empty-branch optional prefix (|www\\.)',
+        '^(|www\\.)[^.]+\\.(' + alt + ')$'],
+      ['empty-branch multi prefix (www\\.|mail\\.|)',
+        '^(www\\.|mail\\.|)[^.]+\\.(' + alt + ')$'],
+      ['empty-branch prefix without dot (www|)',
+        '^(www|)[^.]+\\.(' + alt + ')$'],
+      ['nested empty-branch prefix ((www\\.|))',
+        '^((www\\.|))[^.]+\\.(' + alt + ')$'],
+      ['factored generic prefix alternation',
+        '^(www\\.[^.]+|[^.]+)\\.(' + alt + ')$'],
+      ['duplicate-char class [dd][ee]',
+        '\\.(' + cc58.map(c => '[' + c[0] + c[0] + '][' + c[1] + c[1] + ']').join('|') + ')$'],
+      ['duplicate-char class [dd]e',
+        '\\.(' + cc58.map(c => '[' + c[0] + c[0] + ']' + c[1]).join('|') + ')$'],
+      ['duplicate-char class d[ee]',
+        '\\.(' + cc58.map(c => c[0] + '[' + c[1] + c[1] + ']').join('|') + ')$'],
+      ['small-class cross [df][er]… 12',
+        '\\.([df][er]|[in][lt]|[bs][eg])$'],
+      ['bounded quantifier d{0,1}e',
+        '\\.(' + cc58.map(c => c[0] + '{0,1}' + c[1]).join('|') + ')$'],
+      ['bounded quantifier d{1,2}e',
+        '\\.(' + cc58.map(c => c[0] + '{1,2}' + c[1]).join('|') + ')$'],
+      ['bounded quantifier d{0,2}e',
+        '\\.(' + cc58.map(c => c[0] + '{0,2}' + c[1]).join('|') + ')$'],
+      ['optional hyphen separator d-?e',
+        '\\.(' + cc58.map(c => c[0] + '-?' + c[1]).join('|') + ')$'],
+      ['duplicate-branch group (d|d)e',
+        '\\.(' + cc58.map(c => '(' + c[0] + '|' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['duplicate-branch group d(e|e)',
+        '\\.(' + cc58.map(c => c[0] + '(' + c[1] + '|' + c[1] + ')').join('|') + ')$'],
+      ['empty-branch char (d|)e',
+        '\\.(' + cc58.map(c => '(' + c[0] + '|)' + c[1]).join('|') + ')$'],
+      ['factored + trailing bare-end group',
+        '\\.(' + factored(cc58) + ')(\\.|$)'],
+      ['empty-branch prefix + factored',
+        '^(www\\.|)[^.]+\\.(' + factored(cc58) + ')$']]) {
+    check('F3 H-1R3 enumeration spelling refused editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: ['regexp:' + rx], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  /* F3 negative controls: legit narrow / specific /
+   * subdomain / second-level / residual-shape rules in
+   * the same spellings stay accepted editor+raw+custom. */
+  for (const [name, rx] of [
+      ['specific SLD factored 58',
+        '^example\\.(' + factored(cc58) + ')$'],
+      ['mandatory www generic SLD factored',
+        '^www\\.[^.]+\\.(' + factored(cc58) + ')$'],
+      ['mandatory www|mail prefix generic SLD',
+        '^(www\\.|mail\\.)[^.]+\\.(' + alt + ')$'],
+      ['empty-branch prefix specific SLD',
+        '^(www\\.|)example\\.(' + alt + ')$'],
+      ['empty-branch prefix specific factored',
+        '^(www\\.|)example\\.(' + factored(cc58) + ')$'],
+      ['11 factored below bar',
+        '\\.(' + factored(cc58.slice(0, 11)) + ')$'],
+      ['11 (d)e below bar',
+        '\\.(' + cc58.slice(0, 11).map(c => '(' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['11 [dd][ee] below bar',
+        '\\.(' + cc58.slice(0, 11)
+          .map(c => '[' + c[0] + c[0] + '][' + c[1] + c[1] + ']').join('|') + ')$'],
+      ['11 d{0,1}e below bar',
+        '\\.(' + cc58.slice(0, 11).map(c => c[0] + '{0,1}' + c[1]).join('|') + ')$'],
+      ['11 d-?e below bar',
+        '\\.(' + cc58.slice(0, 11).map(c => c[0] + '-?' + c[1]).join('|') + ')$'],
+      ['subdomain word alternation 12',
+        '^(www|mail|api|cdn|ftp|ssh|vpn|dev|test|stage|prod|admin)' +
+        '\\.example\\.com$'],
+      ['two-letter subdomain alternation 12',
+        '^(' + cc58.slice(0, 12).join('|') + ')\\.example\\.com$'],
+      ['second-level regexp enumeration 12',
+        '\\.(' + ('co\\.uk co\\.jp com\\.br com\\.au co\\.nz co\\.za ' +
+          'com\\.mx com\\.ar co\\.kr com\\.tr com\\.pl co\\.id')
+          .split(' ').join('|') + ')$'],
+      ['narrow gTLD factored',
+        '\\.(c(om|o)|org|net)$'],
+      ['intranet word alternation 12',
+        '\\.(alpha|bravo|charlie|delta|echo|foxtrot|golf|hotel|' +
+        'india|juliet|kilo|lima)$'],
+      ['x-prefixed branch labels x(de|…12)',
+        '\\.(x(de|fr|it|es|nl|be|ch|at|pl|se|no|dk))$'],
+      ['class-shape residual d[a-z] x12',
+        '\\.(' + cc58.slice(0, 12).map(c => c[0] + '[a-z]').join('|') + ')$'],
+      ['specific SLD cross product',
+        '^example\\.((d|f|i|n)(e|r|t))$']]) {
+    check('F3 H-1R3 legit narrow still accepted editor+raw+custom: ' + name,
+      editorOk(['regexp:' + rx]) &&
+      P.compileRoutingRules([{ type: 'field',
+        domain: ['regexp:' + rx], outboundTag: 'direct' }]).rules.length === 1 &&
+      buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
+  }
+
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */

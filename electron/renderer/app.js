@@ -2464,12 +2464,24 @@ wireMozillaDonorHooks();
  * nulls onclick). */
 function paintMozillaSignedOutControls() {
   const signedOut = mozillaAccountState === 'not-signed-in';
+  let reenable = false;
   document.querySelectorAll('#app .chipbtn').forEach(btn => {
     const label = btn.textContent.trim();
-    if (/^(prepare now|sign out)$/i.test(label) && signedOut) {
+    if (!/^(prepare now|sign out)$/i.test(label)) return;
+    if (signedOut) {
       disableWithReason(btn, 'Sign in first — there is no Mozilla account on the core yet.');
+    } else if (btn.classList.contains('dis')) {
+      /* BUILD 2065 F3 (Moz3-1): chips rebuilt under a
+       * stale signed-out state must come back live when
+       * the fresh status is signed-in/unknown — clear
+       * the disabled paint and rebind below (disable
+       * nulled onclick), exactly like Refresh. */
+      btn.classList.remove('dis'); btn.removeAttribute('title');
+      btn.style.cursor = 'pointer';
+      reenable = true;
     }
   });
+  if (reenable && currentScreen === 'mozilla') wireChipbtns();
   document.querySelectorAll('[data-action="mozilla-refresh-pings"]').forEach(b => {
     if (signedOut) {
       disableWithReason(b, 'Sign in first — locations load after sign-in.');
