@@ -185,6 +185,10 @@ const makeDonor = (src, opts) => {
   const clearV2rayAttemptProfile = (t) => {
     if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
   };
+  let v2rayDonorScaffolding = null; // SB re-pin (ADV14-3 spawn token)
+  const clearV2rayDonorScaffolding = (t) => {
+    if (!t || v2rayDonorScaffolding === t) v2rayDonorScaffolding = null;
+  };
   let word = o.word || 'Idle';
   const engineState = { get: () => word, set: (e, w) => { word = w; } };
   const isInFlightWord = (w) =>

@@ -78,6 +78,10 @@ const adoptChunk = sliceOf(appSrc,
   '    refreshRailStates(); refreshConnectBar();');
 const donorChunk = sliceOf(appSrc,
   'async function startV2rayDonorFace', '/* The donor stop');
+/* SB re-pin (ADV14-3): donor spawn marks/clears the
+ * scaffolding identity token — extract its decl+clear. */
+const scaffoldChunk = sliceOf(appSrc,
+  'let v2rayDonorScaffolding', 'function homeWordEngine()');
 const declChunk = sliceOf(appSrc,
   'let v2rayAttemptProfile = null;',
   'async function onTrafficDelta');
@@ -252,7 +256,7 @@ function makeDonorWorld(opts) {
   });
   vm.runInContext(
     helpersChunk + '\n' + selChunk + '\n' + declChunk + '\n' +
-    (opts.donorChunk || donorChunk) +
+    scaffoldChunk + '\n' + (opts.donorChunk || donorChunk) +
     '\nthis.__donor = startV2rayDonorFace;' +
     '\nthis.__stamp = () => v2rayAttemptProfile;' +
     '\nthis.__setStamp = (s) => { v2rayAttemptProfile = s; };' +

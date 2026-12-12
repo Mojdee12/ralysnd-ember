@@ -582,42 +582,64 @@ function liveWordEngine() {
   if (isConnectedWord(engineState.get(sel))) return sel;
   return ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;
 }
-/* BUILD 2067 fix ADV13-2 (adversarial round-13 Low):
- * the Mozilla bootstrap donor window. QA's within-tier
- * selected-wins only covered both-Connecting and
- * both-Connected: in the real sequence the donor V2Ray
- * face reaches Connected beside Mozilla Connecting, so
- * the Connected tier won outright, and the boot
- * listener then adopted selectedEngine='v2ray' on the
- * donor transition — Home/rail named the donor
- * scaffolding and the route button Disconnect killed
- * it mid-bootstrap instead of cancelling the Mozilla
- * attempt the user started. The attempt now outranks
- * its own scaffolding: while the Mozilla connect
- * flight stands with Mozilla in-flight and the donor
- * face Connected, Home/tab chrome/route click derive
- * Mozilla (Connecting…, click = its deliberate
- * cancel), the rail paints CONNECTING Mozilla (donor
- * named secondarily, never CONNECTED Mozilla), and
- * the boot listener does not adopt the donor into
- * selectedEngine. Identity, not just words: the
- * flight captures donorScaffolding at Mozilla connect
- * entry — V2Ray already Connected or resolving a user
- * attempt then is the user's session (borrowed donor
- * / donor off), the Connected tier still wins exactly
- * as QA-3c locks, and only a V2Ray Connected that
- * appears beside the flight with no user session or
- * attempt predating it is scaffolding. Stopping
- * Mozilla keeps the attempt named through cancel
- * teardown; Failed/Idle/Connected Mozilla ends the
- * window and the live tier derives again.
- * mozillaConnectFlight is declared with the Mozilla
- * panel state below; this only runs after boot. */
+/* BUILD 2067 fix ADV13-2 + ADV14-3 (adversarial
+ * round-14 Low): the Mozilla bootstrap donor window.
+ * QA's within-tier selected-wins only covered
+ * both-Connecting and both-Connected: in the real
+ * sequence the donor V2Ray face reaches Connected
+ * beside Mozilla Connecting, so the Connected tier
+ * won outright, and the boot listener then adopted
+ * selectedEngine='v2ray' on the donor transition —
+ * Home/rail named the donor scaffolding and the
+ * route button Disconnect killed it mid-bootstrap
+ * instead of cancelling the Mozilla attempt the
+ * user started. ADV13-2 inferred scaffolding from
+ * the V2Ray word at Mozilla connect entry; ADV14-3
+ * proved identity-by-absence wrong both ways: a
+ * manual/auto-reconnect V2Ray connect during the
+ * Mozilla flight (donor off/relay) was mislabelled
+ * donor, and the Prepare-now / manual-ping-gate
+ * donor windows (Mozilla Idle, no connect flight)
+ * were uncovered — Home/rail named the donor,
+ * route Disconnect killed it mid-prepare, adoption
+ * stole selectedEngine. Identity now marks at
+ * donor SPAWN, never borrowed: startV2rayDonorFace
+ * sets v2rayDonorScaffolding (an identity token
+ * naming the spawned face) immediately before
+ * issuing the owned start — after the final
+ * borrow/refuse recheck, synchronous config build
+ * only between mark and issue, so the Connected
+ * transition inside start() already sees it and no
+ * user attempt can interleave or be joined. Borrow
+ * and refuse paths never mark. The token clears
+ * token-guarded on spawn failure, in
+ * stopV2rayDonorFace's finally (face-identity
+ * guarded), and in the boot word listener when the
+ * v2ray word leaves Connected+in-flight (manual
+ * disconnect/cancel/core death bypass the donor
+ * stop hook) — a later genuine session is never
+ * mislabelled. While the token stands, Home/tab
+ * chrome/route click derive Mozilla and the boot
+ * listener does not adopt the donor; the rail
+ * paints by the Mozilla word (Connecting/Stopping
+ * attempt, Idle prepare window, Connected session
+ * with the donor secondary — never a false
+ * CONNECTED Mozilla, protection still reads the
+ * live fact). Mozilla Failed ends the window: a
+ * leftover donor derives as live V2Ray so the user
+ * can disconnect it (RB-2c). The predicate does
+ * not require a live/in-flight v2ray word: the
+ * mark-to-first-word gap is scaffolding too. */
+let v2rayDonorScaffolding = null; // ADV14-3 identity token {face} | null
+function clearV2rayDonorScaffolding(token) {
+  if (!token || v2rayDonorScaffolding === token) {
+    v2rayDonorScaffolding = null;
+  }
+}
 function mozillaBootstrapAttempt() {
-  return !!(mozillaConnectFlight &&
-    mozillaConnectFlight.donorScaffolding === true &&
-    isInFlightWord(engineState.get('mozilla')) &&
-    isConnectedWord(engineState.get('v2ray')));
+  return !!(v2rayDonorScaffolding &&
+    String(engineState.get('mozilla') || '').trim().toLowerCase() !== 'failed' &&
+    String(engineState.get('v2ray') || '').trim().toLowerCase() !== 'failed');
 }
 function homeWordEngine() {
   if (mozillaBootstrapAttempt()) return 'mozilla'; // ADV13-2
@@ -758,14 +780,25 @@ async function syncSubsProfilesToStore() {
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
   const oldProfiles = store.profiles || [];
   const keep = oldProfiles.filter((p) => !p.subId);
+  /* ADV14-2: a non-built-in registry sub with no store
+   * record was Removed (or never adopted) — syncing it
+   * re-added profiles + credentials and the quota loop
+   * recreated its record. Built-ins may legitimately
+   * have no record and keep syncing. syncableSub below
+   * re-reads the store per call: the quota loop runs
+   * after awaits, so a Remove during the persist is
+   * seen there too. */
   /* BUILD 2062 FIX (C-2): every re-parse assigns fresh ids, so all
    * old subscription profiles are dropped here — their vault
    * entries must go with them, or every Update orphans ~5,215
    * cred:* entries. Deleted in one bulk call before the persist
    * (persistProfiles' orphan sweep is the backstop, not the plan). */
   const dropped = oldProfiles.filter((p) => p.subId);
+  const syncableSub = (sub) => !!sub.builtin ||
+    (store.subscriptions || []).some(x => x && x.id === sub.id);
   let added = 0;
   for (const sub of S.allSubscriptions()) {
+    if (!syncableSub(sub)) continue;
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
     for (const p of fresh) keep.push(p);
     added += fresh.length;
@@ -795,6 +828,7 @@ async function syncSubsProfilesToStore() {
   let quotaTouched = false;
   const quotaGroups = (typeof S.subscriptionGroups === 'function') ? (S.subscriptionGroups() || []) : [];
   for (const sub of S.allSubscriptions()) {
+    if (!syncableSub(sub)) continue; // ADV14-2: no record recreation for a removed sub
     const grp = quotaGroups.find(g => g.id === sub.id) || null;
     if (grp && grp.updatedAt) {
       let rec = (store.subscriptions || []).find(x => x && x.id === sub.id);
@@ -1924,29 +1958,44 @@ function refreshRailStates() {
    * engine + the selected profile). */
   const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home
   const live = !!liveEng;
-  /* ADV13-2: during the bootstrap donor window the
-   * rail names the Mozilla ATTEMPT (CONNECTING, never
-   * a false CONNECTED Mozilla and never the donor as
-   * the headline); the donor stays visible secondarily
-   * in the sub-line and its nav dot/tag, and the
-   * protection word below still reads the live fact. */
+  /* ADV13-2 + ADV14-3: during the bootstrap donor
+   * window the rail names Mozilla, never the donor
+   * as the headline and never a false CONNECTED
+   * Mozilla: the word follows the Mozilla word
+   * (CONNECTING/STOPPING attempt, PREPARING in the
+   * Idle Prepare-now/ping-gate window, CONNECTED
+   * only when Mozilla itself is), the donor stays
+   * visible secondarily in the sub-line and its nav
+   * dot/tag, and the protection word below still
+   * reads the live fact. */
   const bootstrap = mozillaBootstrapAttempt();
-  const bootstrapStopping = bootstrap &&
-    String(engineState.get('mozilla')).trim().toLowerCase() === 'stopping';
+  const mozillaWord = String(engineState.get('mozilla') || '')
+    .trim().toLowerCase();
+  const bootstrapStopping = bootstrap && mozillaWord === 'stopping';
+  const bootstrapConnected = bootstrap && mozillaWord === 'connected';
+  const bootstrapPreparing = bootstrap && !bootstrapConnected &&
+    !isInFlightWord(engineState.get('mozilla'));
   const wEl = document.getElementById('rail-status-word');
   if (wEl) {
-    wEl.textContent = bootstrapStopping ? 'STOPPING'
+    wEl.textContent = bootstrapConnected ? 'CONNECTED'
+      : bootstrapStopping ? 'STOPPING'
+      : bootstrapPreparing ? 'PREPARING'
       : bootstrap ? 'CONNECTING' : (live ? 'CONNECTED' : 'DISCONNECTED');
-    wEl.style.color = bootstrap ? '#FF7A29' : (live ? '#3ED598' : '#8E8E94');
-    wEl.classList.toggle('lit', live && !bootstrap);
+    wEl.style.color = bootstrap && !bootstrapConnected ? '#FF7A29'
+      : (live ? '#3ED598' : '#8E8E94');
+    wEl.classList.toggle('lit', live && (!bootstrap || bootstrapConnected));
   }
   const sEl = document.getElementById('rail-status-sub');
   if (sEl) {
     const pr = live ? connectedProfileFor(liveEng) : null;
     const prLive = pr ? liveProfileOf(pr) : null;
     const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
-    sEl.textContent = bootstrapStopping
+    sEl.textContent = bootstrapConnected
+      ? 'Mozilla · connected — Guardian pass preparing via V2Ray bootstrap donor'
+      : bootstrapStopping
       ? 'Mozilla · stopping — V2Ray bootstrap donor still up'
+      : bootstrapPreparing
+      ? 'Mozilla · preparing Guardian pass via V2Ray bootstrap donor'
       : bootstrap
       ? 'Mozilla · connecting via V2Ray bootstrap donor'
       : live
@@ -2830,6 +2879,11 @@ async function startV2rayDonorFace() {
    * donor exit now clears token-guarded; a newer attempt
    * that stamped during the donor awaits keeps its stamp. */
   const donorStampToken = {};
+  /* ADV14-3: the scaffolding identity token, marked
+   * only at owned spawn issue below (never on borrow/
+   * refuse); the outer catch clears it token-guarded
+   * on any spawn failure. */
+  let donorScaffoldToken = null;
   v2rayAttemptProfile = { profileId: p.id, token: donorStampToken };
   try {
     const proxyMode = settingGet('tunMode') === false;
@@ -2842,6 +2896,14 @@ async function startV2rayDonorFace() {
       const clashSecret = newClashSecret();
       const sbCfg = EP.buildSingboxConfig(p, singboxConnectOpts({ clashSecret })); // BUILD 2063 (F-1)
       CTRLS.singbox.clashSecret = clashSecret;
+      /* ADV14-3: mark scaffolding at spawn issue — the
+       * entry checks proved no live/active face and no
+       * in-flight word, config build above is
+       * synchronous, so this spawn joins nobody and the
+       * Connected transition inside startWithConfig
+       * already carries the donor identity. */
+      donorScaffoldToken = { face: sb };
+      v2rayDonorScaffolding = donorScaffoldToken;
       await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
       trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
       clearV2rayAttemptProfile(donorStampToken); // ADV11-1
@@ -2927,6 +2989,19 @@ async function startV2rayDonorFace() {
      * user attempt can interleave or be joined. */
     issueFace = recheckFacesAtIssue();
     if (issueFace) return issueFace;
+    /* ADV14-3: mark scaffolding at spawn issue — the
+     * recheck above proved no live/active face and no
+     * in-flight word in this same tick, only
+     * synchronous config build sits between the mark
+     * and start() registering its flight, so this
+     * spawn joins nobody, nobody can join it as a
+     * predating user attempt, and the Connected
+     * transition inside start() already carries the
+     * donor identity. A manual/auto connect in the
+     * pre-spawn awaits above was borrowed/refused by
+     * the recheck and never marked. */
+    donorScaffoldToken = { face: CTRLS.v2ray };
+    v2rayDonorScaffolding = donorScaffoldToken;
     try {
       if (customBuilt) {
         await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
@@ -2958,6 +3033,7 @@ async function startV2rayDonorFace() {
     return CTRLS.v2ray;
   } catch (e) {
     clearV2rayAttemptProfile(donorStampToken); // ADV12-2: no donor exit leaks the stamp
+    clearV2rayDonorScaffolding(donorScaffoldToken); // ADV14-3: failed spawn is no scaffolding
     throw e;
   }
 }
@@ -2966,6 +3042,15 @@ async function startV2rayDonorFace() {
  * disconnect performs — the face's stop, the ByeDPI hop
  * teardown, and the traffic session's end. */
 async function stopV2rayDonorFace(face) {
+  /* ADV14-3: capture the scaffolding token this stop
+   * retires; cleared in the finally, token-guarded,
+   * only when it names this face (or no face was
+   * handed back — the stop-active-faces path). A
+   * newer donor's token is never cleared by a stale
+   * stop, and the token stands through teardown so
+   * the Stopping word still derives Mozilla. */
+  const scaffoldToken = v2rayDonorScaffolding;
+  try {
   if (face && typeof face.stop === 'function') await face.stop();
   /* ADV4-2 audit: no face handed back — stop the ACTIVE
    * face(s) (a sing-box donor still connecting has
@@ -2974,6 +3059,11 @@ async function stopV2rayDonorFace(face) {
   else await stopV2rayFaces();
   if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
   await endTrafficSession();
+  } finally {
+    if (scaffoldToken && (!face || scaffoldToken.face === face)) {
+      clearV2rayDonorScaffolding(scaffoldToken);
+    }
+  }
 }
 function wireMozillaDonorHooks() {
   if (!CTRLS.mozilla) return;
@@ -3191,6 +3281,14 @@ function paintRouteBar(barEng) {
   const word = engineState.get(barEng);
   const connected = isConnectedWord(word);
   const inFlight = isInFlightWord(word);
+  /* ADV14-3: the Prepare-now/ping-gate donor window —
+   * Mozilla Idle while donor scaffolding is up. The
+   * route control names Mozilla Preparing (click =
+   * Mozilla connect joining the prepare), never a
+   * Disconnect that kills the scaffolding, and the
+   * pill never reads No tunnel over the live donor. */
+  const bootstrapPreparing = barEng === 'mozilla' && !connected &&
+    !inFlight && mozillaBootstrapAttempt();
   const btn = document.getElementById('route-connect');
   /* BUILD 2066 GA (M-1R): the hero Connect is disabled while a
    * Mozilla sign-out delete is in flight — connecting against
@@ -3203,7 +3301,7 @@ function paintRouteBar(barEng) {
   const signOutBlocksConnect = barEng === 'mozilla' && mozillaSigningOut && !connected;
   if (btn) {
     btn.classList.toggle('lit', connected);
-    btn.classList.toggle('connecting', inFlight);
+    btn.classList.toggle('connecting', inFlight || bootstrapPreparing);
     btn.classList.toggle('dis', signOutBlocksConnect);
     if (typeof btn.setAttribute === 'function') {
       if (signOutBlocksConnect) btn.setAttribute('aria-disabled', 'true');
@@ -3212,12 +3310,12 @@ function paintRouteBar(barEng) {
     if (btn.style) btn.style.pointerEvents = signOutBlocksConnect ? 'none' : '';
   }
   const w = document.getElementById('route-connect-word');
-  if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : (barEng === 'lantern' ? 'Connect with Lantern' : 'Connect'));
+  if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : (bootstrapPreparing ? 'Preparing…' : (barEng === 'lantern' ? 'Connect with Lantern' : 'Connect')));
   const s = document.getElementById('route-connect-sub');
   if (s) {
     /* ADV11-1: connected/in-flight the sub-line names the
      * session/attempt profile; selected only pre-connect. */
-    const p = (connected || inFlight)
+    const p = (connected || inFlight || bootstrapPreparing)
       ? connectedProfileFor(barEng) : selectedProfileFor(barEng);
     /* BUILD 2060 win-fresh (P21): the approved Lantern sample has no
      * sub-line under its button — a bare engine label reads as a
@@ -3230,8 +3328,8 @@ function paintRouteBar(barEng) {
    * same proof word — full orange only on Connected. */
   const pill = document.getElementById('home-pill');
   if (pill) {
-    pill.className = connected ? 'pill ok' : (inFlight ? 'pill warn' : 'pill off');
-    pill.innerHTML = '<span class="dot"></span>' + (connected ? 'Traffic proven' : (inFlight ? 'Connecting…' : 'No tunnel'));
+    pill.className = connected ? 'pill ok' : ((inFlight || bootstrapPreparing) ? 'pill warn' : 'pill off');
+    pill.innerHTML = '<span class="dot"></span>' + (connected ? 'Traffic proven' : (inFlight ? 'Connecting…' : (bootstrapPreparing ? 'Preparing…' : 'No tunnel')));
   }
   const statusPanel = document.getElementById('home-status-panel');
   if (statusPanel) statusPanel.classList.toggle('lit', connected);
@@ -3247,7 +3345,8 @@ function refreshConnectBar() {
      * placeholders or a false No-tunnel over a live session. */
     const sel = homeWordEngine();
     paintBarCells(sel, isConnectedWord(engineState.get(sel)),
-      isInFlightWord(engineState.get(sel))); // ADV13-3
+      isInFlightWord(engineState.get(sel)) ||
+      (sel === 'mozilla' && mozillaBootstrapAttempt())); // ADV13-3 + ADV14-3
     paintRouteBar(sel);
     return;
   }
@@ -3259,6 +3358,11 @@ function refreshConnectBar() {
   // ring is REMOVED by owner order 2026-12-01; the card button
   // is the only connect control on every page.)
   const inFlight = isInFlightWord(word);
+  /* ADV14-3: Prepare-now/ping-gate donor window on the
+   * Mozilla-derived Home — hero names Preparing, not
+   * Disconnected/No-traffic over the live donor. */
+  const bootstrapPreparing = eng === 'mozilla' &&
+    !isConnectedWord(word) && !inFlight && mozillaBootstrapAttempt();
   paintConnectStatus(eng, word);
   // Exact word only (audit C4): 'Disconnected' contains 'connected'
   // and must keep the pill on CONNECT, never flip it to DISCONNECT.
@@ -3269,7 +3373,9 @@ function refreshConnectBar() {
   // white tracked caps. The sub-line composes the sample's
   // shape: ENGINE · PLACE — CONFIG · TAP THE POWER BUTTON TO …
   document.querySelectorAll('.heroword').forEach(w => {
-    w.textContent = connected ? 'Connected' : (word === 'Idle' ? 'Disconnected' : word);
+    w.textContent = connected ? 'Connected'
+      : (bootstrapPreparing ? 'Preparing'
+        : (word === 'Idle' ? 'Disconnected' : word));
   });
   const homePanel = document.getElementById('home-status-panel');
   if (homePanel) homePanel.classList.toggle('lit', connected);
@@ -3279,11 +3385,13 @@ function refreshConnectBar() {
      * tap-… composition. */
     el.textContent = inFlight
       ? (String(word).trim().toLowerCase() === 'stopping' ? 'Stopping… ' : 'Connecting… ') + (ENGINE_LABEL[eng] || eng)
-      : connected
+      : bootstrapPreparing
+        ? 'Preparing Guardian pass via V2Ray bootstrap donor…'
+        : connected
         ? 'Tunnel proven live — real traffic passed through the exit. Full orange only because the proof is in.'
         : 'No traffic is routed. Pick an engine and connect — nothing leaves this machine until the tunnel is proven.';
   });
-  paintBarCells(eng, connected, inFlight); // ADV13-3
+  paintBarCells(eng, connected, inFlight || bootstrapPreparing); // ADV13-3 + ADV14-3
   if ((currentScreen === 'home' || currentScreen === 'home-connected') && typeof paintHome === 'function') paintHome();
   // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
   // paint loop is GONE with the ring it painted. The honesty
@@ -7966,9 +8074,33 @@ function subscriptionMenuItems(g) {
     ...(builtin ? [] : [{ label: 'Remove subscription', fn: async () => {
         if (!(await emberConfirm('Remove subscription "' + g.name + '" and its ' + g.profiles.length + ' config(s)?'))) return;
         const removed = (store.profiles || []).filter(p => p.subId === subId);
-        store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
-        for (const pr of removed) await deleteProfileCredentials(pr.id);
+        /* ADV14-1: membership goes FIRST, synchronously,
+         * before any await. This handler used to remove the
+         * record LAST — after the per-profile credential
+         * loop — so a delete IN PROGRESS still passed every
+         * identity-membership recheck (importSubscription
+         * post-fetch / post-loop, the registry auto-update
+         * branch): a refresh released during the loop
+         * re-imported orphan profiles + credentials under
+         * the dead subId and the delete then removed only
+         * the record. The window grew with profile count.
+         * ADV14-2: the registry record goes in the same
+         * synchronous step — Remove never called
+         * removeSubscription, so a legacy registry entry
+         * survived and manual Update-all synced it back.
+         * Guarded: removeSubscription throws for a built-in
+         * (no Remove item is offered for one) and for a
+         * store-only subscription with no registry entry. */
         store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);
+        store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
+        const regS = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        const regSub = regS && typeof regS.findSubscription === 'function'
+          ? regS.findSubscription(subId) : null;
+        if (regSub && !regSub.builtin &&
+            typeof regS.removeSubscription === 'function') {
+          try { regS.removeSubscription(subId); } catch {}
+        }
+        for (const pr of removed) await deleteProfileCredentials(pr.id);
         /* BUILD 2062 FIX (review R2-W4): the raw secretsDelete
          * calls below used to leave stale suburl:/suburlfb:
          * entries in the vaultedValues change cache — a later
@@ -8341,7 +8473,11 @@ function paintHome() {
    * painted A's counters under the Session panel. The
    * selection derives counters only truly pre-connect;
    * the Selected-config card above keeps p either way. */
-  const homeInFlight = isInFlightWord(engineState.get(eng));
+  /* ADV14-3: the Prepare-now/ping-gate donor window is
+   * the same identity tier — Session counters dash,
+   * never the donor/selected profile's counters. */
+  const homeInFlight = isInFlightWord(engineState.get(eng)) ||
+    (eng === 'mozilla' && !homeConnected && mozillaBootstrapAttempt());
   const sessP = (homeConnected || homeInFlight)
     ? connectedProfileFor(eng) : p;
   const profiles = store.profiles || [];
@@ -9950,20 +10086,16 @@ async function toggleConnect(engine) {
        * (its synchronous prefix must never observe no flight),
        * and it spans prepare AND the core toggle, so sign-out
        * cannot pass while either is mid-flight. */
-      /* ADV13-2: capture whether a V2Ray Connected
-       * appearing during this flight would be donor
-       * scaffolding (no user V2Ray session/attempt
-       * predates the Mozilla connect — a Stopping word
-       * is a session ending, not an attempt) or the
-       * user's own live/resolving session the donor
-       * would merely borrow. mozillaBootstrapAttempt
-       * and the boot adoption listener key on it. */
-      const v2rayWordAtEntry = engineState.get('v2ray');
-      const connectToken = {
-        donorScaffolding: !(isConnectedWord(v2rayWordAtEntry) ||
-          (isInFlightWord(v2rayWordAtEntry) &&
-            String(v2rayWordAtEntry).trim().toLowerCase() !== 'stopping')),
-      };
+      /* ADV14-3: the flight token is sign-out identity
+       * only. Donor scaffolding is NOT inferred from
+       * the V2Ray word here (identity-by-absence
+       * mislabelled manual/auto V2Ray connects during
+       * this flight and missed the Prepare-now/ping
+       * windows): startV2rayDonorFace marks
+       * v2rayDonorScaffolding at owned spawn, and
+       * mozillaBootstrapAttempt + the boot adoption
+       * listener key on that token. */
+      const connectToken = {};
       mozillaConnectFlight = connectToken;
       try {
         /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
@@ -10274,14 +10406,15 @@ async function boot() {
     // engine that is actually live. EngineState.set only fires on a
     // word change, so this is a transition INTO Connected; the
     // differs-guard keeps it loop-free and disconnect changes nothing.
-    /* ADV13-2: a donor-scaffolding Connected during a
-     * Mozilla bootstrap is not a user engine choice —
-     * adopting it stole selectedEngine from the Mozilla
-     * attempt (selected-labelled surfaces, shortcut and
-     * the within-tier derivation then named the donor).
-     * The Mozilla Connected that ends the bootstrap
-     * adopts normally; a genuine V2Ray connect with no
-     * bootstrap flight adopts exactly as before. */
+    /* ADV13-2 + ADV14-3: a donor-scaffolding Connected
+     * (identity token marked at donor spawn, covering
+     * the connect flight and the Prepare-now/ping-gate
+     * windows) is not a user engine choice — adopting
+     * it stole selectedEngine from Mozilla. The
+     * Mozilla Connected that ends the bootstrap adopts
+     * normally; a genuine manual/auto V2Ray connect
+     * (no token, even during a Mozilla flight) adopts
+     * exactly as before. */
     if (eng && isConnectedWord(word) && store.selectedEngine !== eng &&
         !(eng === 'v2ray' && mozillaBootstrapAttempt())) {
       store.selectedEngine = eng;
@@ -10335,6 +10468,14 @@ async function boot() {
         }
       } else if (!isInFlightWord(word)) {
         v2rayAttemptProfile = null;
+        /* ADV14-3: the scaffolding session ended
+         * (Idle/Failed — manual disconnect/cancel/core
+         * death bypass the donor stop hook): retire the
+         * identity token so a later genuine V2Ray
+         * session is never mislabelled donor. Word
+         * transitions are change-only and synchronous,
+         * so no stale Idle can clear a newer spawn. */
+        clearV2rayDonorScaffolding();
       }
     }
     refreshRailStates(); refreshConnectBar();

@@ -2761,6 +2761,10 @@ const firstIdxAfter = (method, idx) =>
         const clearV2rayAttemptProfile = (t) => {
           if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
         };
+        let v2rayDonorScaffolding = null; // SB re-pin (ADV14-3 spawn token)
+        const clearV2rayDonorScaffolding = (t) => {
+          if (!t || v2rayDonorScaffolding === t) v2rayDonorScaffolding = null;
+        };
         const connectedProfileFor = () => null;
         const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
         /* ADV10-4 (OB): donor reads the v2ray word too
@@ -2876,6 +2880,10 @@ const firstIdxAfter = (method, idx) =>
         let v2rayAttemptProfile = null; // ADV11-1 stamp
         const clearV2rayAttemptProfile = (t) => {
           if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+        };
+        let v2rayDonorScaffolding = null; // SB re-pin (ADV14-3 spawn token)
+        const clearV2rayDonorScaffolding = (t) => {
+          if (!t || v2rayDonorScaffolding === t) v2rayDonorScaffolding = null;
         };
         const connectedProfileFor = () => null;
         const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
