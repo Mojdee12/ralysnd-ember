@@ -481,17 +481,34 @@
    * its stale fields. Swap the member ref in place —
    * forgetting instead would open a window where a
    * sync before the next paint drops the edited
-   * registry member from the store. */
+   * registry member from the store.
+   * ADV18-2: the editor's store map replaces EVERY
+   * same-id copy, so the swap mirrors it by id too —
+   * editing the non-member duplicate copy (store
+   * A/B same id, member A, edit B) swapped nothing,
+   * the card painted/pinged stale A, and a failed
+   * Update-all sync pushed A back over the edit and
+   * re-vaulted A's credential. A falsy id never
+   * matches (distinct id-less members stay), and
+   * duplicate entries collapse to one edited member
+   * per list, mirroring the store dedupe on save. */
   function swapProfileRef(oldProfile, newProfile) {
     if (!oldProfile || !newProfile || oldProfile === newProfile) return 0;
     var swapped = 0;
     Object.keys(members).forEach(function (k) {
       var m = members[k];
       if (!m || !Array.isArray(m.profiles)) return;
+      var keptNew = false;
       m.profiles = m.profiles.map(function (p) {
-        if (p !== oldProfile) return p;
+        if (p !== oldProfile &&
+            !(newProfile.id && p && p.id === newProfile.id)) return p;
         swapped++;
         return newProfile;
+      }).filter(function (p) {
+        if (p !== newProfile) return true;
+        if (keptNew) return false;
+        keptNew = true;
+        return true;
       });
     });
     return swapped;

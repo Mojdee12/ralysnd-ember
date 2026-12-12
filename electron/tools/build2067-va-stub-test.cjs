@@ -454,7 +454,9 @@ const row = (id, name) => ({ id, name: name || id, protocol: 'vless',
    * prevents resurrection on Delete). */
   {
     const mutated = subsSrc.replace(
-      'if (p !== oldProfile) return p;', 'return p;');
+      'if (p !== oldProfile &&\n' +
+      '            !(newProfile.id && p && p.id === newProfile.id)) return p;',
+      'return p;');
     ok(mutated !== subsSrc, 'VA-12a harness: swap mutation applied');
     const S = loadSubs(mutated);
     const W = makeWorld(appSrc, S);
