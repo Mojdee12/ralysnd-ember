@@ -1241,6 +1241,22 @@ const LANTERN_PROBE_BOUND_MS = 10000;
 const LANTERN_COUNTER_MIN_DOWN_BYTES = 32768;
 const LANTERN_COUNTER_MIN_UP_BYTES = 512;
 const LANTERN_COUNTER_MAX_WINDOW_MS = 9000;
+/* BUILD 2066 (strict A-L3): an adapter-stats answer is only
+ * evidence when it carries the full host shape — integer
+ * interface index and integer byte counters. A truthy but
+ * fieldless answer ({}, partial fields, NaN/negative/float
+ * counters) is an UNIDENTIFIED adapter, not an identified
+ * adapter with zero movement: reading it as 0/0 turned
+ * missing data into bypass evidence and disconnected a
+ * working already-connected session. Callers treat an
+ * unusable answer as counter-unavailable (inconclusive on
+ * the already-connected path), never as idle counters. */
+function lanternAdapterStatsUsable(s) {
+  return !!(s && typeof s === 'object' &&
+    Number.isInteger(s.interfaceIndex) && s.interfaceIndex > 0 &&
+    Number.isInteger(s.upBytes) && s.upBytes >= 0 &&
+    Number.isInteger(s.downBytes) && s.downBytes >= 0);
+}
 function lanternProofVerdict(v) {
   const o = v || {};
   if (!o.fetchOk) return { ok: false, reason: 'a real HTTPS fetch over the system route failed' };
@@ -1360,6 +1376,19 @@ function lanternProofVerdict(v) {
   const dedicated = famList(o.exitIps && o.exitIps.dedicated);
   const alreadyConnected = o.alreadyConnected === true ||
     !!(o.baselineIps && o.baselineIps.alreadyConnected === true);
+  /* BUILD 2066 (strict A-L1): the discarded-baseline path is
+   * also taken when the entry status was never confirmed
+   * disconnected (read failure / connecting / unknown word)
+   * — the reason must name that, not claim the daemon was
+   * already connected when that was never read. */
+  const entryWord = (o.baselineIps &&
+    typeof o.baselineIps.entryWord === 'string')
+    ? o.baselineIps.entryWord : '';
+  const entryClause = (entryWord && entryWord !== 'connected')
+    ? 'Lantern entry status was "' + entryWord + '" (not confirmed ' +
+      'disconnected), so no direct baseline was read'
+    : 'Lantern was already connected before this attempt, so no ' +
+      'direct baseline exists';
   const tunnelProvided = (f) => !baseline[f] && probed.includes(f) &&
     dedicated.includes(f);
   const counterClause = counterUnavailable
@@ -1395,8 +1424,7 @@ function lanternProofVerdict(v) {
     }
     if (alreadyConnected && (!counter || counterUnavailable || counterFetchFailed)) {
       return { ok: false, inconclusive: true, counterRescuable: !counter,
-        reason: 'Lantern was already connected before this attempt, so no direct ' +
-          'baseline exists, and ' + (counterFetchFailed
+        reason: entryClause + ', and ' + (counterFetchFailed
             ? 'the bulk counter fetch failed'
             : 'the Lantern adapter counters are unavailable (adapter unidentified)') +
           ' — the exit fetch succeeded but tunnel carriage could not be ' +
@@ -1405,7 +1433,7 @@ function lanternProofVerdict(v) {
     }
     if (alreadyConnected) {
       return { ok: false, counterRescuable: !counter,
-        reason: 'Lantern was already connected, but the bulk fetch succeeded ' +
+        reason: entryClause + ', but the bulk fetch succeeded ' +
           'while the adapter counters moved only ' + counter.downBytes +
           ' bytes down / ' + counter.upBytes + ' up — traffic is bypassing ' +
           'the Lantern tunnel' };
@@ -1685,11 +1713,36 @@ class LanternEngine {
        * Already connected at entry (mode C): no baseline
        * read at all (it would go through the tunnel) and NO
        * probed stamp — nothing was probed direct; the proof
-       * rests on the counter lane, or inconclusive (L-3b). */
-      const entryWord = await this._statusWord().catch(() => '');
+       * rests on the counter lane, or inconclusive (L-3b).
+       * BUILD 2066 (strict A-L1): ONLY a confirmed
+       * 'disconnected' entry word permits the baseline read.
+       * 2065 fell through to the baseline on a status-read
+       * FAILURE (and on 'connecting' with routes possibly
+       * already captured): if the daemon was in fact already
+       * connected, the "baseline" was read through the
+       * tunnel, exit == baseline read as direct traffic,
+       * and a working session was disconnected — mode C
+       * reopened by one transient read. Any other entry
+       * word (connected / connecting / disconnecting /
+       * restarting / error / unknown / unreadable) discards
+       * the baseline into the already-connected path: the
+       * counter lane proves carriage, or the verdict is
+       * inconclusive and the session is left up unverified
+       * — never disconnected on an unreadable baseline. */
+      let entryWord = '';
+      try { entryWord = await this._statusWord(); } catch { entryWord = ''; }
       let baselineIps;
-      if (entryWord === 'connected') {
-        baselineIps = { alreadyConnected: true };
+      if (entryWord !== 'disconnected') {
+        /* Only the daemon's known vocabulary is named in
+         * reasons/logs; anything else is 'unknown' (never
+         * interpolate an arbitrary daemon string). */
+        const namedEntry = ['connected', 'connecting', 'disconnecting',
+          'restarting', 'error'].includes(entryWord)
+          ? entryWord : (entryWord ? 'unknown' : 'unreadable');
+        baselineIps = { alreadyConnected: true, entryWord: namedEntry };
+        shellLogSvc('shell lantern entry status "' + namedEntry +
+          '" is not confirmed disconnected — direct baseline ' +
+          'discarded, proof rests on the counter lane or inconclusive');
       } else {
         baselineIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);
         const missingUnsettled = [4, 6].some(f => !baselineIps[f] &&
@@ -1747,7 +1800,9 @@ class LanternEngine {
                * up, paint the daemon word, record unverified.
                * Record AFTER the set (set clears the flag). */
               shellLogSvc('shell lantern proof INCONCLUSIVE: ' + proof.reason);
-              this._statsBase = await svc('lantern.adapterStats', {}).catch(() => null);
+              const inconclusiveStats = await svc('lantern.adapterStats', {}).catch(() => null);
+              this._statsBase = lanternAdapterStatsUsable(inconclusiveStats)
+                ? inconclusiveStats : null;
               this.lastSessionBytes = null;
               engineState.set('lantern', 'Connected');
               recordUnprovenAdoption('lantern', 'lantern', proof.reason);
@@ -1755,14 +1810,66 @@ class LanternEngine {
             }
             if (!proof.ok) {
               shellLogSvc('shell lantern proof FAILED: ' + proof.reason + ' — disconnecting, not stamping Connected');
-              await this.call('POST', '/vpn/disconnect', {}).catch(() => null);
-              this._vpnWord = 'disconnected';
+              /* BUILD 2066 (strict A-L2): a failed disconnect
+               * is surfaced, never swallowed behind a claim
+               * that "the session was disconnected" (2065
+               * caught the POST failure to null, forced the
+               * word to disconnected and painted Failed while
+               * the tunnel could still be up). On disconnect
+               * failure the daemon word is re-read and the
+               * report follows it: still connected paints
+               * Connected (F-17 stop-honesty — never
+               * Failed-over-live) with the proof failure and
+               * the disconnect failure both named; unknown
+               * keeps the last known word and says the
+               * session may still be up. */
+              let disconnectErr = null;
+              await this.call('POST', '/vpn/disconnect', {})
+                .catch(e => { disconnectErr = e; });
+              if (!disconnectErr) {
+                this._vpnWord = 'disconnected';
+                engineState.set('lantern', 'Failed');
+                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
+                  proof.reason + '). The session was disconnected instead of showing Connected.');
+              }
+              const disconnectMsg = String(
+                (disconnectErr && disconnectErr.message) || disconnectErr);
+              shellLogSvc('shell lantern proof-fail disconnect FAILED: ' +
+                disconnectMsg);
+              let afterWord = '';
+              try { afterWord = await this._statusWord(); } catch { afterWord = ''; }
+              if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
+              if (afterWord === 'disconnected') {
+                this._vpnWord = 'disconnected';
+                engineState.set('lantern', 'Failed');
+                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
+                  proof.reason + '). The disconnect call failed (' +
+                  disconnectMsg + '), but the daemon now reports ' +
+                  'disconnected, so the session is down.');
+              }
+              if (afterWord === 'connected') {
+                engineState.set('lantern', 'Connected');
+                throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
+                  proof.reason + '). Disconnecting it FAILED (' +
+                  disconnectMsg + ') and the daemon still reports ' +
+                  'connected — the session is still up and its traffic ' +
+                  'is NOT verified. Disconnect it before relying on it.');
+              }
               engineState.set('lantern', 'Failed');
               throw new Error('Lantern reported connected, but traffic was not proven through its tunnel (' +
-                proof.reason + '). The session was disconnected instead of showing Connected.');
+                proof.reason + '). Disconnecting it FAILED (' +
+                disconnectMsg + ') and ' + (afterWord
+                  ? 'the daemon reports "' +
+                    (['connecting', 'disconnecting', 'restarting', 'error']
+                      .includes(afterWord) ? afterWord : 'unknown') + '"'
+                  : 'its status could not be re-read') +
+                ', so the session may still be up — it was NOT ' +
+                'confirmed disconnected.');
             }
             shellLogSvc('shell lantern proof ok: ' + proof.reason);
-            this._statsBase = await svc('lantern.adapterStats', {}).catch(() => null);
+            const proofStats = await svc('lantern.adapterStats', {}).catch(() => null);
+            this._statsBase = lanternAdapterStatsUsable(proofStats)
+              ? proofStats : null;
             this.lastSessionBytes = null;
             engineState.set('lantern', 'Connected');
             return { ok: true, word, proof };
@@ -1814,12 +1921,20 @@ class LanternEngine {
        * missing exit read. It brackets ONE 64 KiB bulk fetch
        * with identified-TUN-adapter counters; unidentified
        * adapter / mismatched interface is unavailable
-       * evidence, never guessed bytes. */
+       * evidence, never guessed bytes.
+       * BUILD 2066 (strict A-L3): both stats answers must
+       * carry the full host shape (lanternAdapterStatsUsable)
+       * on the SAME interface with non-decreasing counters.
+       * A fieldless/partial answer, an interface change, or
+       * a counter decrease (reset/wrap) is unavailable
+       * evidence — inconclusive on the already-connected
+       * path — never an identified adapter that moved
+       * 0 bytes (the 2065 bypass-fail reading). */
       if (verdict.counterRescuable) {
         if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
         const statsBefore = await svc('lantern.adapterStats', {}).catch(() => null);
         let counter;
-        if (!statsBefore) {
+        if (!lanternAdapterStatsUsable(statsBefore)) {
           counter = { unavailable: true };
         } else {
           const t0 = Date.now();
@@ -1828,17 +1943,17 @@ class LanternEngine {
           const bulk = await Promise.race([bulkP,
             sleep(LANTERN_COUNTER_MAX_WINDOW_MS - 1000).then(() => null)]);
           const statsAfter = await svc('lantern.adapterStats', {}).catch(() => null);
-          if (!statsAfter ||
-              statsAfter.interfaceIndex !== statsBefore.interfaceIndex) {
+          if (!lanternAdapterStatsUsable(statsAfter) ||
+              statsAfter.interfaceIndex !== statsBefore.interfaceIndex ||
+              statsAfter.downBytes < statsBefore.downBytes ||
+              statsAfter.upBytes < statsBefore.upBytes) {
             counter = { unavailable: true };
           } else {
             counter = {
               fetchOk: !!(bulk && bulk.ok && typeof bulk.text === 'string' &&
                 bulk.text.length >= LANTERN_COUNTER_MIN_DOWN_BYTES),
-              downBytes: Math.max(0,
-                (statsAfter.downBytes || 0) - (statsBefore.downBytes || 0)),
-              upBytes: Math.max(0,
-                (statsAfter.upBytes || 0) - (statsBefore.upBytes || 0)),
+              downBytes: statsAfter.downBytes - statsBefore.downBytes,
+              upBytes: statsAfter.upBytes - statsBefore.upBytes,
               windowMs: Date.now() - t0,
             };
           }
@@ -1876,10 +1991,18 @@ class LanternEngine {
      * null — the session record then honestly shows no bytes. */
     if (this._statsBase) {
       const nowStats = await svc('lantern.adapterStats', {}).catch(() => null);
-      if (nowStats && nowStats.interfaceIndex === this._statsBase.interfaceIndex) {
+      /* BUILD 2066 (A-L3, same class): only a full-shape,
+       * same-interface, non-decreasing pair yields session
+       * bytes — a fieldless answer (undefined ===
+       * undefined) must not record a fabricated 0/0. */
+      if (lanternAdapterStatsUsable(nowStats) &&
+          lanternAdapterStatsUsable(this._statsBase) &&
+          nowStats.interfaceIndex === this._statsBase.interfaceIndex &&
+          nowStats.upBytes >= this._statsBase.upBytes &&
+          nowStats.downBytes >= this._statsBase.downBytes) {
         this.lastSessionBytes = {
-          upBytes: Math.max(0, (nowStats.upBytes || 0) - (this._statsBase.upBytes || 0)),
-          downBytes: Math.max(0, (nowStats.downBytes || 0) - (this._statsBase.downBytes || 0)),
+          upBytes: nowStats.upBytes - this._statsBase.upBytes,
+          downBytes: nowStats.downBytes - this._statsBase.downBytes,
         };
       }
       this._statsBase = null;
@@ -3797,7 +3920,7 @@ window.EmberControllers = { controllers, engineState, wireServiceEvents, ENGINE_
   apiGet, apiPost, apiPut, apiDelete, svc, subscribePush, onWsDrop, isWsOpen, mozillaSignInView, mozillaSignInViewId, __longPollSignInViewResult, openExternalUrl, apiDashboardStream,
   /* BUILD 2049: Item 1 (Mozilla bootstrap predicate), Item 4 (the real-state
    * re-read + the Lantern wire-shape parser). */
-  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, lanternProofVerdict, normalizeExitIp, readRealState,
+  MOZILLA_FRESH_PASS_MARGIN_MS, mozillaPassFreshEnough, mozillaProxyOn, mozillaConfirmedBy, lanternStatusWord, lanternPaintWord, lanternProofVerdict, lanternAdapterStatsUsable, normalizeExitIp, readRealState,
   /* BUILD 2056: WS-C log-line classes (C3). */
   isProblemLogLine, isAccessLogLine,
   LANTERN_CONNECT_BUDGET_MS, LANTERN_DISCONNECT_BUDGET_MS,

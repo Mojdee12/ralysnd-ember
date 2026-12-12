@@ -18,6 +18,14 @@
  * pairs-empty honours probed evidence (L-3a);
  * already-connected + unavailable counter evidence is
  * inconclusive, never a disconnect on a lying error (L-3b).
+ * BUILD 2066 (strict A-L1/A-L2/A-L3 locks added here +
+ * controller-level in lantern2060): only a confirmed
+ * 'disconnected' entry word permits a baseline read (entry
+ * read failure / connecting discards it, never disconnects
+ * a working session on a through-tunnel baseline);
+ * proof-fail disconnect failure is surfaced truthfully,
+ * never claimed disconnected; fieldless adapter stats are
+ * counter-unavailable/inconclusive, never bypass evidence.
  * Run: node electron/tools/build2065-lan-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
@@ -32,7 +40,9 @@ const ctrl = fs.readFileSync(path.join(ROOT, 'renderer/controllers.js'), 'utf8')
 const vStart = ctrl.indexOf('function normalizeExitIp');
 const vEnd = ctrl.indexOf('async function systemExitIps', vStart);
 check('verdict extractable', vStart >= 0 && vEnd > vStart);
-const verdict = eval(ctrl.slice(vStart, vEnd) + ';lanternProofVerdict');
+const { lanternProofVerdict: verdict, lanternAdapterStatsUsable } =
+  eval(ctrl.slice(vStart, vEnd) +
+    ';({ lanternProofVerdict, lanternAdapterStatsUsable })');
 const B4 = '203.0.113.7', E4 = '198.51.100.9', B6 = '2001:db8::1', E6 = '2001:db8::2';
 const bulk = (down, up, windowMs) =>
   ({ fetchOk: true, downBytes: down, upBytes: up, windowMs: windowMs ?? 1200 });
@@ -148,6 +158,52 @@ check('C NEG already-connected carries no probed stamp to pass on',
   verdict({ fetchOk: true, baselineIps: AC,
     exitIps: { 4: E4, dedicated: [4] } }).ok === false);
 
+/* --- BUILD 2066 A-L1: unreadable/non-disconnected entry --- */
+check('A-L1 entry unreadable + counter unavailable -> inconclusive, reason names entry (no already-connected claim)',
+  (() => { const v = verdict({ fetchOk: true,
+      baselineIps: { alreadyConnected: true, entryWord: 'unreadable' },
+      exitIps: { 4: E4 }, counter: { unavailable: true } });
+    return v.ok === false && v.inconclusive === true &&
+      /entry status was "unreadable"/.test(v.reason) &&
+      /not confirmed disconnected/.test(v.reason) &&
+      !/already connected before/.test(v.reason) &&
+      /left up unverified/.test(v.reason); })());
+check('A-L1 entry connecting + bulk counter -> pass; entry error + idle counters -> bypass fail naming entry',
+  verdict({ fetchOk: true,
+    baselineIps: { alreadyConnected: true, entryWord: 'connecting' },
+    exitIps: { 4: E4 }, counter: BULK_OK }).ok === true &&
+  (() => { const v = verdict({ fetchOk: true,
+      baselineIps: { alreadyConnected: true, entryWord: 'error' },
+      exitIps: { 4: E4 }, counter: bulk(10, 10) });
+    return v.ok === false && !v.inconclusive &&
+      /entry status was "error"/.test(v.reason) &&
+      /bypassing/.test(v.reason); })());
+check('A-L1 NEG entry-unreadable + exit fetch failed -> fail, NOT inconclusive (no fetch-only keep)',
+  (() => { const v = verdict({ fetchOk: false,
+      baselineIps: { alreadyConnected: true, entryWord: 'unreadable' },
+      exitIps: {}, counter: { unavailable: true } });
+    return v.ok === false && !v.inconclusive; })());
+
+/* --- BUILD 2066 A-L3: adapter-stats shape validation --- */
+check('A-L3 usable stats: full integer shape only',
+  lanternAdapterStatsUsable({ interfaceIndex: 7, upBytes: 0, downBytes: 0 }) === true &&
+  lanternAdapterStatsUsable({ interfaceIndex: 7, upBytes: 5, downBytes: 9 }) === true);
+check('A-L3 NEG fieldless/partial/malformed stats are NOT usable (never 0-movement evidence)',
+  [{}, null, undefined, [], 'x', 7,
+   { interfaceIndex: 7 }, { upBytes: 0, downBytes: 0 },
+   { interfaceIndex: 7, upBytes: 0 },
+   { interfaceIndex: 7, downBytes: 0 },
+   { interfaceIndex: 0, upBytes: 0, downBytes: 0 },
+   { interfaceIndex: -1, upBytes: 0, downBytes: 0 },
+   { interfaceIndex: 7.5, upBytes: 0, downBytes: 0 },
+   { interfaceIndex: '7', upBytes: 0, downBytes: 0 },
+   { interfaceIndex: 7, upBytes: NaN, downBytes: 0 },
+   { interfaceIndex: 7, upBytes: 0, downBytes: Infinity },
+   { interfaceIndex: 7, upBytes: -1, downBytes: 0 },
+   { interfaceIndex: 7, upBytes: 0.5, downBytes: 0 },
+   { interfaceIndex: 7, upBytes: '0', downBytes: 0 },
+  ].every(s => lanternAdapterStatsUsable(s) === false));
+
 /* --- Honesty negative controls: counter never launders --- */
 check('NEG unchanged paired exit + huge counter -> fail (direct evidence wins)',
   verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
@@ -174,9 +230,13 @@ check('NEG counter-rescuable only where counter can decide',
     counter: bulk(1, 1) }).counterRescuable);
 
 /* --- Wiring tripwires --- */
-check('C entry already-connected: no baseline read, no fake probed stamp',
-  ctrl.includes("const entryWord = await this._statusWord().catch(() => '');") &&
-  ctrl.includes('baselineIps = { alreadyConnected: true };') &&
+check('C/A-L1 entry gate: ONLY confirmed disconnected reads a baseline; failure/connecting discards it',
+  ctrl.includes("try { entryWord = await this._statusWord(); } catch { entryWord = ''; }") &&
+  ctrl.includes("if (entryWord !== 'disconnected') {") &&
+  ctrl.includes('baselineIps = { alreadyConnected: true, entryWord: namedEntry };') &&
+  ctrl.includes("? entryWord : (entryWord ? 'unknown' : 'unreadable')") &&
+  !ctrl.includes("const entryWord = await this._statusWord().catch(() => '');") &&
+  !ctrl.includes("if (entryWord === 'connected')") &&
   !ctrl.includes('baselineIps = { probed: [4, 6] }'));
 check('L-2 equal bound baseline+exit; retry missing-unsettled family; probed intersected',
   ctrl.includes('const LANTERN_PROBE_BOUND_MS = 10000;') &&
@@ -210,7 +270,20 @@ check('L-3b inconclusive caller: no disconnect, unverified record after Connecte
 check('Connected still stamped only after proof; proof failure still disconnects',
   ctrl.indexOf("engineState.set('lantern', 'Connected')") >
     ctrl.indexOf('await this._trafficProof(baselineIps, gen)') &&
-  ctrl.includes("await this.call('POST', '/vpn/disconnect', {}).catch(() => null);"));
+  ctrl.includes("await this.call('POST', '/vpn/disconnect', {})"));
+check('A-L2 disconnect failure captured + status re-read; swallowed-disconnect shape is gone',
+  ctrl.includes('.catch(e => { disconnectErr = e; });') &&
+  ctrl.includes('let afterWord = \'\';') &&
+  ctrl.includes("if (afterWord === 'connected') {") &&
+  ctrl.includes('the session is still up and its traffic ') &&
+  ctrl.includes("'confirmed disconnected.');") &&
+  !ctrl.includes("await this.call('POST', '/vpn/disconnect', {}).catch(() => null);"));
+check('A-L3 counter lane validates both stats answers + same interface + monotonic',
+  ctrl.includes('if (!lanternAdapterStatsUsable(statsBefore)) {') &&
+  ctrl.includes('if (!lanternAdapterStatsUsable(statsAfter) ||') &&
+  ctrl.includes('statsAfter.downBytes < statsBefore.downBytes') &&
+  ctrl.includes('statsAfter.upBytes < statsBefore.upBytes') &&
+  !ctrl.includes('(statsAfter.downBytes || 0) - (statsBefore.downBytes || 0)'));
 
 /* --- systemExitIps: genuine probed/dedicated stamps (real code) --- */
 (async () => {
