@@ -1000,6 +1000,10 @@ async function refreshSubscriptionsOnBoot() {
   const intervalMs = Math.max(1, Number(settingGet('subRefreshHours') || 24)) * 3600 * 1000;
   const now = Date.now();
   for (const s of (store.subscriptions || []).map(normalizeSubscription)) {
+    /* ADV11-2 audit sibling: re-read the toggle between
+     * awaited fetches — turning subscriptionAutoUpdate
+     * off mid-loop stops the remaining boot refresh. */
+    if (settingGet('subscriptionAutoUpdate') !== true) break;
     if (now - (s.lastFetchedAt || 0) < intervalMs) continue;
     try { await importSubscription(await subscriptionUrl(s), s); }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
@@ -1068,6 +1072,16 @@ async function subAutoTick() {
   subAutoRunning = true;
   try {
     for (const rec of due) {
+      /* ADV11-2 audit sibling: the due list is captured
+       * before sequential awaited fetches — a subscription
+       * whose autoUpdate was turned off (or which was
+       * deleted) while an earlier fetch ran must not be
+       * fetched on the stale capture. normalizeSubscription
+       * mutates the live record, so the flag read here is
+       * current; the skipped sub stays due for a later
+       * tick if re-enabled. */
+      if (rec.autoUpdate !== true ||
+          !(store.subscriptions || []).includes(rec)) continue;
       const at = Date.now();
       try {
         await autoUpdateOneSubscription(rec);
@@ -8492,6 +8506,7 @@ const blockedWatcher = {
     // as a failure (the old hard-coded 8.8.8.8 fallback could
     // false-alarm a healthy DoH tunnel).
     let probeOk = true;
+    let probedDnsServer = null;
     if (toggleOn && connectedMs >= BLOCKED_MIN_CONNECTED_MS && growth <= BLOCKED_DOWNLINK_EPSILON) {
       const chain = EP.resolveDnsServers({
         dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
@@ -8499,6 +8514,7 @@ const blockedWatcher = {
       });
       const dnsServer = chain.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServer) {
+        probedDnsServer = dnsServer;
         /* ADV9-2: probe the ACTIVE FACE's SOCKS (sing-box
          * 20862), never CTRLS[eng] — eng is the word
          * 'v2ray', whose controller is the Xray face, so a
@@ -8519,7 +8535,32 @@ const blockedWatcher = {
     if (generation !== this.generation || tickSeq !== this.tickSeq ||
         this.engine !== eng || trafficSession !== sessionAtTick ||
         !isConnectedWord(engineState.get(eng))) return;
-    const verdict = blockedVerdict({ toggleOn, connectedMs, downlinkGrowth: growth, probeOk });
+    /* ADV11-2: the toggle was captured before the probe
+     * await (up to 10 s) — turning connectedButBlocked off
+     * during the probe still applied the blocked verdict
+     * and showed the alert until the next tick. Re-read it
+     * here: the verdict judges the CURRENT toggle, so an
+     * off-flip drops the verdict and the cleared-verdict
+     * path below resets the count and clears any alert
+     * already up. Audit siblings captured pre-await: the
+     * DNS settings that picked the probe target — if the
+     * current chain's plain server is no longer the one
+     * probed, the probe evidence is about an abandoned
+     * target, so the verdict drops untouched (next tick
+     * re-probes the new target; a same-server settings
+     * change keeps the verdict). The live SOCKS port is
+     * face-derived, and a face switch moves the word/
+     * session the recheck above already guards. */
+    const toggleOnNow = settingGet('connectedButBlocked') !== false;
+    if (toggleOnNow && probedDnsServer) {
+      const chainNow = EP.resolveDnsServers({
+        dnsPreset: settingGet('dnsPreset'), dnsTransport: settingGet('dnsTransport'),
+        remoteDns: settingGet('remoteDns'), localDns: settingGet('localDns'),
+      });
+      const dnsServerNow = chainNow.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
+      if (dnsServerNow !== probedDnsServer) return;
+    }
+    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs, downlinkGrowth: growth, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)
     // needs TWO consecutive failed probes before the alert; a
@@ -8934,6 +8975,13 @@ function autoReconnectOnWord(eng, word) {
     autoReconnectState.timer = null;
     if (isConnectedWord(engineState.get(eng))) return; // connected meanwhile — never disconnect a live session
     if (userStoppedEngine[eng]) return;
+    /* ADV11-2 audit sibling: the autoReconnect toggle was
+     * read at schedule time — turning it off during the
+     * delay still re-dialled. Re-read it at fire time and
+     * drop the re-dial without consuming an attempt
+     * (reconnectAttempts/reconnectDelaySec stay schedule-
+     * time rate parameters). */
+    if (!settingGet('autoReconnect')) return;
     /* BUILD 2066 GA (M-1R): sign-out began after this retry
      * was scheduled — the re-dial must not fire into the
      * delete. Dropped without consuming an attempt and

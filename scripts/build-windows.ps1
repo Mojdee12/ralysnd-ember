@@ -413,7 +413,10 @@ $stubSuites = @(
     # BUILD 2067 OA/OB: adversarial round-10 face->word +
     # blocked-watcher/donor word locks.
     'build2067-oa-stub-test.cjs',
-    'build2067-ob-stub-test.cjs'
+    'build2067-ob-stub-test.cjs',
+    # BUILD 2067 PB: adversarial round-11 ADV11-2 watcher
+    # toggle re-read + sibling disarm re-read locks.
+    'build2067-pb-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
