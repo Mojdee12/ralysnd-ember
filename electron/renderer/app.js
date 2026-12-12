@@ -370,12 +370,28 @@ async function removeOneProfile(p) {
   let idx = list.indexOf(p);
   if (idx < 0 && p && p.id) idx = list.findIndex(x => x && x.id === p.id);
   if (idx < 0) return false;
+  const removedEntry = list[idx];
   list.splice(idx, 1);
   store.profiles = list;
   const remains = !!(p && p.id &&
     list.some(x => x && x.id === p.id));
+  /* ADV17-1: forget by identity too, regardless of
+   * id — an id-less adopted member ref survived the
+   * id-only forget and the next failed Update-all
+   * resurrected the deleted profile (store, disk and
+   * re-vaulted credential). The exact deleted object
+   * always leaves the member lists (even when a
+   * same-id copy remains: that copy re-adopts on the
+   * next paint instead of the card painting the
+   * deleted object's stale fields); the id-based
+   * forget, credential and selection run only when
+   * no same-id copy remains. */
+  const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+  if (S && typeof S.forgetProfileRef === 'function') {
+    try { if (p) S.forgetProfileRef(p); } catch {}
+    try { if (removedEntry && removedEntry !== p) S.forgetProfileRef(removedEntry); } catch {}
+  }
   if (!remains) {
-    const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
     if (S && typeof S.forgetProfile === 'function' && p && p.id) {
       try { S.forgetProfile(p.id); } catch {}
     }
@@ -2362,12 +2378,42 @@ async function paintV2raySubs() {
   if (typeof S.hydrateFromStore === 'function') {
     try { S.hydrateFromStore(persistedProfiles, persistedSubs); } catch (e) { /* paint must not die on hydration */ }
   }
-  const groups = (S.subscriptionGroups() || []).map((g) => {
+  /* ADV17-2: the paint fallback dedupes ACROSS groups,
+   * mirroring hydrate's first-wins adoption — one
+   * profile paints on one card, the card whose Ping
+   * can measure it. Hydrate adopts a group-only
+   * profile into the first same-name sub only, but
+   * the fallback used to paint it on every same-name
+   * card, so a user sub named DarkPX showed the
+   * builtin's profile while its Ping measured zero
+   * members. Claimed ids seed from live groups (as
+   * hydrate seeds adoptedIds from live members) and
+   * grow with each fallback pick; a group-only
+   * profile is attributed to the first group with
+   * its name only (covers id-less profiles, whose
+   * live row carries no id to claim). */
+  const rawGroups = S.subscriptionGroups() || [];
+  const paintClaimedIds = new Set(), paintClaimedRefs = new Set();
+  rawGroups.forEach((g) => (g.profiles || []).forEach((r) => {
+    if (r && r.id) paintClaimedIds.add(r.id);
+  }));
+  const firstGroupIdByName = new Map();
+  rawGroups.forEach((g) => {
+    if (!firstGroupIdByName.has(g.name)) firstGroupIdByName.set(g.name, g.id);
+  });
+  const groups = rawGroups.map((g) => {
     if ((g.profiles || []).length) return g;
     const rec = persistedSubs.find((s) => s && s.id === g.id) || persistedSubs.find((s) => s && s.name === g.name) || null;
     /* ADV16-1: same adoption shape as hydrate — a
      * duplicate-id store must not paint/count twice. */
-    const mine = dedupeProfilesById(persistedProfiles.filter((p) => p && (p.subId === g.id || (!p.subId && p.group === g.name))));
+    const mine = dedupeProfilesById(persistedProfiles.filter((p) => p &&
+      !paintClaimedRefs.has(p) && !(p.id && paintClaimedIds.has(p.id)) &&
+      (p.subId === g.id || (!p.subId && p.group === g.name &&
+        firstGroupIdByName.get(g.name) === g.id))));
+    mine.forEach((p) => {
+      paintClaimedRefs.add(p);
+      if (p.id) paintClaimedIds.add(p.id);
+    });
     if (!mine.length) return g;
     const rows = mine.map((p) => ({
       id: p.id, name: p.name, protocol: p.protocol, security: p.security,
@@ -4321,6 +4367,14 @@ function openProfileEditor(original) {
           await storeSet('selectedProfileId', edited.id);
         } else {
           store.profiles = (store.profiles || []).map(p => p.id === edited.id ? edited : p);
+          /* ADV17-1 sibling: member entries referencing
+           * the pre-edit object swap to the edited copy,
+           * so paint/ping see current fields instead of
+           * the deleted-from-store original's stale ones. */
+          const subsMod = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+          if (subsMod && typeof subsMod.swapProfileRef === 'function') {
+            try { subsMod.swapProfileRef(original, edited); } catch {}
+          }
           await persistProfiles();
         }
         close();
