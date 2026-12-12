@@ -43,9 +43,16 @@ const ctrl = src('renderer/controllers.js');
     verdict().ok === false && verdict({}).ok === false);
   /* Baseline acquisition: retry once + second vendor, by source
    * tripwire (the connect path itself needs the daemon). */
-  check('F4 M-2R baseline per-family, retried once when no family learned',
-    /let baselineIps = await systemExitIps\(6000\);\s*\n\s*if \(!baselineIps\[4\] && !baselineIps\[6\] && !this\._gen\.stale\(gen\)\) \{\s*\n\s*baselineIps = await systemExitIps\(6000\);/.test(ctrl) &&
-    ctrl.includes('const exitIps = await systemExitIps(12000);'));
+  /* BUILD 2065 F2b re-pin: baseline/exit share ONE bound
+   * (LANTERN_PROBE_BOUND_MS; was 6000 vs 12000, adversarial2
+   * L-2) and the retry fires when no family was learned
+   * or a missing family's probe never settled (was: only
+   * when none learned), merging fill-missing. */
+  check('F4 M-2R baseline per-family, retried for missing-unsettled family, equal bound',
+    ctrl.includes('baselineIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);') &&
+    ctrl.includes('const missingUnsettled = [4, 6].some(f => !baselineIps[f] &&') &&
+    ctrl.includes('const exitIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);') &&
+    !ctrl.includes('systemExitIps(6000)') && !ctrl.includes('systemExitIps(12000)'));
   check('L-10 no fetch-only pass text remains',
     !ctrl.includes('no baseline exit IP to compare'));
   /* F2 adversarial M-1: cross-family / representation mismatch

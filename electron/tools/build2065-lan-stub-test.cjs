@@ -1,16 +1,23 @@
 'use strict';
 /* BUILD 2065 Lantern regression locks (owner PC verdict:
- * "Lantern connected before, now only errors"). The 2064
- * proof false-failed working tunnels systematically:
+ * "Lantern connected before, now only errors") + fix F2b
+ * (adversarial2 L-1/L-2/L-3). The 2064 proof false-failed
+ * working tunnels systematically:
  *  A no direct baseline (vendors filtered/unreachable
  *    direct) -> L-10 fail + disconnect;
  *  B direct IPv6 absent, tunnel exit dual-stack ->
  *    M-2R2 unbaselined-family fail, unfixable by retry;
  *  C daemon already connected at entry -> baseline read
  *    through the tunnel, exit == baseline read as direct.
- * Fix: explicit per-family vendors (api6.ipify.org) with a
- * .probed stamp + adapter-counter proof lane that never
- * overrides positive direct evidence.
+ * 2065 lanes, tightened by F2b: probed stamped only for a
+ * dedicated vendor that SETTLED within the same bound the
+ * exit read gets, and only honoured when that same vendor
+ * answers post-connect (dedicated); counter lane brackets
+ * ONE 64 KiB bulk fetch requiring >=32768 down / >=512 up
+ * in 9 s (was 2048 total over a 12 s vendor window);
+ * pairs-empty honours probed evidence (L-3a);
+ * already-connected + unavailable counter evidence is
+ * inconclusive, never a disconnect on a lying error (L-3b).
  * Run: node electron/tools/build2065-lan-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
@@ -26,84 +33,186 @@ const vStart = ctrl.indexOf('function normalizeExitIp');
 const vEnd = ctrl.indexOf('async function systemExitIps', vStart);
 check('verdict extractable', vStart >= 0 && vEnd > vStart);
 const verdict = eval(ctrl.slice(vStart, vEnd) + ';lanternProofVerdict');
-const B4 = '203.0.113.7', E4 = '198.51.100.9', E6 = '2001:db8::2';
+const B4 = '203.0.113.7', E4 = '198.51.100.9', B6 = '2001:db8::1', E6 = '2001:db8::2';
+const bulk = (down, up, windowMs) =>
+  ({ fetchOk: true, downBytes: down, upBytes: up, windowMs: windowMs ?? 1200 });
+const BULK_OK = bulk(70000, 3000);
 
-/* --- Mode A: no baseline, counter lane --- */
-check('A no baseline + adapter delta -> pass (working tunnel, filtered direct)',
-  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
-    exitIps: { 4: E4 }, adapterDeltaBytes: 9000 }).ok === true);
-check('A NEG no baseline + tiny delta -> fail (fetch went direct, TUN idle)',
-  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
-    exitIps: { 4: E4 }, adapterDeltaBytes: 120 }).ok === false);
+/* --- Mode A: no baseline --- */
+check('A no baseline + bulk counter delta -> pass (working tunnel, filtered direct)',
+  verdict({ fetchOk: true, baselineIps: { probed: [] },
+    exitIps: { 4: E4 }, counter: BULK_OK }).ok === true);
+check('A NEG no baseline + keepalive-scale delta -> fail (2065 2048 lane is dead)',
+  verdict({ fetchOk: true, baselineIps: { probed: [] },
+    exitIps: { 4: E4 }, counter: bulk(2048, 2048) }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: { probed: [] },
+    exitIps: { 4: E4 }, adapterDeltaBytes: 999999 }).ok === false);
 check('A NEG no baseline + no counter evidence -> fail by name (L-10 kept)',
-  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
-    adapterDeltaBytes: null }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 } }).ok === false &&
   /direct exit IP could not be read/.test(verdict({ fetchOk: true,
     baselineIps: {}, exitIps: { 4: E4 } }).reason));
-check('A boundary delta 2047 fails, 2048 passes',
+check('A counter boundaries: down 32767/32768, up 511/512, window 9000/9001',
   verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
-    adapterDeltaBytes: 2047 }).ok === false &&
+    counter: bulk(32767, 3000) }).ok === false &&
   verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
-    adapterDeltaBytes: 2048 }).ok === true);
+    counter: bulk(32768, 512, 9000) }).ok === true &&
+  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
+    counter: bulk(70000, 511) }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
+    counter: bulk(70000, 3000, 9001) }).ok === false);
+check('A NEG bulk fetch failed + huge delta -> fail (background cannot launder)',
+  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
+    counter: { fetchOk: false, downBytes: 999999, upBytes: 999999, windowMs: 100 } }).ok === false);
+check('A vendors settled-failed direct (probed) + same vendor answers exit -> pass, no counter',
+  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
+    exitIps: { 4: E4, dedicated: [4] } }).ok === true);
+check('A NEG probed but exit only via trace (dedicated missing) -> fail without counter',
+  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
+    exitIps: { 4: E4, dedicated: [] } }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
+    exitIps: { 4: E4, dedicated: [] }, counter: BULK_OK }).ok === true);
+check('A NEG dedicated answers but family never genuinely probed -> fail without counter',
+  verdict({ fetchOk: true, baselineIps: { probed: [] },
+    exitIps: { 4: E4, dedicated: [4] } }).ok === false);
+check('A adapter unidentified + vendors unprobed -> fail naming BOTH gaps',
+  (() => { const v = verdict({ fetchOk: true, baselineIps: { probed: [] },
+      exitIps: { 4: E4, dedicated: [4] }, counter: { unavailable: true } });
+    return v.ok === false && /direct exit IP could not be read/.test(v.reason) &&
+      /adapter counters are unavailable/.test(v.reason); })());
 
-/* --- Mode B: unbaselined family --- */
-check('B v6 probed-unreachable direct + v4 changed + v6 exit -> pass',
+/* --- Mode B: unbaselined family, paired anchor --- */
+check('B v6 probed-unreachable + dedicated answers + v4 changed -> pass',
   verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
-    exitIps: { 4: E4, 6: E6 } }).ok === true);
-check('B mirror v4 probed-unreachable + v6 changed + v4 exit -> pass',
-  verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1', probed: [4, 6] },
-    exitIps: { 6: E6, 4: E4 } }).ok === true);
+    exitIps: { 4: E4, 6: E6, dedicated: [4, 6] } }).ok === true);
+check('B mirror v4 probed-unreachable + dedicated answers + v6 changed -> pass',
+  verdict({ fetchOk: true, baselineIps: { 6: B6, probed: [4, 6] },
+    exitIps: { 6: E6, 4: E4, dedicated: [4, 6] } }).ok === true);
+check('B NEG probed but v6 exit trace-only (api6 still filtered) -> fail without counter',
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
+    exitIps: { 4: E4, 6: E6, dedicated: [4] } }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
+    exitIps: { 4: E4, 6: E6, dedicated: [4] }, counter: BULK_OK }).ok === true);
 check('B NEG unbaselined NOT probed, no counter -> fail (M-2R2 preserved)',
-  verdict({ fetchOk: true, baselineIps: { 4: B4 },
-    exitIps: { 4: E4, 6: E6 } }).ok === false &&
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4] },
+    exitIps: { 4: E4, 6: E6, dedicated: [4, 6] } }).ok === false &&
   /no IPv6 baseline/.test(verdict({ fetchOk: true, baselineIps: { 4: B4 },
     exitIps: { 4: E4, 6: E6 } }).reason));
-check('B unbaselined not probed + counter delta -> pass',
+check('B unbaselined not probed + bulk counter -> pass',
   verdict({ fetchOk: true, baselineIps: { 4: B4 },
-    exitIps: { 4: E4, 6: E6 }, adapterDeltaBytes: 5000 }).ok === true);
+    exitIps: { 4: E4, 6: E6 }, counter: BULK_OK }).ok === true);
+
+/* --- L-3a: family-split / v6-only pairs-empty --- */
+check('L-3a baseline{4} + exit{6 probed+dedicated} -> pass (pairs-empty probed)',
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
+    exitIps: { 6: E6, dedicated: [6] } }).ok === true);
+check('L-3a no baseline + exit{6 probed+dedicated} -> pass (v6-only)',
+  verdict({ fetchOk: true, baselineIps: { probed: [4, 6] },
+    exitIps: { 6: E6, dedicated: [6] } }).ok === true);
+check('L-3a NEG baseline{4} + exit{6} not probed -> fail family-split; counter rescues',
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4] },
+    exitIps: { 6: E6, dedicated: [6] } }).ok === false &&
+  /different IP families/.test(verdict({ fetchOk: true,
+    baselineIps: { 4: B4, probed: [4] },
+    exitIps: { 6: E6, dedicated: [6] } }).reason) &&
+  verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4] },
+    exitIps: { 6: E6, dedicated: [6] }, counter: BULK_OK }).ok === true);
+check('L-3a NEG one exit family probed, other not -> fail without counter',
+  verdict({ fetchOk: true, baselineIps: { probed: [6] },
+    exitIps: { 4: E4, 6: E6, dedicated: [4, 6] } }).ok === false);
+
+/* --- L-3b / Mode C: already connected --- */
+const AC = { alreadyConnected: true };
+check('C already-connected + bulk counter -> pass',
+  verdict({ fetchOk: true, baselineIps: AC, exitIps: { 4: E4 },
+    counter: BULK_OK }).ok === true);
+check('L-3b already-connected + adapter unidentified -> inconclusive, honest reason',
+  (() => { const v = verdict({ fetchOk: true, baselineIps: AC,
+      exitIps: { 4: E4 }, counter: { unavailable: true } });
+    return v.ok === false && v.inconclusive === true &&
+      /already connected/.test(v.reason) &&
+      /left up unverified/.test(v.reason) &&
+      !/direct exit IP could not be read/.test(v.reason); })());
+check('L-3b already-connected + bulk fetch failed -> inconclusive (not bypass evidence)',
+  verdict({ fetchOk: true, baselineIps: AC, exitIps: { 4: E4 },
+    counter: { fetchOk: false, downBytes: 0, upBytes: 0, windowMs: 8000 } })
+    .inconclusive === true);
+check('C NEG already-connected + bulk ok but counters idle -> fail, NOT inconclusive',
+  (() => { const v = verdict({ fetchOk: true, baselineIps: AC,
+      exitIps: { 4: E4 }, counter: bulk(300, 200) });
+    return v.ok === false && !v.inconclusive && /bypassing/.test(v.reason); })());
+check('C NEG already-connected + exit fetch failed -> fail, NOT inconclusive',
+  (() => { const v = verdict({ fetchOk: false, baselineIps: AC,
+      exitIps: {}, counter: { unavailable: true } });
+    return v.ok === false && !v.inconclusive; })());
+check('C NEG already-connected carries no probed stamp to pass on',
+  verdict({ fetchOk: true, baselineIps: AC,
+    exitIps: { 4: E4, dedicated: [4] } }).ok === false);
 
 /* --- Honesty negative controls: counter never launders --- */
 check('NEG unchanged paired exit + huge counter -> fail (direct evidence wins)',
   verdict({ fetchOk: true, baselineIps: { 4: B4, probed: [4, 6] },
-    exitIps: { 4: B4 }, adapterDeltaBytes: 999999 }).ok === false &&
+    exitIps: { 4: B4, dedicated: [4] }, counter: bulk(999999, 999999) }).ok === false &&
   /did not change/.test(verdict({ fetchOk: true, baselineIps: { 4: B4 },
-    exitIps: { 4: B4 }, adapterDeltaBytes: 999999 }).reason));
+    exitIps: { 4: B4 }, counter: bulk(999999, 999999) }).reason));
 check('NEG one family changed, other unchanged + counter -> fail',
   verdict({ fetchOk: true,
-    baselineIps: { 4: B4, 6: '2001:db8::1', probed: [4, 6] },
-    exitIps: { 4: E4, 6: '2001:db8::1' },
-    adapterDeltaBytes: 999999 }).ok === false);
-check('NEG fetch failed + counter -> fail',
+    baselineIps: { 4: B4, 6: B6, probed: [4, 6] },
+    exitIps: { 4: E4, 6: B6, dedicated: [4, 6] },
+    counter: bulk(999999, 999999) }).ok === false);
+check('NEG fetch failed + counter -> fail; no exit read + counter -> fail',
   verdict({ fetchOk: false, baselineIps: {}, exitIps: { 4: E4 },
-    adapterDeltaBytes: 999999 }).ok === false);
-check('NEG no exit read + counter -> fail',
+    counter: BULK_OK }).ok === false &&
   verdict({ fetchOk: true, baselineIps: {}, exitIps: {},
-    adapterDeltaBytes: 999999 }).ok === false);
-check('family split + counter -> pass; without -> fail unverified',
-  verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
-    exitIps: { 4: E4 }, adapterDeltaBytes: 5000 }).ok === true &&
-  verdict({ fetchOk: true, baselineIps: { 6: '2001:db8::1' },
-    exitIps: { 4: E4 } }).ok === false);
+    counter: BULK_OK }).ok === false);
+check('NEG counter-rescuable only where counter can decide',
+  verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 } })
+    .counterRescuable === true &&
+  !verdict({ fetchOk: true, baselineIps: { 4: B4 }, exitIps: { 4: B4 } })
+    .counterRescuable &&
+  !verdict({ fetchOk: false, baselineIps: {}, exitIps: {} }).counterRescuable &&
+  !verdict({ fetchOk: true, baselineIps: {}, exitIps: { 4: E4 },
+    counter: bulk(1, 1) }).counterRescuable);
 
 /* --- Wiring tripwires --- */
-check('C already-connected entry discards through-tunnel baseline',
+check('C entry already-connected: no baseline read, no fake probed stamp',
   ctrl.includes("const entryWord = await this._statusWord().catch(() => '');") &&
-  ctrl.includes("if (entryWord === 'connected') baselineIps = { probed: [4, 6] };"));
-check('counter lane brackets the proof fetch (before -> fetch -> after -> verdict)',
+  ctrl.includes('baselineIps = { alreadyConnected: true };') &&
+  !ctrl.includes('baselineIps = { probed: [4, 6] }'));
+check('L-2 equal bound baseline+exit; retry missing-unsettled family; probed intersected',
+  ctrl.includes('const LANTERN_PROBE_BOUND_MS = 10000;') &&
+  ctrl.includes('baselineIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);') &&
+  ctrl.includes('const exitIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);') &&
+  ctrl.includes('const missingUnsettled = [4, 6].some(f => !baselineIps[f] &&') &&
+  ctrl.includes('((!baselineIps[4] && !baselineIps[6]) || missingUnsettled)') &&
+  ctrl.includes('baselineIps.probed.includes(f) &&') &&
+  ctrl.includes('retryIps.probed.includes(f)') &&
+  !ctrl.includes('systemExitIps(6000)') && !ctrl.includes('systemExitIps(12000)'));
+check('L-1 counter lane: rescuable-gated bulk bracket (stats -> bulk -> stats -> verdict)',
   (() => {
-    const i = ctrl.indexOf('const statsBefore');
-    const j = ctrl.indexOf('const exitIps = await systemExitIps(12000);', i);
-    const k = ctrl.indexOf('const statsAfter', j);
-    const m = ctrl.indexOf('adapterDeltaBytes });', k);
-    return i >= 0 && j > i && k > j && m > k &&
-      ctrl.includes('statsAfter.interfaceIndex === statsBefore.interfaceIndex');
+    const i = ctrl.indexOf('if (verdict.counterRescuable) {');
+    const j = ctrl.indexOf('const statsBefore', i);
+    const k = ctrl.indexOf('LANTERN_COUNTER_FETCH_URL', j);
+    const m = ctrl.indexOf('const statsAfter', k);
+    const n = ctrl.indexOf('lanternProofVerdict({ ...base, counter })', m);
+    return i >= 0 && j > i && k > j && m > k && n > m &&
+      ctrl.includes("const LANTERN_COUNTER_FETCH_URL = 'https://speed.cloudflare.com/__down?bytes=65536';") &&
+      ctrl.includes('statsAfter.interfaceIndex !== statsBefore.interfaceIndex');
+  })());
+check('L-3b inconclusive caller: no disconnect, unverified record after Connected set',
+  (() => {
+    const i = ctrl.indexOf('if (!proof.ok && proof.inconclusive) {');
+    const j = ctrl.indexOf("engineState.set('lantern', 'Connected');", i);
+    const k = ctrl.indexOf("recordUnprovenAdoption('lantern', 'lantern', proof.reason);", i);
+    const d = ctrl.indexOf("await this.call('POST', '/vpn/disconnect', {})", i);
+    return i >= 0 && j > i && k > j && d > k &&
+      ctrl.includes('return { ok: true, word, proof, unproven: true };');
   })());
 check('Connected still stamped only after proof; proof failure still disconnects',
   ctrl.indexOf("engineState.set('lantern', 'Connected')") >
     ctrl.indexOf('await this._trafficProof(baselineIps, gen)') &&
   ctrl.includes("await this.call('POST', '/vpn/disconnect', {}).catch(() => null);"));
 
-/* --- systemExitIps: api6 + probed (real code) --- */
+/* --- systemExitIps: genuine probed/dedicated stamps (real code) --- */
 (async () => {
   const sStart = ctrl.indexOf('async function systemExitIps');
   const sEnd = ctrl.indexOf('const LANTERN_CONNECT_BUDGET_MS', sStart);
@@ -113,8 +222,14 @@ check('Connected still stamped only after proof; proof failure still disconnects
     console,
     EXIT_IP_TRACE_URL: 'https://www.cloudflare.com/cdn-cgi/trace',
     EXIT_IP_FALLBACK_URL: 'https://api.ipify.org',
-    sleep: () => new Promise(r => setTimeout(r, 1)),
-    apiPost: async (url, body) => { calls.push(body.url); return answers[body.url] || null; },
+    sleep: (ms) => new Promise(r => setTimeout(r, ms)),
+    apiPost: async (url, body) => {
+      calls.push(body.url);
+      const a = answers[body.url];
+      if (a === 'reject') throw new Error('bridge route error');
+      if (a === 'hang') return new Promise(r => setTimeout(() => r({ ok: true, text: E6 }), 60));
+      return a || null;
+    },
   };
   vm.createContext(sandbox);
   const nEnd = ctrl.indexOf('function lanternProofVerdict', vStart);
@@ -128,20 +243,45 @@ check('Connected still stamped only after proof; proof failure still disconnects
   calls.length = 0;
   answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: B4 + '\n' },
     [API6]: { ok: false } };
-  const direct = await systemExitIps(6000);
-  check('direct v4-only: api6 asked, v6 absent, probed=[4,6] stamped',
+  const direct = await systemExitIps(10000);
+  check('direct v4-only: api6 settled-failed -> probed=[4,6], dedicated=[4]',
     calls.includes(API6) && direct[4] === B4 && !direct[6] &&
-    JSON.stringify(direct.probed) === '[4,6]', JSON.stringify(direct));
+    JSON.stringify(direct.probed) === '[4,6]' &&
+    JSON.stringify(direct.dedicated) === '[4]', JSON.stringify(direct));
   answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: E4 + '\n' },
     [API6]: { ok: true, text: E6 + '\n' } };
-  const exit = await systemExitIps(6000);
-  check('tunnel dual-stack exit learned per family; verdict passes mode B end-to-end',
+  const exit = await systemExitIps(10000);
+  check('tunnel dual-stack exit: dedicated=[4,6]; verdict passes mode B end-to-end',
     exit[4] === E4 && exit[6] === E6 &&
+    JSON.stringify(exit.dedicated) === '[4,6]' &&
     verdict({ fetchOk: true, baselineIps: direct, exitIps: exit }).ok === true);
   answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: false }, [API6]: { ok: false } };
-  const none = await systemExitIps(6000);
-  check('all vendors filtered direct: {} + probed (counter lane decides)',
-    !none[4] && !none[6] && JSON.stringify(none.probed) === '[4,6]');
+  const none = await systemExitIps(10000);
+  check('all vendors settled-failed direct: probed=[4,6], dedicated=[] (mode A probed lane)',
+    !none[4] && !none[6] && JSON.stringify(none.probed) === '[4,6]' &&
+    JSON.stringify(none.dedicated) === '[]' &&
+    verdict({ fetchOk: true, baselineIps: none, exitIps: exit }).ok === true);
+  answers = { [TRACE]: { ok: true, text: 'ip=' + E6 + '\n' },
+    [IPIFY]: { ok: true, text: E4 + '\n' }, [API6]: { ok: false } };
+  const traceOnly6 = await systemExitIps(10000);
+  check('NEG exit v6 trace-only, api6 settled-failed: dedicated=[4], probed pass denied',
+    traceOnly6[6] === E6 && JSON.stringify(traceOnly6.dedicated) === '[4]' &&
+    verdict({ fetchOk: true, baselineIps: direct, exitIps: traceOnly6 }).ok === false);
+  answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: B4 + '\n' },
+    [API6]: 'hang' };
+  const timedOut = await systemExitIps(10);
+  check('NEG api6 exceeds bound (slow direct v6): NOT probed, no v6 baseline',
+    timedOut[4] === B4 && !timedOut[6] &&
+    JSON.stringify(timedOut.probed) === '[4]', JSON.stringify(timedOut));
+  answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: B4 + '\n' },
+    [API6]: 'reject' };
+  const routeErr = await systemExitIps(10000);
+  check('NEG api6 host-route error: NOT probed',
+    JSON.stringify(routeErr.probed) === '[4]', JSON.stringify(routeErr));
+  answers = { [TRACE]: { ok: false }, [IPIFY]: { ok: true, text: B4 + '\n' } };
+  const nullRes = await systemExitIps(10000);
+  check('NEG api6 null result: NOT probed',
+    JSON.stringify(nullRes.probed) === '[4]', JSON.stringify(nullRes));
 
   console.log('\nbuild2065-lan: ' + pass + ' pass, ' + fail + ' fail');
   process.exit(fail ? 1 : 0);
