@@ -2455,6 +2455,30 @@ function wireMozillaDonorHooks() {
   };
 }
 wireMozillaDonorHooks();
+/* BUILD 2065 F2c (A2-5): when the core KNOWN-reports no
+ * account, Prepare now / Sign out / Refresh pings look
+ * actionable but can only fail — disable them with the reason.
+ * Unknown (core unreachable) disables nothing: Refresh is the
+ * retry, and a transient read must not lock controls. Sign in
+ * always stays live. Re-enabling rebinds Refresh (disable
+ * nulls onclick). */
+function paintMozillaSignedOutControls() {
+  const signedOut = mozillaAccountState === 'not-signed-in';
+  document.querySelectorAll('#app .chipbtn').forEach(btn => {
+    const label = btn.textContent.trim();
+    if (/^(prepare now|sign out)$/i.test(label) && signedOut) {
+      disableWithReason(btn, 'Sign in first — there is no Mozilla account on the core yet.');
+    }
+  });
+  document.querySelectorAll('[data-action="mozilla-refresh-pings"]').forEach(b => {
+    if (signedOut) {
+      disableWithReason(b, 'Sign in first — locations load after sign-in.');
+    } else {
+      b.classList.remove('dis'); b.removeAttribute('title'); b.style.cursor = 'pointer';
+      b.onclick = () => { paintMozillaLocations({ freshTest: true }).catch(e => showSvcError(e)); };
+    }
+  });
+}
 /* Mozilla account card from the core's own status (guardianStatus):
  * signed in only when the core reports an active account; the pass
  * is fresh only when its reported expiry is in the future. Any
@@ -2472,6 +2496,10 @@ async function paintMozillaAccount() {
   if (fr) {
     fr.innerHTML = '<span class="chipbtn o">Sign in</span><span class="chipbtn">Prepare now</span><span class="chipbtn">Sign out</span>';
     wireChipbtns();
+    /* A2-5: apply the LAST KNOWN account state at once — the
+     * 2 s poll rebuilds this row, and signed-out chips must not
+     * flicker live/clickable while the status read is in flight. */
+    paintMozillaSignedOutControls();
   }
   try {
     /* BUILD 2049 (Item 1, D7): the paint ENSURES the core is
@@ -2505,6 +2533,7 @@ async function paintMozillaAccount() {
     if (st && st.connect_failure) failWords.push('Last connect failure (core): ' + st.connect_failure);
     if (st && st.proxy && st.proxy.wake_error) failWords.push('Mozilla connect error (core): ' + st.proxy.wake_error);
     if (failWords.length) paintMozillaError(new Error(failWords.join(' · ')));
+    paintMozillaSignedOutControls();
     const gVal = krowVal(/guardian pass/i);
     if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Not fresh') + ' <span class="chev">›</span>';
     paintMozillaBootstrapCard(st);
@@ -2514,6 +2543,7 @@ async function paintMozillaAccount() {
       'The Mozilla core did not answer: ' + (e.message || e) +
       ' Sign in starts the core and opens Mozilla\u2019s own sign-in page; this app verifies the sign-in itself.');
     setHeroSub('account state unknown — the core did not answer.');
+    paintMozillaSignedOutControls(); // last known state governs; unknown alone disables nothing
   }
 }
 
@@ -4013,28 +4043,34 @@ function paintMozillaSignInVerify() {
  * than 10 minutes (fresh:false — slow locations keep their last
  * figure). The Test delay button measures everything
  * (fresh:true) and becomes Stop while a run is live. Runs are
- * single-flight by run-id: a new run supersedes the old one and
- * its late records are dropped (the bridge stream has no abort
- * handle; the core serialises measurements under its ping lock).
+ * single-flight by run-id: a new run supersedes AND aborts the
+ * old one (Moz-4 abort chain to the core ctx), late records
+ * dropped.
  * Recommended (country '') and Fastest (country 'fastest') are
  * choice rows above the countries, exactly as arman; choosing
  * the already-chosen row or while a choice is saving is a no-op.
  * The ping gate is arman's: an account must exist. There is NO
  * forced bootstrap prepare before ping (that was the 2064 PC
  * failure: list, no ping, then a bootstrap error) — the core's
- * offPass acquires the Guardian pass itself; the NON-forced
- * prepareIfNeeded still runs first so a configured donor
- * prepares through the frozen bootstrap handoff, while donor
- * 'off' or a fresh pass proceeds straight to the measurement. */
+ * offPass acquires the Guardian pass itself. Moz-2: the AUTO
+ * test never prepares (page open must not start a donor); a
+ * MANUAL test still runs the NON-forced prepareIfNeeded first
+ * so a configured donor prepares through the frozen bootstrap
+ * handoff, single-flight-joined with any connect prepare. */
 let mozillaPingInFlight = false;
 let mozillaPingRunId = 0;
-let mozillaChosenCountry = '';
+let mozillaPingAbort = null; // Moz-4: Stop aborts the live stream
+let mozillaChosenCountry = null; // Moz-3: null = unknown, '' = Recommended
 let mozillaChooseBusy = null;
 const MOZILLA_PING_STALE_MS = 10 * 60 * 1000; // arman _pingStale
 async function paintMozillaLocations(opts) {
   if (currentScreen !== 'mozilla') return;
   const rowsHost = document.querySelector('#mozilla-servers-live') || document.querySelector('#app .rows') || document.querySelector('#app .cards');
   if (!rowsHost) return;
+  /* A2-2: the template's static note ("Server list loads…")
+   * must not stay above the live list contradicting it. */
+  const staleNote = rowsHost.querySelector(':scope > .note');
+  if (staleNote) staleNote.remove();
   let panel = document.getElementById('mozilla-locations');
   if (!panel) {
     panel = document.createElement('div');
@@ -4068,14 +4104,24 @@ async function paintMozillaLocations(opts) {
     return 'Tested ' + (mins < 1 ? 'just now' : mins + ' min ago') + '.';
   };
   const paintRows = () => {
+    /* Moz-4: streamed repaints rebuild innerHTML per record —
+     * keep the reader's scroll position across the rebuild. */
+    const scroller = document.querySelector('#app .scroll, #app .content');
+    const scrollTop = scroller ? scroller.scrollTop : null;
     const rec = current.find(isRec) || null;
     const countries = window.EmberControllers.sortMozillaLocationsByPing(current.filter(l => !isRec(l)));
-    const chosen = String(mozillaChosenCountry || '').toLowerCase();
+    /* Moz-3: null chosen = settings unreadable — no ● anywhere,
+     * never a faked Recommended. */
+    const chosenKnown = mozillaChosenCountry !== null && mozillaChosenCountry !== undefined;
+    const chosen = chosenKnown ? String(mozillaChosenCountry).toLowerCase() : null;
+    const busyFor = country => mozillaChooseBusy !== null &&
+      String(mozillaChooseBusy).toLowerCase() === String(country).toLowerCase();
     const choiceRow = (country, title, sub, loc) =>
-      '<div class="krow mozilla-location-row mozilla-choice-row" data-country="' + esc(country) + '">' +
-      '<div class="t"><div class="nm">' + esc(title) + (chosen === country.toLowerCase() ? ' ●' : '') + '</div>' +
+      '<div class="krow mozilla-location-row mozilla-choice-row' + (busyFor(country) ? ' mozilla-choose-busy' : '') +
+      '" data-country="' + esc(country) + '"' + (mozillaChooseBusy !== null ? ' aria-disabled="true"' : '') + '>' +
+      '<div class="t"><div class="nm">' + esc(title) + (chosen !== null && chosen === country.toLowerCase() ? ' ●' : '') + '</div>' +
       '<div class="ds">' + esc(sub) + '</div></div>' +
-      '<div class="val">' + esc(loc ? delayText(loc) : '') + '</div></div>';
+      '<div class="val">' + esc(busyFor(country) ? 'Saving…' : (loc ? delayText(loc) : '')) + '</div></div>';
     const progress = mozillaPingInFlight
       ? '<div class="ds mozilla-ping-progress">' + (totalCount > 0 ? 'Testing delay ' + doneCount + '/' + totalCount + '…' : 'Testing delay…') + '</div>'
       : (agoText() ? '<div class="ds mozilla-ping-progress">' + esc(agoText()) + '</div>' : '');
@@ -4084,19 +4130,22 @@ async function paintMozillaLocations(opts) {
       '<span class="chipbtn o mozilla-test-delay" data-ember-wired="1">' + (mozillaPingInFlight ? 'Stop' : 'Test delay') + '</span></div>' +
       '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
       (fetchErrorText ? '<div class="mozilla-ping-error">' + esc(fetchErrorText) + '</div>' : '') +
+      (chosenKnown ? '' : '<div class="mozilla-ping-progress">Chosen location could not be read from the core — tap a location to set it.</div>') +
       progress +
       '<div class="mozilla-location-rows">' +
       choiceRow('', 'Recommended', 'Mozilla picks the location for you', rec) +
       choiceRow('fastest', 'Fastest', 'The lowest measured delay', null) +
       countries.map(loc =>
-        '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
-        '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + (chosen === String(loc.code || '').toLowerCase() ? ' ●' : '') + '</div>' +
+        '<div class="krow mozilla-location-row' + (busyFor(loc.code || '') ? ' mozilla-choose-busy' : '') +
+        '" data-code="' + esc(loc.code || '') + '"' + (mozillaChooseBusy !== null ? ' aria-disabled="true"' : '') + '>' +
+        '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + (chosen !== null && chosen === String(loc.code || '').toLowerCase() ? ' ●' : '') + '</div>' +
         '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + '</div></div>' +
-        '<div class="val">' + esc(delayText(loc)) + ' <span class="mozilla-ping-one" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">Ping</span></div></div>'
+        '<div class="val">' + esc(busyFor(loc.code || '') ? 'Saving…' : delayText(loc)) + ' <span class="mozilla-ping-one" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">Ping</span></div></div>'
       ).join('') + '</div>';
     wirePanel();
+    if (scroller && scrollTop !== null) scroller.scrollTop = scrollTop;
   };
-  const pingGate = async () => {
+  const pingGate = async auto => {
     let st = null, coreErr = null;
     try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
     if (coreErr) {
@@ -4106,11 +4155,16 @@ async function paintMozillaLocations(opts) {
     if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
       throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
     }
-    /* Non-forced prepare (delta2049 shape): donor off or fresh
-     * pass proceeds at once; a configured donor with a stale
-     * pass prepares through the bootstrap handoff first. A
-     * failed verdict is painted verbatim and no ping POST is
-     * issued; the core's own offPass is the pass acquirer. */
+    /* BUILD 2065 F2c (Moz-2): the page-open AUTO test never
+     * prepares — merely opening the page must not start a donor
+     * engine, and its prepare used to race a connect tap's
+     * prepare on the shared bootstrap generation. Arman has no
+     * donor: the core's offPass acquires the pass itself, and
+     * its failure paints verbatim. A MANUAL test (Test delay /
+     * header / per-row Ping) is user intent: non-forced prepare
+     * (delta2049 shape) still runs, now single-flight-joined
+     * with any connect prepare instead of cancelling it. */
+    if (auto) return;
     const verdict = await CTRLS.mozilla.prepareIfNeeded();
     if (verdict && verdict.verdict === 'failed') {
       throw new Error(verdict.message || 'The Guardian pass prepare did not confirm a pass — ping did not run.');
@@ -4119,7 +4173,13 @@ async function paintMozillaLocations(opts) {
       throw new Error('Ping cancelled.');
     }
   };
-  const runPing = async (codes, fresh) => {
+  const runPing = async (codes, fresh, auto) => {
+    /* Moz-4: a superseding run (per-row Ping during an all-run)
+     * aborts the previous stream for real, freeing core pingMu
+     * instead of queueing behind a run nobody wants. */
+    if (mozillaPingAbort) { try { mozillaPingAbort.abort(); } catch {} }
+    const abort = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    mozillaPingAbort = abort;
     const runId = ++mozillaPingRunId;
     mozillaPingInFlight = true;
     pingErrorText = '';
@@ -4129,9 +4189,9 @@ async function paintMozillaLocations(opts) {
     totalCount = 0;
     paintRows();
     try {
-      await pingGate();
+      await pingGate(auto);
       if (runId !== mozillaPingRunId) return;
-      totalCount = pending.size;
+      totalCount = [...pending].filter(c => c !== 'REC').length; // REC is a choice row, not counted
       paintRows();
       await CTRLS.mozilla.pingLocations(codes, rec => {
         if (runId !== mozillaPingRunId || !rec || !rec.code) return;
@@ -4140,22 +4200,26 @@ async function paintMozillaLocations(opts) {
         if (idx >= 0) current[idx] = { ...current[idx], ...merged };
         else current.push({ ...rec, ...merged });
         pending.delete(String(rec.code).toUpperCase());
-        doneCount++;
+        if (String(rec.code).toUpperCase() !== 'REC') doneCount++;
         paintRows();
-      }, { fresh });
+      }, { fresh, signal: abort ? abort.signal : undefined });
       if (runId !== mozillaPingRunId) return;
       const freshList = await CTRLS.mozilla.locations();
       if (runId !== mozillaPingRunId) return;
       current = (freshList && freshList.locations) || current;
+      fetchErrorText = (freshList && freshList.fetch_error) || '';
       pingedAtMs = freshList && freshList.pinged_at ? Date.parse(freshList.pinged_at) || Date.now() : Date.now();
-      const answered = current.filter(l => window.EmberControllers.mozillaLocationPing(l).ms > 0).length;
-      summaryText = answered + ' of ' + current.length + ' locations answered.';
+      /* Moz-4: REC is a choice row, not a counted location. */
+      const counted = current.filter(l => !isRec(l));
+      const answered = counted.filter(l => window.EmberControllers.mozillaLocationPing(l).ms > 0).length;
+      summaryText = answered + ' of ' + counted.length + ' locations answered.';
     } catch (e) {
       if (runId !== mozillaPingRunId) return;
       pingErrorText = String((e && e.message) || e);
       paintRows();
       throw e;
     } finally {
+      if (mozillaPingAbort === abort) mozillaPingAbort = null;
       if (runId === mozillaPingRunId) {
         mozillaPingInFlight = false;
         pending = new Set();
@@ -4164,25 +4228,36 @@ async function paintMozillaLocations(opts) {
     }
   };
   const stopPing = () => {
+    /* Moz-4: Stop aborts the stream (renderer → host close →
+     * driver cancel → core ctx), it does not merely hide the
+     * run while the core measures on. A donor prepare already
+     * joined by a connect tap is NOT cancelled here — stopping
+     * a ping must not abort the user's connect. */
     mozillaPingRunId++;
+    if (mozillaPingAbort) { try { mozillaPingAbort.abort(); } catch {} mozillaPingAbort = null; }
     mozillaPingInFlight = false;
     pending = new Set();
+    summaryText = 'Stopped — partial results shown.';
     paintRows();
   };
   const choose = async country => {
     if (mozillaChooseBusy !== null) return;
-    if (String(mozillaChosenCountry || '').toLowerCase() === String(country).toLowerCase()) return;
+    if (mozillaChosenCountry !== null && mozillaChosenCountry !== undefined &&
+        String(mozillaChosenCountry).toLowerCase() === String(country).toLowerCase()) return;
     mozillaChooseBusy = country;
+    paintRows(); // Moz-4: Saving… busy state, second taps are not dead-looking
     try {
       const wasConnected = isConnectedWord(engineState.get('mozilla'));
       await CTRLS.mozilla.setLocation(country);
       mozillaChosenCountry = country;
       showSvcNote(wasConnected
         ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
-        : 'Mozilla location set to ' + (country || 'recommended') + ' — connect from the ring to run it.');
-      paintRows();
+        : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
     } catch (e) { paintMozillaError(e); showSvcError(e); }
-    finally { mozillaChooseBusy = null; }
+    finally {
+      mozillaChooseBusy = null;
+      if (currentScreen === 'mozilla' && document.getElementById('mozilla-locations') === panel) paintRows();
+    }
   };
   function wirePanel() {
     const testBtn = panel.querySelector('.mozilla-test-delay');
@@ -4214,8 +4289,25 @@ async function paintMozillaLocations(opts) {
     pingedAtMs = list && list.pinged_at ? Date.parse(list.pinged_at) || null : null;
     mozillaChosenCountry = await CTRLS.mozilla.settingsCountry();
     if (!current.length) {
+      /* BUILD 2065 F2c (Moz-1): an empty list must not swallow
+       * fetch_error or tell a signed-in user to sign in. The
+       * header Refresh pings button re-runs this paint (a real
+       * re-fetch), so its effect is visible here: the error, or
+       * the retry line below. */
+      let signedIn = null;
+      try {
+        const st = await CTRLS.mozilla.guardianStatus();
+        const counts = (st && st.accounts) || {};
+        signedIn = !!st && (!!st.active_account || Number(counts.total) > 0);
+      } catch { signedIn = null; }
+      const emptyMsg = fetchErrorText
+        ? 'The server list could not be loaded from the Mozilla core. Refresh pings retries the fetch.'
+        : signedIn === false
+          ? 'The core reports no locations yet — sign in first, then this list loads in the app.'
+          : 'The core reports no locations yet. Refresh pings retries the fetch.';
       panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
-        '<div class="ds">The core reports no locations yet — sign in first, then this list loads in the app.</div></div>';
+        '<div class="ds">' + esc(emptyMsg) + '</div></div>' +
+        (fetchErrorText ? '<div class="mozilla-ping-error">' + esc(fetchErrorText) + '</div>' : '');
       return;
     }
     paintRows();
@@ -4230,7 +4322,7 @@ async function paintMozillaLocations(opts) {
     } catch { noAccounts = false; }
     const stale = !pingedAtMs || (Date.now() - pingedAtMs) > MOZILLA_PING_STALE_MS;
     if (!noAccounts && (stale || (opts && opts.freshTest))) {
-      runPing(current.map(l => l.code).filter(Boolean), !!(opts && opts.freshTest))
+      runPing(current.map(l => l.code).filter(Boolean), !!(opts && opts.freshTest), !(opts && opts.freshTest))
         .catch(e => { paintMozillaError(e); });
     }
   } catch (e) {

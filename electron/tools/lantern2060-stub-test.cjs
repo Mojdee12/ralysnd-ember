@@ -200,11 +200,12 @@ async function svcImpl(method, params) {
     case 'lantern.state': return { running: S.daemonRunning, pid: 4242, exitCode: -1, exited: !S.daemonRunning };
     case 'lantern.start': S.daemonRunning = true; return { name: 'lanternd', running: true, pid: 4242 };
     case 'lantern.stop': S.daemonRunning = false; return { name: 'lanternd', running: false, pid: 0 };
-    /* BUILD 2065: adapter-counter proof lane — the fake TUN
-     * adapter's counters move on every read, modelling proof
-     * fetches traversing the adapter. */
+    /* BUILD 2065 F2b: adapter-counter proof lane — the fake
+     * TUN adapter's counters move bulk-scale on every read,
+     * modelling the 64 KiB counter fetch traversing it
+     * (down delta 80000 >= 32768, up delta 40000 >= 512). */
     case 'lantern.adapterStats':
-      S.adapterBytes = (S.adapterBytes || 0) + 5000;
+      S.adapterBytes = (S.adapterBytes || 0) + 40000;
       return { interfaceIndex: 7, upBytes: S.adapterBytes, downBytes: S.adapterBytes * 2 };
     case 'lantern.call': {
       const p = params.path;
@@ -247,7 +248,9 @@ async function partB() {
      * Cloudflare trace over the system route — the stub's exit
      * IP changes exactly when the daemon word is connected,
      * modelling routes captured by Lantern's TUN. */
-    fetchText: async () => ({ ok: true, text: 'ip=' + (S.connectPosts > 0 ? '203.0.113.9' : '198.51.100.7') + '\n' }),
+    fetchText: async (opts) => (opts && String(opts.url || '').includes('__down')
+      ? { ok: true, text: 'x'.repeat(65536) }
+      : { ok: true, text: 'ip=' + (S.connectPosts > 0 ? '203.0.113.9' : '198.51.100.7') + '\n' }),
     mozillaDashboard: async () => ({ status: 404, json: {}, text: '' }),
   });
   try {

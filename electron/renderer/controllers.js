@@ -149,14 +149,24 @@ async function openExternalUrl(url) {
  * callers treat it as the refusal it is, never as a stream),
  * instead of reading it as SSE and returning a fake-success
  * {status:200, streamed:true} with zero locations painted. */
-async function apiDashboardStream(method, path, body, timeoutMs, onLine) {
+async function apiDashboardStream(method, path, body, timeoutMs, onLine, opts) {
+  /* BUILD 2065 F2c (Moz-4): opts.signal is the caller's Stop —
+   * combined with the timeout so aborting closes the host
+   * request, the host cancels the driver, and the core ctx
+   * ends the measurement (Stop used to only bump a run-id
+   * while the core kept measuring under pingMu). */
+  const callerSignal = opts && opts.signal ? opts.signal : null;
   let res;
   try {
     res = await fetch('/api/mozilla/dashboard-stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-ember-api-token': emberApiToken() },
       body: JSON.stringify({ method, path, body: body === undefined ? {} : body, timeoutMs }),
-      signal: emberApiTimeoutSignal(timeoutMs),
+      signal: callerSignal
+        ? (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([callerSignal, emberApiTimeoutSignal(timeoutMs)].filter(Boolean))
+          : callerSignal)
+        : emberApiTimeoutSignal(timeoutMs),
     });
   } catch (e) {
     const err = new Error('Ember host unreachable for /api/mozilla/dashboard-stream: ' + (e && e.message ? e.message : String(e)));
@@ -491,6 +501,13 @@ class ConnectGeneration {
 /* The honesty-gate fetch: a real HTTPS fetch through the engine's
  * own SOCKS, via the SAME speedTest bridge. */
 const SOCKS_PROOF_URL = 'https://speed.cloudflare.com/__down?bytes=1000';
+/* BUILD 2065 fix F2b (adversarial2 L-1): the Lantern counter
+ * lane brackets ONE bulk fetch of known size over the system
+ * route — the same speed.cloudflare.com destination class as
+ * the SOCKS proof above, 64 KiB instead of 1 KB — so the
+ * adapter-counter delta is correlated with a fetch that must
+ * move tens of KB down if it rides the TUN. */
+const LANTERN_COUNTER_FETCH_URL = 'https://speed.cloudflare.com/__down?bytes=65536';
 const SOCKS_PROOF_FALLBACK_URL = 'https://www.google.com/generate_204';
 const EXIT_IP_TRACE_URL = 'https://www.cloudflare.com/cdn-cgi/trace';
 /* BUILD 2062 FIX (scan L-NEW-1): generation for the fire-and-
@@ -1210,6 +1227,20 @@ function normalizeExitIp(ip) {
   }
   return { family: 6, canonical: values.concat(tail).map(n => n.toString(16)).join(':') };
 }
+/* BUILD 2065 fix F2b (adversarial2 L-1/L-2): ONE bound for
+ * baseline and exit reads, so a family that answers direct
+ * within the bound is baselined and a family missing from the
+ * baseline was not merely slower than a shorter baseline
+ * bound (2065 shipped 6 s baseline vs 12 s exit). Counter
+ * thresholds: the bulk fetch is 65536 bytes; through the TUN
+ * the adapter must count at least half of it down (headers
+ * add, so this already allows heavy loss/compression slack)
+ * plus a real request/ACK stream up, inside a 9 s window
+ * (8 s fetch race + stats reads). */
+const LANTERN_PROBE_BOUND_MS = 10000;
+const LANTERN_COUNTER_MIN_DOWN_BYTES = 32768;
+const LANTERN_COUNTER_MIN_UP_BYTES = 512;
+const LANTERN_COUNTER_MAX_WINDOW_MS = 9000;
 function lanternProofVerdict(v) {
   const o = v || {};
   if (!o.fetchOk) return { ok: false, reason: 'a real HTTPS fetch over the system route failed' };
@@ -1265,34 +1296,80 @@ function lanternProofVerdict(v) {
   const exitFamilies = [4, 6].filter(f => exit[f]);
   /* BUILD 2065 (owner PC: Lantern connected before, now only
    * errors): the 2064 proof false-failed WORKING tunnels
-   * systematically on a filtered network — (A) both baseline
-   * vendors unreachable/filtered DIRECT (DPI/DNS) while the
-   * tunnel itself works: L-10 failed + disconnected it;
-   * (B) direct IPv6 absent/dead, tunnel exit dual-stack:
-   * M-2R2 failed the unbaselined v6 exit every time, retry
-   * could never fix it; (C) daemon already connected at
-   * entry: the "baseline" was read THROUGH the tunnel, so
-   * exit == baseline read as direct. Fixes, honesty kept:
-   * baseline acquisition now probes each family explicitly
-   * (api.ipify.org v4 + api6.ipify.org v6, systemExitIps
-   * stamps .probed) — a family probed direct and
-   * unreachable there, then reachable post-connect with
-   * the paired family changed, is tunnel-provided, not a
-   * leak; and an adapter-counter lane (o.adapterDeltaBytes:
-   * identified TUN adapter In+Out octets across exactly
-   * the proof-fetch window, _trafficProof) proves the
-   * fetch traversed the TUN when no exit comparison is
-   * possible. The counter lane NEVER overrides positive
-   * direct evidence (a paired family unchanged) and never
-   * rescues a failed fetch — background TUN traffic cannot
-   * launder a direct exit. Threshold: the proof fetches
-   * (trace + ipify v4/v6 TLS) move several KB each way
-   * through the adapter; keepalive chatter stays far
-   * under 2048 bytes in the window. */
-  const counterProven = Number.isFinite(o.adapterDeltaBytes) &&
-    o.adapterDeltaBytes >= 2048;
-  const probed = (o.baselineIps && Array.isArray(o.baselineIps.probed))
-    ? o.baselineIps.probed : [];
+   * systematically on a filtered network — (A) baseline
+   * vendors unreachable/filtered DIRECT while the tunnel
+   * works; (B) direct IPv6 absent/dead, tunnel exit
+   * dual-stack; (C) daemon already connected at entry, so a
+   * "baseline" read goes through the tunnel.
+   * BUILD 2065 fix F2b (adversarial2 L-1/L-2/L-3) tightens
+   * the 2065 lanes, whose first shape overclaimed:
+   * - probed is stamped by systemExitIps ONLY for a family
+   *   whose dedicated vendor (api.ipify.org / api6.ipify.org)
+   *   SETTLED within the same bound the exit read gets — a
+   *   timed-out probe, a host-route error, or a family never
+   *   asked stamps nothing. A probed-unreachable family only
+   *   passes when that SAME dedicated vendor answers
+   *   post-connect (exitIps.dedicated): settled-failed direct
+   *   at bound B, answering after connect at bound B, is
+   *   tunnel-provided; a trace-only exit read for that family
+   *   is not comparable-vendor evidence and needs the
+   *   counter lane. Residual, named: a vendor-specific
+   *   direct filter that lifts exactly at connect, or a
+   *   transient direct failure in both baseline rounds,
+   *   reads the same as tunnel-provided.
+   * - the counter lane no longer brackets the up-to-12 s
+   *   three-vendor exit read at 2048 bytes total (background
+   *   keepalives cleared that). It brackets ONE 64 KiB bulk
+   *   fetch and requires >=32768 bytes down AND >=512 up on
+   *   the identified TUN adapter inside 9 s. Honest bound:
+   *   this proves the TUN carried >=32 KiB down in the fetch
+   *   window, not socket-level binding of the fetch itself;
+   *   a false pass needs that much background TUN traffic in
+   *   the window while the bulk fetch went direct AND no
+   *   paired family showed an unchanged (direct) exit — the
+   *   counter lane still NEVER overrides an unchanged pair
+   *   and never rescues a failed fetch / missing exit read.
+   * - pairs-empty consults probed evidence too (L-3a):
+   *   baseline {4} + exit {6 probed-unreachable}, or no
+   *   baseline + exit {6} likewise, passes on the
+   *   tunnel-provided family instead of false-failing.
+   * - already-connected entry (L-3b): baseline is
+   *   {alreadyConnected:true} with NO probed stamp (nothing
+   *   was probed direct). If the counter evidence is
+   *   unavailable (adapter unidentified) or the bulk fetch
+   *   itself failed, but the exit fetch succeeded, the
+   *   verdict is inconclusive — the caller leaves the
+   *   pre-existing session up and paints it unverified
+   *   instead of disconnecting a working session on an
+   *   error text that lied about the baseline. A bulk fetch
+   *   that succeeds with insufficient counter movement IS
+   *   positive bypass evidence and still fails. */
+  const counter = (o.counter && typeof o.counter === 'object') ? o.counter : null;
+  const counterProven = !!(counter && counter.fetchOk === true &&
+    Number.isFinite(counter.downBytes) &&
+    counter.downBytes >= LANTERN_COUNTER_MIN_DOWN_BYTES &&
+    Number.isFinite(counter.upBytes) &&
+    counter.upBytes >= LANTERN_COUNTER_MIN_UP_BYTES &&
+    Number.isFinite(counter.windowMs) && counter.windowMs >= 0 &&
+    counter.windowMs <= LANTERN_COUNTER_MAX_WINDOW_MS);
+  const counterUnavailable = !!(counter && counter.unavailable === true);
+  const counterFetchFailed = !!(counter && !counter.unavailable &&
+    counter.fetchOk === false);
+  const famList = (x) => (Array.isArray(x) ? [4, 6].filter(f => x.includes(f)) : []);
+  const probed = famList(o.baselineIps && o.baselineIps.probed);
+  const dedicated = famList(o.exitIps && o.exitIps.dedicated);
+  const alreadyConnected = o.alreadyConnected === true ||
+    !!(o.baselineIps && o.baselineIps.alreadyConnected === true);
+  const tunnelProvided = (f) => !baseline[f] && probed.includes(f) &&
+    dedicated.includes(f);
+  const counterClause = counterUnavailable
+    ? ' and the Lantern adapter counters are unavailable (adapter unidentified), so the counter lane cannot verify it either'
+    : counterFetchFailed
+      ? ' and the bulk counter fetch failed, so the counter lane cannot verify it either'
+      : counter
+        ? ' and the adapter counters moved only ' + counter.downBytes +
+          ' bytes down / ' + counter.upBytes + ' up across the bulk fetch'
+        : '';
   if (!exitFamilies.length && !exit.bad) {
     return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
   }
@@ -1306,26 +1383,59 @@ function lanternProofVerdict(v) {
     }
   }
   if (!pairs.length) {
+    if (exitFamilies.every(tunnelProvided)) {
+      return { ok: true, reason: 'the IPv' + exitFamilies.join('/IPv') +
+        ' exit vendor was unreachable direct before connecting and answers ' +
+        'after connecting at the same bound — that family is tunnel-provided' };
+    }
     if (counterProven) {
       return { ok: true, reason: 'fetch succeeded and the Lantern adapter counters moved ' +
-        o.adapterDeltaBytes + ' bytes across the proof fetch (no direct baseline to compare — vendors unreachable before connecting)' };
+        counter.downBytes + ' bytes down / ' + counter.upBytes + ' up in ' +
+        counter.windowMs + ' ms across the 64 KiB bulk fetch (no direct baseline to compare)' };
+    }
+    if (alreadyConnected && (!counter || counterUnavailable || counterFetchFailed)) {
+      return { ok: false, inconclusive: true, counterRescuable: !counter,
+        reason: 'Lantern was already connected before this attempt, so no direct ' +
+          'baseline exists, and ' + (counterFetchFailed
+            ? 'the bulk counter fetch failed'
+            : 'the Lantern adapter counters are unavailable (adapter unidentified)') +
+          ' — the exit fetch succeeded but tunnel carriage could not be ' +
+          're-verified, so the existing session was left up unverified ' +
+          'instead of being disconnected' };
+    }
+    if (alreadyConnected) {
+      return { ok: false, counterRescuable: !counter,
+        reason: 'Lantern was already connected, but the bulk fetch succeeded ' +
+          'while the adapter counters moved only ' + counter.downBytes +
+          ' bytes down / ' + counter.upBytes + ' up — traffic is bypassing ' +
+          'the Lantern tunnel' };
     }
     if (!baselineFamilies.length) {
-      return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
+      return { ok: false, counterRescuable: !counter,
+        reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it' +
+          counterClause + ' — Connected would be a guess. Try connecting again' };
     }
-    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' +
-      baselineFamilies.join('/IPv') + ' before, IPv' + exitFamilies.join('/IPv') +
-      ' after), so the Lantern exit is unverified, not changed — ' +
-      'the two reads may be the same host going direct. Try connecting again' };
+    return { ok: false, counterRescuable: !counter,
+      reason: 'the exit IP reads are different IP families (IPv' +
+        baselineFamilies.join('/IPv') + ' before, IPv' + exitFamilies.join('/IPv') +
+        ' after), so the Lantern exit is unverified, not changed — ' +
+        'the two reads may be the same host going direct' + counterClause +
+        '. Try connecting again' };
   }
   const unbaselined = exitFamilies.filter(f => !baseline[f] &&
-    !probed.includes(f));
+    !tunnelProvided(f));
   if (unbaselined.length && !counterProven) {
-    return { ok: false, reason: 'the IPv' + unbaselined.join('/IPv') +
-      ' exit IP has no IPv' + unbaselined.join('/IPv') +
-      ' baseline to compare against, so that family is unverified — ' +
-      'it may be going direct while the other family rides Lantern. ' +
-      'Try connecting again' };
+    return { ok: false, counterRescuable: !counter,
+      reason: 'the IPv' + unbaselined.join('/IPv') +
+        ' exit IP has no IPv' + unbaselined.join('/IPv') +
+        ' baseline to compare against, so that family is unverified — ' +
+        'it may be going direct while the other family rides Lantern' +
+        counterClause + '. Try connecting again' };
+  }
+  if (unbaselined.length) {
+    return { ok: true, reason: 'exit IP changed, fetch succeeded, and the ' +
+      'adapter counters moved ' + counter.downBytes + ' bytes down / ' +
+      counter.upBytes + ' up across the bulk fetch' };
   }
   return { ok: true, reason: 'exit IP changed and fetch succeeded' };
 }
@@ -1352,29 +1462,49 @@ async function systemExitIps(boundMs) {
   };
   /* BUILD 2065: api6.ipify.org is the IPv6-only sibling of
    * the IPv4-only api.ipify.org — each family is probed
-   * EXPLICITLY, so a missing baseline family means that
-   * family was unreachable, not merely unasked (trace's
-   * dual-stack answer alone never proved that). Same
-   * vendor family as the existing fallback; no new
-   * destination class. */
-  const reads = await Promise.all(
-    [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL, 'https://api6.ipify.org'].map(url => {
-      const fetchIp = apiPost('/api/net/fetch-text', { url })
-        .then(parseIp).catch(() => null);
-      return boundMs
-        ? Promise.race([fetchIp, sleep(boundMs).then(() => null)])
-        : fetchIp;
-    }));
+   * EXPLICITLY. Same vendor family as the existing
+   * fallback; no new destination class.
+   * BUILD 2065 fix F2b (adversarial2 L-2): the outcome of
+   * each dedicated probe is tracked. A family is stamped
+   * .probed ONLY when its dedicated vendor SETTLED within
+   * boundMs — the host fetch returned a result, success or
+   * fetch-level failure (DNS/connect/TLS/HTTP). A probe
+   * that merely exceeded the bound (still in flight when
+   * the race was lost) or never reached the host fetch
+   * (bridge route error / null result) stamps NOTHING:
+   * 2065 stamped [4, 6] unconditionally, so a slow direct
+   * IPv6 (7-12 s against a 6 s baseline bound) read as
+   * "unreachable direct" and its direct exit was stamped
+   * Connected. .dedicated lists families whose dedicated
+   * vendor returned a parseable IP of that family — the
+   * comparable-vendor half of the probed evidence. */
+  const vendors = [
+    { url: EXIT_IP_TRACE_URL, family: 0 },
+    { url: EXIT_IP_FALLBACK_URL, family: 4 },
+    { url: 'https://api6.ipify.org', family: 6 },
+  ];
+  const reads = await Promise.all(vendors.map(async (vendor) => {
+    const fetchP = apiPost('/api/net/fetch-text', { url: vendor.url })
+      .then(r => ({ settled: !!(r && typeof r === 'object'), r }))
+      .catch(() => ({ settled: false, r: null }));
+    const res = boundMs
+      ? await Promise.race([fetchP,
+          sleep(boundMs).then(() => ({ settled: false, r: null }))])
+      : await fetchP;
+    return { family: vendor.family, settled: res.settled,
+      ip: res.settled ? parseIp(res.r) : null };
+  }));
   const out = {};
-  for (const ip of reads) {
-    const n = ip ? normalizeExitIp(ip) : null;
-    if (n && !out[n.family]) out[n.family] = ip;
+  const probed = [];
+  const dedicated = [];
+  for (const read of reads) {
+    const n = read.ip ? normalizeExitIp(read.ip) : null;
+    if (n && !out[n.family]) out[n.family] = read.ip;
+    if (read.family && read.settled) probed.push(read.family);
+    if (read.family && n && n.family === read.family) dedicated.push(read.family);
   }
-  /* BUILD 2065: both families were explicitly probed
-   * (v4 ipify + v6 api6 + dual-stack trace); the verdict
-   * reads this to tell "family unreachable direct" from
-   * "family never asked". In-memory only, like the IPs. */
-  out.probed = [4, 6];
+  out.probed = probed;
+  out.dedicated = dedicated;
   return out;
 }
 const LANTERN_CONNECT_BUDGET_MS = 240000;
@@ -1536,27 +1666,50 @@ class LanternEngine {
        * floating promise, so nothing escapes unhandled. */
       /* BUILD 2063 (H-6): learn the direct exit IP BEFORE the
        * tunnel captures routes. BUILD 2064 (L-10): bounded per
-       * vendor, two vendors, and ONE retry of the whole read —
-       * the proof now refuses Connected without a baseline, so
-       * a single transient trace failure must not fail an
-       * otherwise good connect. Still bounded (worst case
-       * 2 rounds x 2 vendors x 6 s) and never blocks forever;
-       * if no baseline can be learned the connect proceeds and
-       * the proof fails by name instead of guessing.
-       * F4 M-2R: the baseline is per-family (trace + ipify in
-       * parallel); retry only when NO family was learned. */
-      /* BUILD 2065: if the daemon is ALREADY connected at
-       * entry (adopted session / reconnect tap), any
-       * "baseline" read now goes through the tunnel and
-       * exit == baseline would false-fail a working
-       * session as direct (mode C). Discard it; the proof
-       * then rests on the adapter-counter lane + fetch. */
+       * vendor and retried — the proof refuses Connected
+       * without evidence, so a single transient vendor
+       * failure must not fail an otherwise good connect.
+       * BUILD 2065 fix F2b (adversarial2 L-2/L-3): baseline
+       * and exit reads share ONE bound
+       * (LANTERN_PROBE_BOUND_MS); the retry fires when no
+       * family was learned OR a missing family's probe never
+       * settled (2064/2065 retried only when NO family was
+       * learned, so a learned IPv4 meant a timed-out IPv6
+       * probe was never re-asked; a settled-failed missing
+       * family is genuine evidence and is not re-asked, so
+       * a v4-only network pays no second round) and merges
+       * fill-missing,
+       * with .probed intersected across rounds — a family
+       * counts as genuinely probed only if its dedicated
+       * vendor settled within the bound in EVERY round.
+       * Already connected at entry (mode C): no baseline
+       * read at all (it would go through the tunnel) and NO
+       * probed stamp — nothing was probed direct; the proof
+       * rests on the counter lane, or inconclusive (L-3b). */
       const entryWord = await this._statusWord().catch(() => '');
-      let baselineIps = await systemExitIps(6000);
-      if (!baselineIps[4] && !baselineIps[6] && !this._gen.stale(gen)) {
-        baselineIps = await systemExitIps(6000);
+      let baselineIps;
+      if (entryWord === 'connected') {
+        baselineIps = { alreadyConnected: true };
+      } else {
+        baselineIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);
+        const missingUnsettled = [4, 6].some(f => !baselineIps[f] &&
+          !baselineIps.probed.includes(f));
+        if (((!baselineIps[4] && !baselineIps[6]) || missingUnsettled) &&
+            !this._gen.stale(gen)) {
+          const retryIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);
+          const merged = {
+            probed: [4, 6].filter(f => baselineIps.probed.includes(f) &&
+              retryIps.probed.includes(f)),
+            dedicated: [4, 6].filter(f => baselineIps.dedicated.includes(f) ||
+              retryIps.dedicated.includes(f)),
+          };
+          for (const f of [4, 6]) {
+            const ip = baselineIps[f] || retryIps[f];
+            if (ip) merged[f] = ip;
+          }
+          baselineIps = merged;
+        }
       }
-      if (entryWord === 'connected') baselineIps = { probed: [4, 6] };
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       const connectCall = this.call('POST', '/vpn/connect', {});
       /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
@@ -1588,6 +1741,18 @@ class LanternEngine {
             /* BUILD 2063 (H-6): daemon word is necessary, not
              * sufficient — prove traffic before Connected. */
             const proof = await this._trafficProof(baselineIps, gen);
+            if (!proof.ok && proof.inconclusive) {
+              /* F2b L-3b: pre-existing session, proof
+               * inconclusive (no counter evidence) — leave it
+               * up, paint the daemon word, record unverified.
+               * Record AFTER the set (set clears the flag). */
+              shellLogSvc('shell lantern proof INCONCLUSIVE: ' + proof.reason);
+              this._statsBase = await svc('lantern.adapterStats', {}).catch(() => null);
+              this.lastSessionBytes = null;
+              engineState.set('lantern', 'Connected');
+              recordUnprovenAdoption('lantern', 'lantern', proof.reason);
+              return { ok: true, word, proof, unproven: true };
+            }
             if (!proof.ok) {
               shellLogSvc('shell lantern proof FAILED: ' + proof.reason + ' — disconnecting, not stamping Connected');
               await this.call('POST', '/vpn/disconnect', {}).catch(() => null);
@@ -1636,25 +1801,51 @@ class LanternEngine {
     let verdict = { ok: false, reason: 'no proof attempt ran' };
     for (let i = 0; i < attempts; i++) {
       if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
-      /* BUILD 2065: adapter-counter lane — identified TUN
-       * adapter counters bracketing exactly the proof
-       * fetch. Unidentified/unavailable counters leave the
-       * delta null and the exit-IP comparison stands alone
-       * (never guessed bytes, same rule as session bytes). */
-      const statsBefore = await svc('lantern.adapterStats', {}).catch(() => null);
-      /* F4 M-2R: per-family exit reads, compared same-family. */
-      const exitIps = await systemExitIps(12000);
-      const statsAfter = statsBefore
-        ? await svc('lantern.adapterStats', {}).catch(() => null) : null;
-      const adapterDeltaBytes = (statsBefore && statsAfter &&
-        statsAfter.interfaceIndex === statsBefore.interfaceIndex)
-        ? Math.max(0, (statsAfter.upBytes || 0) - (statsBefore.upBytes || 0)) +
-          Math.max(0, (statsAfter.downBytes || 0) - (statsBefore.downBytes || 0))
-        : null;
-      verdict = lanternProofVerdict({
-        fetchOk: !!(exitIps[4] || exitIps[6]), baselineIps, exitIps,
-        adapterDeltaBytes });
+      /* F4 M-2R: per-family exit reads, compared same-family.
+       * F2b L-2: same bound as the baseline read. */
+      const exitIps = await systemExitIps(LANTERN_PROBE_BOUND_MS);
+      const base = { fetchOk: !!(exitIps[4] || exitIps[6]),
+        baselineIps, exitIps };
+      verdict = lanternProofVerdict(base);
       if (verdict.ok) return verdict;
+      /* F2b L-1: the counter lane runs ONLY when the exit
+       * comparison cannot decide (counterRescuable) — never
+       * to override an unchanged pair, a failed fetch, or a
+       * missing exit read. It brackets ONE 64 KiB bulk fetch
+       * with identified-TUN-adapter counters; unidentified
+       * adapter / mismatched interface is unavailable
+       * evidence, never guessed bytes. */
+      if (verdict.counterRescuable) {
+        if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
+        const statsBefore = await svc('lantern.adapterStats', {}).catch(() => null);
+        let counter;
+        if (!statsBefore) {
+          counter = { unavailable: true };
+        } else {
+          const t0 = Date.now();
+          const bulkP = apiPost('/api/net/fetch-text',
+            { url: LANTERN_COUNTER_FETCH_URL }).catch(() => null);
+          const bulk = await Promise.race([bulkP,
+            sleep(LANTERN_COUNTER_MAX_WINDOW_MS - 1000).then(() => null)]);
+          const statsAfter = await svc('lantern.adapterStats', {}).catch(() => null);
+          if (!statsAfter ||
+              statsAfter.interfaceIndex !== statsBefore.interfaceIndex) {
+            counter = { unavailable: true };
+          } else {
+            counter = {
+              fetchOk: !!(bulk && bulk.ok && typeof bulk.text === 'string' &&
+                bulk.text.length >= LANTERN_COUNTER_MIN_DOWN_BYTES),
+              downBytes: Math.max(0,
+                (statsAfter.downBytes || 0) - (statsBefore.downBytes || 0)),
+              upBytes: Math.max(0,
+                (statsAfter.upBytes || 0) - (statsBefore.upBytes || 0)),
+              windowMs: Date.now() - t0,
+            };
+          }
+        }
+        verdict = lanternProofVerdict({ ...base, counter });
+        if (verdict.ok) return verdict;
+      }
       if (i + 1 < attempts) await sleep(this.pollPauseMs || 1500);
     }
     return verdict;
@@ -2935,13 +3126,17 @@ class MozillaController extends ProcEngine {
    * the core settings (proxy.country: '' recommended, 'fastest', or
    * a code). The host route returns ONLY that field — the raw
    * config can carry relay secrets and never reaches the renderer
-   * (privacy law). Unknown/unreadable → '' (arman's default). */
+   * (privacy law). BUILD 2065 F2c (Moz-3): unreadable/malformed →
+   * null (UNKNOWN), never '' — '' is the real Recommended choice,
+   * and faking it marked Recommended chosen and made it
+   * unchoosable (same-country no-op) when the core held another
+   * country. The panel paints no marker for null. */
   async settingsCountry() {
     try {
       const s = await this._apiBridgeSettings();
-      const c = s && s.proxy && typeof s.proxy.country === 'string' ? s.proxy.country : '';
-      return c;
-    } catch { return ''; }
+      if (!s || !s.proxy || typeof s.proxy.country !== 'string') return null;
+      return s.proxy.country;
+    } catch { return null; }
   }
   async _apiBridgeSettings() {
     if (!this._api) this._arman();
@@ -2969,6 +3164,7 @@ class MozillaController extends ProcEngine {
      * Default stays fresh:true (the explicit-ping shape T9 pins).
      * The batch fallback is the non-streaming shape, same fresh. */
     const fresh = !opts || opts.fresh !== false;
+    const stopSignal = opts && opts.signal ? opts.signal : null;
     const body = { codes: codes || [], fresh, stream: true };
     const batchBody = { codes: codes || [], fresh };
     let done = null;
@@ -2984,13 +3180,21 @@ class MozillaController extends ProcEngine {
         measured++;
         if (typeof onPing === 'function') onPing(rec);
       }
-      });
+      }, { signal: stopSignal });
     } catch (e) {
       /* The stream failed before delivering any line: fall back
        * to the batch POST (R-HTTP P-2), feeding its locations
        * through onPing in order, exactly as the old fallback
        * did. A failure AFTER lines landed rethrows — the batch
        * would double-deliver the rows already painted. */
+      /* Moz-4: a user Stop is NOT a stream failure — never fall
+       * back to the batch POST (that would restart the very
+       * measurement Stop cancelled, behind pingMu). */
+      if (stopSignal && stopSignal.aborted) {
+        const stopped = new Error('Ping stopped.');
+        stopped.code = 'PING_STOPPED';
+        throw stopped;
+      }
       if (measured > 0 || done) throw e;
       const res = await this.api('POST', '/api/locations/ping', batchBody, MOZILLA_PING_TIMEOUT_MS, 'Ping');
       if (typeof onPing === 'function') {
