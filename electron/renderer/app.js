@@ -1499,6 +1499,28 @@ if (window.visualViewport) window.visualViewport.addEventListener('resize', fitS
  * source falls back to the plain "No tunnel." form, never an
  * invented one. */
 let mozillaAccountState = 'unknown'; // 'signed-in' | 'not-signed-in' | 'unknown' — set by the async account painters
+/* BUILD 2067 (A2-L1): account-paint generation epoch, the same
+ * proven shape as mozillaLocationsPaintGen. paintMozillaAccount
+ * (and its Account-page sibling paintAccountMozilla, which sets
+ * the same mozillaAccountState) awaited ensureCoreRunning +
+ * guardianStatus and then painted with no generation check, so
+ * a 2 s-poll paint started before sign-out could resolve after
+ * sign-out's repaint and paint "Signed in" + signed-in state
+ * over the signed-out card until the next poll. Every account
+ * paint that proceeds bumps + captures this epoch and rechecks
+ * it after its awaits (success and catch) before painting or
+ * setting state — last-started-wins for overlapping paints, so
+ * the post-sign-in repaint still lands over a held pre-sign-in
+ * poll paint. Sign-out bumps it at the start of the delete
+ * (epoch boundary, beside the locations epoch bump), and a
+ * paint STARTING while the delete is in flight refuses without
+ * bumping — exactly like paintMozillaLocations — except
+ * sign-out's own repaint, so a poll paint issued during the
+ * delete with a pre-delete snapshot can never outrank it. A
+ * paint that finds no card/elements returns before bumping: it
+ * paints nothing and must not consume the epoch (the sign-out
+ * start bump + refusal already cover the held-paint case). */
+let mozillaAccountPaintGen = 0;
 const OPTIONAL_FEATURE_KEYS = ['killSwitch', 'autoConnect', 'startOnBoot', 'closeToTray', 'byedpiHop', 'dailyProblemReport', 'appLock', 'subscriptionAutoUpdate', 'lanSharing', 'mux', 'fragment', 'fakeDns', 'dpiLabEnabled'];
 function disconnectedFooter() {
   const n = (store.profiles || []).length;
@@ -2496,9 +2518,17 @@ function paintMozillaSignedOutControls() {
  * is fresh only when its reported expiry is in the future. Any
  * failure (core not running, dashboard login) paints the honest
  * unknown state with the error as the reason. */
-async function paintMozillaAccount() {
+async function paintMozillaAccount(opts) {
+  /* BUILD 2067 (A2-L1): no account paint may start over the
+   * delete round-trip (its status snapshot can predate the
+   * delete); sign-out's own repaint is the one exception, and
+   * a refused paint must not bump the epoch or it would
+   * invalidate that repaint. */
+  if (mozillaSigningOut && !(opts && opts.fromSignOut)) return;
   const card = cardByHead(document, /account/i);
   if (!card) return;
+  const paintGen = ++mozillaAccountPaintGen;
+  const paintCurrent = () => paintGen === mozillaAccountPaintGen;
   // BUILD 2044 (F2): the card always offers the real sign-in
   // action — including when the core is down (starting the core
   // is part of the action). Rebuilt here because the account
@@ -2520,6 +2550,11 @@ async function paintMozillaAccount() {
      * for a merely stopped one. */
     await CTRLS.mozilla.ensureCoreRunning();
     const st = await CTRLS.mozilla.guardianStatus();
+    /* A2-L1: a newer paint (or sign-out) superseded this one
+     * while the status read was in flight — its snapshot may
+     * predate the delete/sign-in, so it paints nothing and
+     * sets no state. */
+    if (!paintCurrent()) return;
     if (typeof paintGuardianPanel === 'function') paintGuardianPanel(st);
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
     const exp = st && st.pass_expires_at ? Number(st.pass_expires_at) : 0;
@@ -2550,6 +2585,9 @@ async function paintMozillaAccount() {
     if (gVal && exp) gVal.innerHTML = (fresh ? 'Fresh' : 'Not fresh') + ' <span class="chev">›</span>';
     paintMozillaBootstrapCard(st);
   } catch (e) {
+    /* A2-L1: a superseded paint's failure must not paint
+     * Unknown over the newer paint's truth either. */
+    if (!paintCurrent()) return;
     if (typeof paintGuardianPanel === 'function') paintGuardianPanel(null);
     setCard(card, 'Unknown', 'Account state unknown',
       'The Mozilla core did not answer: ' + (e.message || e) +
@@ -4885,6 +4923,7 @@ async function mozillaSignOut() {
      * locations repaint is a no-op until the page is opened. */
     mozillaSigningOut = true;
     mozillaLocationsPaintGen++;
+    mozillaAccountPaintGen++; // BUILD 2067 (A2-L1): held account paints are stale from here
     mozillaPendingIntent = null;
     supersedeMozillaPing();
     setMozillaPanelSigningOut(document.getElementById('mozilla-locations'), true);
@@ -4913,11 +4952,16 @@ async function mozillaSignOut() {
        * before that repaint, never earlier. */
       mozillaSigningOut = false;
       refreshConnectBar();
+      /* BUILD 2067 (A2-L1): the epoch bump invalidated any
+       * held account paint; repaint the card too so a failed
+       * delete leaves the truthful (still signed-in) state,
+       * not whatever the dropped paint would have shown. */
+      await paintMozillaAccount().catch(() => {});
       await paintMozillaLocations().catch(() => {});
       throw e;
     }
     showSvcNote('Mozilla sign-out complete — ' + removed + ' account(s) removed from the core.');
-    await paintMozillaAccount();
+    await paintMozillaAccount({ fromSignOut: true }); // A2-L1: the one paint allowed during the guard window
     mozillaSigningOut = false;
     refreshConnectBar();
     await paintMozillaLocations();
@@ -7739,6 +7783,14 @@ function wireAccountPage() {
  * exactly like paintMozillaAccount: signed in only when the core
  * reports an active account, honest unknown on any failure. */
 async function paintAccountMozilla() {
+  /* BUILD 2067 (A2-L1 sibling): same epoch + refusal as
+   * paintMozillaAccount — this painter sets the same
+   * mozillaAccountState, so a held pre-sign-out read must not
+   * land after sign-out either. One screen is visible at a
+   * time (poll paints only on the Mozilla screen, this only
+   * on Account), so the shared epoch starves no live region:
+   * the winner is always the visible page's paint. */
+  if (mozillaSigningOut) return;
   const pill = document.getElementById('acct-moz-pill');
   const pillTxt = document.getElementById('acct-moz-pill-txt');
   const title = document.getElementById('acct-moz-title');
@@ -7746,10 +7798,13 @@ async function paintAccountMozilla() {
   const sub = document.getElementById('acct-moz-sub');
   const relay = document.getElementById('acct-moz-relay');
   if (!pill || !title) return;
+  const paintGen = ++mozillaAccountPaintGen;
+  const paintCurrent = () => paintGen === mozillaAccountPaintGen;
   const set = (el, txt) => { if (el) el.textContent = txt; };
   try {
     await CTRLS.mozilla.ensureCoreRunning();
     const st = await CTRLS.mozilla.guardianStatus();
+    if (!paintCurrent()) return; // A2-L1: superseded snapshot paints/sets nothing
     const acct = st && st.active_account && (st.active_account.email || st.active_account.name);
     mozillaAccountState = acct ? 'signed-in' : 'not-signed-in';
     if (acct) {
@@ -7770,6 +7825,7 @@ async function paintAccountMozilla() {
       set(relay, '—');
     }
   } catch (e) {
+    if (!paintCurrent()) return; // A2-L1: superseded failure paints/sets nothing
     mozillaAccountState = 'unknown';
     pill.className = 'pill';
     set(pillTxt, 'Unknown');

@@ -32,6 +32,11 @@
  * and L-2R (pending intent carried across a superseding
  * repaint, consumed once at the decision).
  *
+ * BUILD 2067 extends it with strict-2066 A2-L1 (account-card
+ * paint generation epoch: a held pre-sign-out poll paint must
+ * not paint Signed in / set mozillaAccountState after sign-out;
+ * overlapping account paints resolve last-started-wins).
+ *
  * BUILD 2066 HA extends it with round-3 L-2R2 (intent epoch:
  * a direct live-panel choose/Test/Ping/Stop during the paint
  * decision read invalidates the older carried intent, and the
@@ -136,6 +141,22 @@ ok(/function mozillaRetireAutoReconnect\(\) \{[\s\S]{0,700}clearTimeout\(autoRec
 ok(/removed = await CTRLS\.mozilla\.signOut\(\);[\s\S]{0,400}mozillaRetireAutoReconnect\(\);\s*\n\s*\} catch \(e\) \{/.test(region),
   'M-1R2: retire runs on sign-out completion (delete resolved), never on the failure path');
 
+// --- BUILD 2067 source locks (A2-L1 account paint epoch) ---
+ok(/let mozillaAccountState = 'unknown';[^\n]*\n(?:\/\*[\s\S]*?\*\/\n)?let mozillaAccountPaintGen = 0;/.test(app),
+  'A2-L1: account paint generation epoch declared beside mozillaAccountState');
+ok(/async function paintMozillaAccount\(opts\) \{[\s\S]{0,700}if \(mozillaSigningOut && !\(opts && opts\.fromSignOut\)\) return;[\s\S]{0,300}const card = cardByHead\(document, \/account\/i\);\s*\n\s*if \(!card\) return;\s*\n\s*const paintGen = \+\+mozillaAccountPaintGen;/.test(app),
+  'A2-L1: paint refuses during sign-out (no bump), missing card returns before bumping, proceeding paint bumps+captures');
+ok((app.match(/if \(!paintCurrent\(\)\) return;/g) || []).length >= 4,
+  'A2-L1: success + catch rechecks in both account painters');
+ok(/mozillaSigningOut = true;\s*\n\s*mozillaLocationsPaintGen\+\+;\s*\n\s*mozillaAccountPaintGen\+\+;/.test(region),
+  'A2-L1: sign-out bumps the account epoch at delete start, beside the locations epoch');
+ok((app.match(/paintMozillaAccount\(\{ fromSignOut: true \}\)/g) || []).length === 1,
+  'A2-L1: exactly one fromSignOut repaint (sign-out itself)');
+ok(/await paintMozillaAccount\(\)\.catch\(\(\) => \{\}\);\s*\n\s*await paintMozillaLocations\(\)\.catch\(\(\) => \{\}\);\s*\n\s*throw e;/.test(region),
+  'A2-L1: failed sign-out repaints account + locations before surfacing the error');
+ok(/async function paintAccountMozilla\(\) \{[\s\S]{0,900}if \(mozillaSigningOut\) return;[\s\S]{0,700}if \(!pill \|\| !title\) return;\s*\n\s*const paintGen = \+\+mozillaAccountPaintGen;/.test(app),
+  'A2-L1 sibling: Account-page painter shares the epoch + sign-out refusal, elements check before bump');
+
 // --- behavioural harness ---
 function makeHarness(src) {
   const panelClasses = new Set();
@@ -175,7 +196,7 @@ function makeHarness(src) {
     locationsCalls: 0, guardianCalls: 0, pingCalls: [],
     signOutImpl: async () => 1, signOutSawAborted: null, signOutCalls: 0,
     setLocationImpl: async () => {}, setLocationCalls: [], order: [],
-    paintErrors: [], notes: [],
+    paintErrors: [], notes: [], accountPaintCalls: [],
     prepareImpl: async () => ({ verdict: 'proceed' }), prepareCalls: 0,
     refreshBarCalls: 0,
   };
@@ -227,7 +248,12 @@ function makeHarness(src) {
     showSvcNote: m => state.notes.push(m),
     showSvcError: () => {},
     paintMozillaError: e => state.paintErrors.push(String((e && e.message) || e)),
-    paintMozillaAccount: async () => {},
+    paintMozillaAccount: async opts => { state.accountPaintCalls.push(opts || null); },
+    /* BUILD 2067 (A2-L1): account epoch lives beside
+     * mozillaAccountState in app.js, outside the extracted
+     * region; the sandbox global stands in so sign-out's
+     * start bump is observable. */
+    mozillaAccountPaintGen: 0,
     engineState: new Map(),
     isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
     isInFlightWord: w => ['connecting', 'starting', 'registering', 'stopping']
@@ -1319,6 +1345,211 @@ async function pingInFlight(src) {
       'M-1R2: failed sign-out leaves timer + wasLive untouched (account still exists)');
   }
 
+  // ===== BUILD 2067 A2-L1: account paint generation epoch =====
+  /* Real paintMozillaSignedOutControls + paintMozillaAccount and
+   * the Account-page sibling paintAccountMozilla, extracted from
+   * app.js and driven under a fake card + stub CTRLS. The epoch
+   * declaration itself is source-locked above; the harness
+   * declares the same two state vars the painters close over. */
+  const acctPaintSrc = extractFn('function paintMozillaSignedOutControls()',
+    '/* The Connect button mirrors');
+  const acctPageSrc = extractFn('async function paintAccountMozilla()',
+    'function wireControls()');
+  const signedInStatus = { active_account: { email: 'a@example.com' }, pass_expires_at: 9999999999 };
+  function makeAccountHarness(acctSrc, pageSrc) {
+    const fr = { innerHTML: '' };
+    const card = { querySelector: sel => (sel === '.footrow' ? fr : null) };
+    const els = {};
+    for (const id of ['acct-moz-pill', 'acct-moz-pill-txt', 'acct-moz-title',
+      'acct-moz-note', 'acct-moz-sub', 'acct-moz-relay']) {
+      els[id] = { textContent: '', className: '' };
+    }
+    const st = {
+      guardianQueue: [], guardianCalls: 0, cards: [], heroes: [],
+      guardianPanels: [], bootstrap: [], cardPresent: true,
+    };
+    const sandbox = {
+      console, setTimeout, clearTimeout,
+      currentScreen: 'mozilla',
+      mozillaSigningOut: false,
+      document: {
+        querySelectorAll: () => [],
+        getElementById: id => els[id] || null,
+      },
+      cardByHead: () => (st.cardPresent ? card : null),
+      wireChipbtns: () => {},
+      disableWithReason: () => {},
+      setCard: (c, head, title, body) => st.cards.push({ head, title, body }),
+      setHeroSub: m => st.heroes.push(m),
+      paintGuardianPanel: s2 => st.guardianPanels.push(s2),
+      paintMozillaError: () => {},
+      paintMozillaBootstrapCard: s2 => st.bootstrap.push(s2),
+      krowVal: () => null,
+      window: { EmberControllers: { mozillaPassFreshEnough: () => true } },
+      CTRLS: { mozilla: {
+        ensureCoreRunning: async () => {},
+        guardianStatus: async () => {
+          st.guardianCalls++;
+          const item = st.guardianQueue.length ? st.guardianQueue.shift() : signedOutStatus;
+          if (item instanceof Error) throw item;
+          return typeof item === 'function' ? item() : item;
+        },
+      } },
+    };
+    vm.createContext(sandbox);
+    const api = vm.runInContext(
+      "let mozillaAccountState = 'unknown';\nlet mozillaAccountPaintGen = 0;\n" +
+      (acctSrc || acctPaintSrc) + '\n' + (pageSrc || acctPageSrc) +
+      '\n;({ paintMozillaAccount, paintAccountMozilla,' +
+      ' getState: () => mozillaAccountState,' +
+      ' getGen: () => mozillaAccountPaintGen,' +
+      ' bumpGen: () => ++mozillaAccountPaintGen });', sandbox);
+    return { ...api, st, fr, els, sandbox };
+  }
+  const lastCard = h => h.st.cards[h.st.cards.length - 1];
+
+  { // normal paint still lands (signed in, then signed out)
+    const h = makeAccountHarness();
+    h.st.guardianQueue.push(signedInStatus);
+    await h.paintMozillaAccount();
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'A2-L1 normal: signed-in paint lands and sets state');
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount();
+    ok(lastCard(h).head === 'Not signed in' && h.getState() === 'not-signed-in',
+      'A2-L1 normal: signed-out paint lands and sets state');
+  }
+  { // THE A2-L1 race: held pre-sign-out poll paint resolves after sign-out repaint
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise); // poll read, signed-in snapshot
+    const pollPaint = h.paintMozillaAccount();
+    await flush();
+    assert.strictEqual(h.st.guardianCalls, 1, 'held poll paint issued its status read');
+    h.sandbox.mozillaSigningOut = true; // sign-out starts: flag + epoch bump
+    h.bumpGen();
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount({ fromSignOut: true }); // sign-out's own repaint
+    ok(lastCard(h).head === 'Not signed in' && h.getState() === 'not-signed-in',
+      'A2-L1 setup: sign-out repaint paints signed-out');
+    held.resolve(signedInStatus); // stale snapshot lands late
+    await pollPaint;
+    await flush();
+    ok(lastCard(h).head === 'Not signed in' && h.getState() === 'not-signed-in',
+      'A2-L1: held pre-sign-out paint does not paint Signed in or set signed-in state after sign-out');
+    ok(h.st.heroes[h.st.heroes.length - 1].includes('not signed in') &&
+       h.st.guardianPanels[h.st.guardianPanels.length - 1] === signedOutStatus,
+      'A2-L1: held paint touches neither hero nor guardian panel');
+  }
+  { // poll paint STARTING during sign-out refuses, cannot outrank sign-out repaint
+    const h = makeAccountHarness();
+    h.sandbox.mozillaSigningOut = true;
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const signOutPaint = h.paintMozillaAccount({ fromSignOut: true });
+    await flush();
+    h.fr.innerHTML = 'marker';
+    await h.paintMozillaAccount(); // 2 s poll tick during the delete
+    ok(h.st.guardianCalls === 1 && h.fr.innerHTML === 'marker',
+      'A2-L1: poll paint during sign-out refuses (no status read, no footrow rebuild, no epoch bump)');
+    held.resolve(signedOutStatus);
+    await signOutPaint;
+    ok(lastCard(h).head === 'Not signed in' && h.getState() === 'not-signed-in',
+      'A2-L1: sign-out repaint still lands after the refused poll tick');
+  }
+  { // overlapping paints last-started-wins; post-sign-in repaint lands over held poll
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise); // pre-sign-in poll, signed-out snapshot
+    const pollPaint = h.paintMozillaAccount();
+    await flush();
+    h.st.guardianQueue.push(signedInStatus);
+    await h.paintMozillaAccount(); // post-sign-in repaint (sign-in caller shape)
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'A2-L1: post-sign-in paint lands signed-in');
+    held.resolve(signedOutStatus);
+    await pollPaint;
+    await flush();
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'A2-L1: held older paint cannot overwrite the newer signed-in paint (last-started-wins)');
+  }
+  { // stale failure must not paint Unknown over a newer paint
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const stalePaint = h.paintMozillaAccount();
+    await flush();
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount();
+    held.reject(new Error('core went away'));
+    await stalePaint;
+    await flush();
+    ok(lastCard(h).head === 'Not signed in' && h.getState() === 'not-signed-in' &&
+       !h.st.cards.some(c => c.head === 'Unknown'),
+      'A2-L1: superseded paint failure paints no Unknown over the newer truth');
+  }
+  { // missing card consumes no epoch; in-flight paint still lands
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const paint = h.paintMozillaAccount();
+    await flush();
+    const gen = h.getGen();
+    h.st.cardPresent = false;
+    await h.paintMozillaAccount(); // navigated away: no card
+    ok(h.getGen() === gen && h.st.guardianCalls === 1,
+      'A2-L1: card-missing paint returns without bumping the epoch');
+    h.st.cardPresent = true;
+    held.resolve(signedInStatus);
+    await paint;
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'A2-L1: in-flight paint still lands after a card-missing no-op call');
+  }
+  { // Account-page sibling shares epoch + refusal
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise); // held Account-page read, signed-in
+    const pagePaint = h.paintAccountMozilla();
+    await flush();
+    h.sandbox.mozillaSigningOut = true;
+    h.bumpGen(); // sign-out start
+    const callsBefore = h.st.guardianCalls;
+    await h.paintAccountMozilla(); // refused during delete
+    ok(h.st.guardianCalls === callsBefore,
+      'A2-L1 sibling: Account-page paint refuses during sign-out');
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount({ fromSignOut: true });
+    held.resolve(signedInStatus);
+    await pagePaint;
+    await flush();
+    ok(h.getState() === 'not-signed-in' && h.els['acct-moz-pill-txt'].textContent === '',
+      'A2-L1 sibling: held pre-sign-out Account paint sets neither state nor pill after sign-out');
+    h.sandbox.mozillaSigningOut = false;
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintAccountMozilla();
+    ok(h.els['acct-moz-pill-txt'].textContent === 'Not signed in' && h.getState() === 'not-signed-in',
+      'A2-L1 sibling: normal Account-page paint still lands');
+  }
+  { // sign-out integration: start bump + fromSignOut repaint; failure repaints account
+    const h = await freshList();
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.sandbox.mozillaAccountPaintGen >= 1,
+      'A2-L1 integration: sign-out bumps the account epoch');
+    ok(h.state.accountPaintCalls.some(o => o && o.fromSignOut === true),
+      'A2-L1 integration: sign-out repaint is the fromSignOut paint');
+    const h2 = await freshList();
+    h2.state.signOutImpl = async () => { throw new Error('delete failed'); };
+    h2.state.locationsQueue.push(listOf(
+      [loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await assert.rejects(h2.mozillaSignOut(), /delete failed/);
+    await flush();
+    ok(h2.state.accountPaintCalls.length === 1 && h2.state.accountPaintCalls[0] === null,
+      'A2-L1 integration: failed sign-out repaints the account card (plain paint, flag cleared)');
+  }
+
   // ===== Negative controls: removing each guard must fail =====
   const mutate = (src, from, to, label) => {
     assert.ok(src.includes(from), 'mutation anchor present: ' + label);
@@ -1342,7 +1573,7 @@ async function pingInFlight(src) {
   }
   { // A-M2/M-1 sign-out guard removed -> record paints mid-sign-out
     const mut = mutate(region,
-      'mozillaSigningOut = true;\n    mozillaLocationsPaintGen++;\n    mozillaPendingIntent = null;\n    supersedeMozillaPing();',
+      'mozillaSigningOut = true;\n    mozillaLocationsPaintGen++;\n    mozillaAccountPaintGen++; // BUILD 2067 (A2-L1): held account paints are stale from here\n    mozillaPendingIntent = null;\n    supersedeMozillaPing();',
       '', 'sign-out guard');
     const h = await pingInFlight(mut);
     const run = h.state.pingCalls[0];
@@ -1691,6 +1922,98 @@ async function pingInFlight(src) {
     await flush();
     ok(typeof st.timerFn === 'function' && rec.autoReconnectWasLive.mozilla === true,
       'NEGATIVE CONTROL M-1R2: without retire, timer + wasLive survive sign-out and re-dial (lock detects it)');
+  }
+
+  { // A2-L1 success guard removed -> held poll paints Signed in over signed-out
+    const mut = mutate(acctPaintSrc,
+      'if (!paintCurrent()) return;\n    if (typeof paintGuardianPanel',
+      'if (typeof paintGuardianPanel', 'A2-L1 success guard');
+    const h = makeAccountHarness(mut);
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const pollPaint = h.paintMozillaAccount();
+    await flush();
+    h.sandbox.mozillaSigningOut = true;
+    h.bumpGen();
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount({ fromSignOut: true });
+    held.resolve(signedInStatus);
+    await pollPaint;
+    await flush();
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'NEGATIVE CONTROL A2-L1: without the generation guard, held poll paints Signed in over signed-out (lock detects it)');
+  }
+  { // A2-L1 refusal removed -> poll during delete outranks sign-out repaint
+    const mut = mutate(acctPaintSrc,
+      'if (mozillaSigningOut && !(opts && opts.fromSignOut)) return;',
+      '', 'A2-L1 sign-out refusal');
+    const h = makeAccountHarness(mut);
+    h.sandbox.mozillaSigningOut = true;
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const signOutPaint = h.paintMozillaAccount({ fromSignOut: true });
+    await flush();
+    h.st.guardianQueue.push(signedInStatus); // pre-delete snapshot
+    await h.paintMozillaAccount(); // poll tick during delete, now allowed + newer gen
+    held.resolve(signedOutStatus);
+    await signOutPaint;
+    await flush();
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'NEGATIVE CONTROL A2-L1: without the refusal, a poll paint during sign-out outranks the sign-out repaint (lock detects it)');
+  }
+  { // A2-L1 catch guard removed -> stale failure paints Unknown
+    const mut = mutate(acctPaintSrc,
+      'if (!paintCurrent()) return;\n    if (typeof paintGuardianPanel === \'function\') paintGuardianPanel(null);',
+      'if (typeof paintGuardianPanel === \'function\') paintGuardianPanel(null);',
+      'A2-L1 catch guard');
+    const h = makeAccountHarness(mut);
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const stalePaint = h.paintMozillaAccount();
+    await flush();
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount();
+    held.reject(new Error('core went away'));
+    await stalePaint;
+    await flush();
+    ok(lastCard(h).head === 'Unknown',
+      'NEGATIVE CONTROL A2-L1: without the catch guard, stale failure paints Unknown over the newer truth (lock detects it)');
+  }
+  { // A2-L1 sibling guard removed -> held Account paint sets signed-in after sign-out
+    const mut = mutate(acctPageSrc,
+      'if (!paintCurrent()) return; // A2-L1: superseded snapshot paints/sets nothing',
+      '', 'A2-L1 sibling guard');
+    const h = makeAccountHarness(null, mut);
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const pagePaint = h.paintAccountMozilla();
+    await flush();
+    h.sandbox.mozillaSigningOut = true;
+    h.bumpGen();
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount({ fromSignOut: true });
+    held.resolve(signedInStatus);
+    await pagePaint;
+    await flush();
+    ok(h.getState() === 'signed-in' && h.els['acct-moz-pill-txt'].textContent === 'Signed in',
+      'NEGATIVE CONTROL A2-L1 sibling: without the shared guard, held Account paint resurrects signed-in (lock detects it)');
+  }
+  { // A2-L1 sign-out start bump removed -> epoch never moves at delete start
+    const mut = mutate(region,
+      'mozillaAccountPaintGen++; // BUILD 2067 (A2-L1): held account paints are stale from here',
+      '', 'A2-L1 sign-out bump');
+    const h = await freshList(mut);
+    const gate = deferred();
+    h.state.signOutImpl = () => gate.promise;
+    const signingOut = h.mozillaSignOut();
+    await flush();
+    ok(h.sandbox.mozillaAccountPaintGen === 0,
+      'NEGATIVE CONTROL A2-L1: without the sign-out bump, held account paints stay current during the delete (lock detects it)');
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    gate.resolve(1);
+    await signingOut;
+    await flush();
   }
 
   console.log('\nALL', n, 'CHECKS PASS');
