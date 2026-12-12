@@ -37,6 +37,13 @@
  * not paint Signed in / set mozillaAccountState after sign-out;
  * overlapping account paints resolve last-started-wins).
  *
+ * BUILD 2067 GB extends it with adversarial round-2 ADV2-4
+ * (the Mozilla template card render() rebuilds asserted
+ * "Not signed in" pre-read while the async account paint was
+ * held/superseded; template is now neutral — Unknown /
+ * "Account state unknown", the Account sibling's shape — and
+ * only a landed paint asserts signed-in/out).
+ *
  * BUILD 2066 HA extends it with round-3 L-2R2 (intent epoch:
  * a direct live-panel choose/Test/Ping/Stop during the paint
  * decision read invalidates the older carried intent, and the
@@ -1589,6 +1596,53 @@ async function pingInFlight(src) {
        h2.els['acct-moz-pill-txt'].textContent === 'Signed in' &&
        h2.getState() === 'signed-in',
       'ADV-4 sibling: held Account paint writes no hero suffix, card/state unchanged');
+  }
+  { // BUILD 2067 GB ADV2-4: template card neutral pre-read; held paint asserts nothing, landed paints still assert
+    const tpl = JSON.parse(fs.readFileSync(path.join(ROOT, 'renderer', 'templates.json'), 'utf8'));
+    const acctHtmlStart = app.indexOf('function accountHTML()');
+    const acctHtmlEnd = app.indexOf('function stopMozillaStatusPolling()', acctHtmlStart);
+    assert.ok(acctHtmlStart > 0 && acctHtmlEnd > acctHtmlStart, 'accountHTML region located');
+    const acctHtml = app.slice(acctHtmlStart, acctHtmlEnd);
+    const neutralPreRead = (mozTpl, acctSrc) => {
+      const card = /Firefox account<\/span><span class="tag">([^<]*)<\/span><\/div>\s*<div class="big">([^<]*)<\/div>/.exec(mozTpl);
+      return !!card && card[1] === 'Unknown' && card[2] === 'Account state unknown' &&
+        !/Not signed in/.test(mozTpl) &&
+        acctSrc.includes('id="acct-moz-pill-txt">Unknown<') &&
+        acctSrc.includes('id="acct-moz-title">Account state unknown<') &&
+        !/Not signed in/.test(acctSrc);
+    };
+    ok(neutralPreRead(tpl.mozilla, acctHtml),
+      'ADV2-4: Mozilla template + Account sibling assert no signed-out state pre-read (Unknown / Account state unknown)');
+    ok(/<span class="chipbtn o">Sign in<\/span><span class="chipbtn">Prepare now<\/span><span class="chipbtn">Sign out<\/span>/.test(tpl.mozilla),
+      'ADV2-4: template card controls unchanged (Sign in / Prepare now / Sign out present, none deadened)');
+    // Held paint: nothing asserted until the read lands (the neutral
+    // template is what shows meanwhile); then signed-in lands.
+    const h = makeAccountHarness();
+    const held = deferred();
+    h.st.guardianQueue.push(() => held.promise);
+    const paint = h.paintMozillaAccount();
+    await flush();
+    ok(h.st.cards.length === 0 && h.getState() === 'unknown',
+      'ADV2-4: held account paint paints/sets nothing pre-read');
+    held.resolve(signedInStatus);
+    await paint;
+    ok(lastCard(h).head === 'Signed in' && h.getState() === 'signed-in',
+      'ADV2-4: landed signed-in paint still asserts Signed in');
+    h.st.guardianQueue.push(signedOutStatus);
+    await h.paintMozillaAccount();
+    ok(lastCard(h).head === 'Not signed in' && lastCard(h).title === 'Not signed in' &&
+       h.getState() === 'not-signed-in',
+      'ADV2-4: landed signed-out paint still asserts Not signed in (post-read only)');
+    // Negative controls: re-baking either pre-read assertion must
+    // fail the neutrality predicate the real templates pass.
+    ok(!neutralPreRead(
+      tpl.mozilla.replace('<div class="big">Account state unknown</div>',
+        '<div class="big">Not signed in</div>'), acctHtml),
+      'NEGATIVE CONTROL ADV2-4: re-baked Mozilla template big text fails the neutrality lock');
+    ok(!neutralPreRead(tpl.mozilla,
+      acctHtml.replace('id="acct-moz-title">Account state unknown<',
+        'id="acct-moz-title">Not signed in<')),
+      'NEGATIVE CONTROL ADV2-4: re-baked Account sibling title fails the neutrality lock');
   }
   { // sign-out integration: start bump + fromSignOut repaint; failure repaints account
     const h = await freshList();

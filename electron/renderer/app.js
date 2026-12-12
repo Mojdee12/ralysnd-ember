@@ -2517,7 +2517,16 @@ function paintMozillaSignedOutControls() {
  * signed in only when the core reports an active account; the pass
  * is fresh only when its reported expiry is in the future. Any
  * failure (core not running, dashboard login) paints the honest
- * unknown state with the error as the reason. */
+ * unknown state with the error as the reason.
+ * BUILD 2067 GB (adversarial round-2 ADV2-4): the template card
+ * render() rebuilds is NEUTRAL pre-read — tag "Unknown", big
+ * "Account state unknown", the Account-page sibling's shape.
+ * This paint is async and can be held or epoch-superseded, so
+ * the template must not assert "Not signed in" before any read
+ * while mozillaAccountState/the rail footer retain signed-in
+ * (the 2 s poll healing it does not excuse the false assertion).
+ * Only a landed paint below asserts signed-in/out. Locked in
+ * mozilla2066-repaint-race-test.cjs (ADV2-4). */
 async function paintMozillaAccount(opts) {
   /* BUILD 2067 (A2-L1): no account paint may start over the
    * delete round-trip (its status snapshot can predate the
