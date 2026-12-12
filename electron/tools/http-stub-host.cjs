@@ -205,6 +205,9 @@ async function startStubHost(opts) {
     backupExport: async () => ({ ok: false, error: NOT_IN_SUITE }),
     backupImport: async () => ({ ok: false, error: NOT_IN_SUITE }),
     writeEngineConfig: o.writeEngineConfig || ((body) => '/tmp/engine-configs/' + String((body && body.name) || 'config')),
+    /* BUILD 2067 IA: sing-box credential-config delete route
+     * (ADV4-2 write-window locks drive it by effect). */
+    deleteEngineConfig: o.deleteEngineConfig || (async () => ({ deleted: true })),
     prepareMozillaData: o.prepareMozillaData || (async () => ({ ok: true, dataDir: 'C:\\fixture\\ud', listen: '127.0.0.1:10820' })),
     mozillaRecordedListen: o.mozillaRecordedListen || (() => null),
     mozillaAdoptRecordedListen: o.mozillaAdoptRecordedListen || (async () => ({ ok: false, base: 'http://127.0.0.1:10820' })),

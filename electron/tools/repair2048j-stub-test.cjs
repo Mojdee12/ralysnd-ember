@@ -475,6 +475,7 @@ async function startHost() {
   /* ---------- M5: location pick while Connected re-proves ---------- */
   resetCore(); resetMoz();
   EC.engineState.set('mozilla', 'Connected');
+  moz.running = true; // BUILD 2067 IA: truly-live session (ADV4-1 settlement)
   S.words = [];
   await moz.setLocation('DE');
   const locIdx = S.httpCalls.findIndex(c => c[0] === 'POST' && c[1] === '/api/location');
@@ -484,6 +485,7 @@ async function startHost() {
     'M5: pick while Connected drops the word to Connecting and re-earns Connected by a fresh core proof',
     'words=' + S.words.join(',') + ' word=' + EC.engineState.get('mozilla'));
   EC.engineState.set('mozilla', 'Connected');
+  moz.running = true; // BUILD 2067 IA: truly-live session
   S.statusFails = true;
   let pickErr = null;
   try { await moz.setLocation('NL'); } catch (e) { pickErr = e; }

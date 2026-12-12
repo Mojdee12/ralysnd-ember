@@ -886,7 +886,10 @@ async function waitTunUp(timeoutMs) {
  * settles cancelled and paints nothing; stop() never waits
  * on the gate, so there is no circular wait). */
 function registerUnsettledOp(set, kind) {
-  const entry = { kind, settled: false, settledPromise: null, _resolve: null };
+  /* ADV4-1/ADV4-2 FIFO seq (on the function object so
+   * slice-extracting harnesses carry it with the helper). */
+  registerUnsettledOp.seq = (registerUnsettledOp.seq || 0) + 1;
+  const entry = { kind, seq: registerUnsettledOp.seq, settled: false, settledPromise: null, _resolve: null };
   entry.settledPromise = new Promise((resolve) => { entry._resolve = resolve; });
   entry.settle = () => {
     if (entry.settled) return;
@@ -904,17 +907,28 @@ async function awaitPriorUnsettledOps(set, exclude, gate) {
   let logged = false;
   for (;;) {
     if (gate.stale()) throw connectCancelledError(gate.label);
-    const pending = [...set].filter(e => !exclude.includes(e));
+    /* BUILD 2067 fix ADV4-1/ADV4-2/ADV4-3 (round 4): the
+     * gate waits only on operations registered BEFORE this
+     * attempt — gate.beforeSeq (FIFO seq horizon; later
+     * attempts gate on earlier ones, never the reverse, so
+     * double startWithConfig / pick-vs-connect cannot
+     * deadlock) and/or gate.only (Set snapshot at issue;
+     * ByeDPI hop start vs later Lab start). gate.kinds
+     * optionally narrows waited kinds (pick serialization). */
+    const pending = [...set].filter(e => !exclude.includes(e) &&
+      (gate.beforeSeq === undefined || e.seq < gate.beforeSeq) &&
+      (!gate.only || gate.only.has(e)) &&
+      (!gate.kinds || gate.kinds.includes(e.kind)));
     if (!pending.length) return;
     if (!logged) {
       logged = true;
-      shellLogSvc('shell ' + gate.logLabel + ' connect waiting for ' +
+      shellLogSvc('shell ' + gate.logLabel + ' ' + (gate.action || 'connect') + ' waiting for ' +
         pending.length + ' earlier operation(s) (' +
         pending.map(e => e.kind).join('/') +
-        ') to settle before connecting');
+        ') to settle before ' + (gate.action ? 'proceeding' : 'connecting'));
     }
     if (Date.now() >= deadline) {
-      throw new Error(gate.label + ' did not start connecting: an earlier ' +
+      throw new Error(gate.label + ' did not start ' + (gate.action || 'connecting') + ': an earlier ' +
         pending.map(e => e.kind).join('/') +
         ' operation is still in flight after ' +
         Math.round(budget / 1000) +
@@ -948,11 +962,16 @@ class ProcEngine {
     this._gatePollMs = 0;
   }
   _registerOp(kind) { return registerUnsettledOp(this._unsettledOps, kind); }
-  async _awaitPriorOps(gen, exclude) {
+  async _awaitPriorOps(gen, exclude, extra) {
     return awaitPriorUnsettledOps(this._unsettledOps, exclude, {
       stale: () => this._gen.stale(gen),
       label: this.engine, logLabel: this.engine,
       budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
+      /* ADV4-2 FIFO gate: this attempt's own op is the newest
+       * excluded entry (ancestors excluded via _gateExclude
+       * are older), so its seq is the wait horizon. */
+      beforeSeq: Math.max(...exclude.map(e => e.seq || 0)),
+      ...(extra || {}),
     });
   }
   /* D-8: single-flight wrapper around start(). The flight is
@@ -976,7 +995,20 @@ class ProcEngine {
    * is earned by proc.state running plus, when verifySocks, the
    * SOCKS proof alone. The TUN path below is otherwise unchanged. */
   async _startImpl(extraArgs, configText, opts) {
-    const gen = this._gen.bump();
+    /* BUILD 2067 fix ADV4-2: sing-box startWithConfig passes
+     * the generation it bumped before its config write
+     * (_adoptGen) instead of this start bumping a fresh one
+     * — a stop during the write bumped past it, and the
+     * fresh bump overrode that stop, spawning and painting
+     * Connected after the user's cancel. An adopted stale
+     * generation settles cancelled painting NOTHING (the
+     * stop already painted Idle; a Starting paint here
+     * would strand the word). */
+    const adoptGen = (opts && Number.isInteger(opts._adoptGen)) ? opts._adoptGen : null;
+    if (adoptGen !== null && this._gen.stale(adoptGen)) {
+      throw connectCancelledError(this.engine);
+    }
+    const gen = adoptGen !== null ? adoptGen : this._gen.bump();
     engineState.set(this.engine, 'Starting');
     /* ADV3-2: register this attempt and gate on every prior
      * unsettled operation (a superseded attempt incl. its
@@ -1258,17 +1290,27 @@ class SingboxEngine extends ProcEngine {
         engineState.set(this.engine, 'Failed');
         throw e;
       }
-      return await this._startWithConfigBody(configText, opts, op);
+      return await this._startWithConfigBody(configText, opts, op, gen);
     } finally { op.settle(); }
   }
-  async _startWithConfigBody(configText, opts, op) {
+  async _startWithConfigBody(configText, opts, op, gen) {
     const written = await apiPost('/api/engine-configs', { name: 'singbox-config.json', text: String(configText) });
     const configPath = typeof written === 'string' ? written : (written && written.path);
     if (!configPath) throw new Error('The sing-box config file was not written.');
+    /* ADV4-2: a stop (funnel cancel/disconnect routing to
+     * this face) during the config write superseded this
+     * attempt — settle cancelled, spawn nothing, and let
+     * the catch below delete the credential config the
+     * write just landed (the stop's own delete may have run
+     * before the file existed). A newer startWithConfig
+     * gates on this whole op, so the delete cannot land
+     * under its write; an Xray-face reconnect is a separate
+     * controller and is untouched. */
     // Forward the caller's opts (proxyMode included) alongside the
     // config path ProcEngine's argsFn needs (FIX-ROUND4).
     try {
-      return await super.start([], null, { ...(opts || {}), configPath, _gateExclude: [op] });
+      if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      return await super.start([], null, { ...(opts || {}), configPath, _gateExclude: [op], _adoptGen: gen });
     } catch (e) {
       /* BUILD 2063 (NEW-6 sibling): a FAILED connect tears the proc
        * down inside ProcEngine.start, bypassing stop() — without
@@ -1277,7 +1319,12 @@ class SingboxEngine extends ProcEngine {
        * proc is already down here, so delete now; a delete failure
        * is logged and named in the thrown error, never swallowed,
        * and never masks the original connect failure. */
-      this.clashSecret = null;
+      /* ADV4-2: a superseded attempt must not null a newer
+       * attempt's clash secret (the funnel stamps it before
+       * startWithConfig gates) — only the current attempt
+       * owns the field. The config delete stays: a newer
+       * write is gated on this op. */
+      if (!this._gen.stale(gen)) this.clashSecret = null;
       try { await apiDelete('/api/engine-configs/singbox-config.json'); }
       catch (delErr) {
         shellLogSvc('shell singbox config DELETE FAILED after failed start: ' + String((delErr && delErr.message) || delErr));
@@ -2882,28 +2929,128 @@ class ByeDpiController {
     this._unsettledOps = new Set();
     this._gateBudgetMs = 0;
     this._gatePollMs = 0;
+    /* BUILD 2067 fix ADV4-3 (adversarial round 4): the hop
+     * start/stop pair joins settlement tracking. _hopFlight
+     * single-flights startForHop across its gate phase (the
+     * old code only flighted the inner _start, and the
+     * running early-return bypassed the gate entirely);
+     * _stopEpoch lets a stop issued DURING the hop gate
+     * cancel it (the prior held stop incremented the epoch
+     * before the gate captured it, so only a newer stop
+     * reads stale). */
+    this._hopFlight = null;
+    this._stopEpoch = 0;
   }
   strategies() { return ZAPRET_STRATEGIES.map(s => ({ id: s.id, label: s.label })); }
   /* UI-S-B2 task 8: startForHop()/stopForHop() run ciadpi as the
-   * Xray hop (settings.byedpiHop) — they bypass ONLY the DPI Lab
-   * gate, never the honesty checks (unknown strategy, proc/SOCKS
-   * proofs below still apply). The hop uses the Lab's currently
-   * chosen strategy when one is set, else the first strategy. */
-  async startForHop() {
-    if (this.running) return;
-    if (this._connectFlight) return this._connectFlight;
-    this.hopOwned = true;
-    const p = this._start(this.strategy || ZAPRET_STRATEGIES[0].id, true);
-    this._connectFlight = p;
-    const clear = () => { if (this._connectFlight === p) this._connectFlight = null; };
+   * Xray hop (settings.byedpiHop, DEFAULT OFF) — they bypass
+   * ONLY the DPI Lab gate, never the honesty checks (unknown
+   * strategy, proc/SOCKS proofs below still apply). The hop
+   * uses the Lab's currently chosen strategy when one is set,
+   * else the first strategy.
+   *
+   * ADV4-3: an issued stopForHop held at proc.stop left
+   * running=true with hopOwned already cleared, and the old
+   * `if (this.running) return` let the next startForHop
+   * return ok owning nothing — the held stop then landed
+   * and killed ciadpi under the newer session (fail-closed,
+   * opt-in feature, hence Medium). The early return is gone:
+   * every hop start registers a 'hop-start' op synchronously
+   * and gates (bounded, the ADV3-2 budget) on the operations
+   * registered before it — an unsettled stop/hop-stop above
+   * all — before it may adopt a running ciadpi or spawn a
+   * fresh one. Gate expiry is the honest may-live failure
+   * (Failed, nothing issued, retry re-gates); a stop issued
+   * during the gate settles it cancelled, painting nothing
+   * (the stop owns the word). */
+  startForHop() {
+    if (this._hopFlight) return this._hopFlight;
+    const p = this._startForHopImpl();
+    this._hopFlight = p;
+    /* Lab start() during the hop gate joins this flight
+     * instead of issuing a competing _start (pre-fix it
+     * joined the inner _start flight the same way). A Lab
+     * flight already in progress is left in place — the hop
+     * gates on its connect op and takes the slot only when
+     * it spawns fresh below. */
+    if (!this._connectFlight) this._connectFlight = p;
+    const clear = () => {
+      if (this._hopFlight === p) this._hopFlight = null;
+      if (this._connectFlight === p) this._connectFlight = null;
+    };
     p.then(clear, clear);
-    try { await p; }
-    catch (e) { this.hopOwned = false; throw e; }
+    return p;
+  }
+  async _startForHopImpl() {
+    const hopOwnedAtEntry = this.hopOwned;
+    const stopEpochAtEntry = this._stopEpoch;
+    /* Snapshot BEFORE registering: the gate waits on what
+     * preceded this attempt, never on later operations (a
+     * later Lab start gates on this hop-start op; waiting
+     * on it here would deadlock the pair). */
+    const priorOps = new Set(this._unsettledOps);
+    const op = registerUnsettledOp(this._unsettledOps, 'hop-start');
+    /* Claim ownership for the attempt's duration: the DPI
+     * scan refuses while a hop is coming up, and a
+     * stopForHop during the gate acts (cancelling via the
+     * stop epoch) instead of early-returning past it. The
+     * adopt/share return below restores the entry value, so
+     * a Lab-owned ciadpi is never stolen. */
+    this.hopOwned = true;
+    try {
+      try {
+        await awaitPriorUnsettledOps(this._unsettledOps, [op], {
+          only: priorOps,
+          stale: () => this._stopEpoch !== stopEpochAtEntry,
+          label: this.engine, logLabel: this.engine,
+          budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
+        });
+      } catch (e) {
+        if ((e && e.cancelled) ||
+            this._stopEpoch !== stopEpochAtEntry) {
+          throw (e && e.cancelled) ? e
+            : connectCancelledError(this.engine);
+        }
+        engineState.set(this.engine, 'Failed');
+        throw e;
+      }
+      if (this.running) {
+        /* Adopt/share only AFTER every prior operation has
+         * settled, so no held stop can land under the
+         * session this return vouches for. Ownership is the
+         * entry value: an already hop-owned ciadpi stays
+         * owned; a Lab ciadpi (or one that survived a
+         * refused stop) is shared, never stolen —
+         * stopForHop still will not kill the Lab's proc. */
+        this.hopOwned = hopOwnedAtEntry;
+        return;
+      }
+      this.hopOwned = true;
+      if (this._hopFlight) this._connectFlight = this._hopFlight;
+      await this._start(this.strategy || ZAPRET_STRATEGIES[0].id,
+        true, [op]);
+    } catch (e) {
+      /* Clear ownership only when this attempt claimed it —
+       * a gate failure over an already hop-owned ciadpi
+       * must not orphan it (stopForHop would no-op). */
+      if (!hopOwnedAtEntry) this.hopOwned = false;
+      throw e;
+    } finally { op.settle(); }
   }
   async stopForHop() {
-    if (!this.hopOwned) return;
+    /* Nothing owned and no hop start in flight: no
+     * shared-name teardown is issued, so there is nothing
+     * to settlement-track (a prior unsettled stopForHop is
+     * already registered and the next hop start gates on
+     * it). Otherwise register 'hop-stop' synchronously at
+     * issue — including during a hop-start gate, where the
+     * stop() below bumps the stop epoch + generation and
+     * settles the gate cancelled instead of letting the
+     * hop resurrect after this stop. */
+    if (!this.hopOwned && !this._hopFlight) return;
     this.hopOwned = false;
-    await this.stop();
+    const op = registerUnsettledOp(this._unsettledOps, 'hop-stop');
+    try { await this.stop(); } finally { op.settle(); }
   }
   async start(strategyId) {
     if (this._connectFlight) return this._connectFlight;
@@ -2913,7 +3060,7 @@ class ByeDpiController {
     p.then(clear, clear);
     return p;
   }
-  async _start(strategyId, viaHop) {
+  async _start(strategyId, viaHop, gateExclude) {
     if (!viaHop && (!window.__emberSettings || window.__emberSettings.dpiLabEnabled !== true)) {
       throw new Error('The DPI Lab is off — enable it in Settings first (settings.dpiLabEnabled).');
     }
@@ -2924,8 +3071,14 @@ class ByeDpiController {
     const op = registerUnsettledOp(this._unsettledOps, 'connect');
     try {
       try {
-        await awaitPriorUnsettledOps(this._unsettledOps, [op], {
+        /* gateExclude carries the hop-start op when _start
+         * runs inside startForHop — the hop attempt already
+         * gated on everything prior, and waiting on its own
+         * still-registered op here would deadlock. */
+        await awaitPriorUnsettledOps(this._unsettledOps,
+          [op, ...(gateExclude || [])], {
           stale: () => this._gen.stale(gen),
+          beforeSeq: op.seq,
           label: this.engine, logLabel: this.engine,
           budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
         });
@@ -2960,6 +3113,11 @@ class ByeDpiController {
     } finally { op.settle(); }
   }
   async stop() {
+    /* ADV4-3: bump the stop epoch at issue (every stop
+     * path — stopForHop, Lab toggle, stopVerified) so a
+     * hop start gating on an earlier stop settles cancelled
+     * instead of resurrecting ciadpi after this newer stop. */
+    this._stopEpoch++;
     const op = registerUnsettledOp(this._unsettledOps, 'stop');
     try { return await this._stopBody(); } finally { op.settle(); }
   }
@@ -4186,32 +4344,123 @@ class MozillaController extends ProcEngine {
      * superseded by stop/start paints nothing, re-proves
      * nothing, disconnects the proxy its restart may have
      * raised (the newer attempt is still gated, so the
-     * disconnect cannot kill it), and settles cancelled. */
+     * disconnect cannot kill it), and settles cancelled.
+     * BUILD 2067 fix ADV4-1 (round 4 High): that was not
+     * enough for a pick issued DURING an in-flight stop —
+     * the stop bumps the generation at its start, so the
+     * pick captured the post-bump generation, landed
+     * "current", and either re-proved into Connected with
+     * running=false/TUN down or left the restarted proxy
+     * on under Idle. The pick now also carries a
+     * word/state guard at issue and a truly-live
+     * settlement check (see _setLocationImpl). */
     const op = this._registerOp('location');
-    try { return await this._setLocationImpl(country); }
+    try { return await this._setLocationImpl(country, op); }
     finally { op.settle(); }
   }
-  async _setLocationImpl(country) {
+  async _setLocationImpl(country, op) {
+    /* ADV4-1 pick serialization: controller-level double
+     * picks (the locations choose-busy guard covers the UI
+     * path) must not issue concurrent POSTs whose landing
+     * order inverts the user's choice — queue behind the
+     * prior pick only. A stop/start during the queue wait
+     * supersedes this pick before it issues anything. */
+    const queueGen = this._gen.capture();
+    await this._awaitPriorOps(queueGen, [op],
+      { kinds: ['location'], action: 'location pick' });
     const gen = this._gen.capture();
     const wordAtPick = engineState.get(this.engine);
     const wasConnected = isConnectedWord(wordAtPick);
-    /* A pick during Stopping still targets a live session
-     * being torn down: if it lands after the stop's
-     * disconnect, its proxy restart must not survive under
-     * Idle — the stale path below disconnects it. */
-    const pickWasLive = wasConnected || wordAtPick === 'Stopping';
+    /* ADV4-1 word/state guard at issue: a pick during
+     * Connecting/Stopping (or with a stop op unsettled —
+     * the abandon-sign-in window still paints Connected)
+     * must not issue the POST at all: the core restarts
+     * its proxy on a pick, and that restart must never
+     * land under a session being torn down or still being
+     * earned. Settle cancelled; the locations choose()
+     * guard refuses the same words with a note, this is
+     * the controller-level defence for every caller.
+     * Connected (live pick, re-proved below) and
+     * Idle/Failed (choose-before-Connect, settled below)
+     * proceed. */
+    const stopUnsettledAtPick =
+      [...this._unsettledOps].some(e => e.kind === 'stop');
+    const inFlightAtPick = ['starting', 'connecting', 'registering',
+      'reconnecting', 'stopping']
+      .includes(String(wordAtPick || '').trim().toLowerCase());
+    if (stopUnsettledAtPick || inFlightAtPick) {
+      throw connectCancelledError(this.engine);
+    }
     const r = await this._arman().setLocation(country);
-    if (this._gen.stale(gen)) {
-      if (pickWasLive) {
-        try { await this._arman().disconnect().catch(() => {}); } catch {}
+    /* ADV4-1 settlement: wait (bounded, gate budget) for
+     * the operations this pick must not race — any stop
+     * (issued before the pick: the session it targeted is
+     * being torn down; issued after: its disconnect must
+     * land before ours so the final proxy state is off)
+     * and any connect registered before the pick (the
+     * session's own start settling). A connect registered
+     * AFTER the pick gates on this pick op, so waiting on
+     * it would deadlock — it is excluded by seq. Stop
+     * never waits on the pick, so there is no cycle;
+     * expiry falls through to the disconnect below. */
+    {
+      const deadline = Date.now() + (this._gateBudgetMs || 240000);
+      for (;;) {
+        const pending = [...this._unsettledOps].filter(e => e !== op &&
+          (e.kind === 'stop' || (e.kind === 'connect' && e.seq < op.seq)));
+        if (!pending.length || Date.now() >= deadline) break;
+        await Promise.race([
+          ...pending.map(e => e.settledPromise),
+          sleep(Math.min(this._gatePollMs || 250,
+            Math.max(0, deadline - Date.now()))),
+        ]);
+      }
+    }
+    /* Truly live at settle is the ONLY road to the
+     * re-proof and a Connected paint: generation current,
+     * word exactly Connected, the session actually running
+     * (a Connected word with running=false is the ADV4-1
+     * false state, never re-earned by a pick), and no stop
+     * still in flight. */
+    const wordAtSettle = engineState.get(this.engine);
+    const trulyLive = !this._gen.stale(gen) &&
+      isConnectedWord(wordAtSettle) && this.running === true &&
+      ![...this._unsettledOps].some(e => e.kind === 'stop');
+    if (!trulyLive) {
+      /* The pick's proxy restart may have raised the proxy
+       * under a session that is not live (Idle/Stopping/
+       * Connecting/Failed, or superseded) — disconnect it.
+       * A newer start is still gated on this pick op, so
+       * the disconnect cannot kill it; a stop that was in
+       * flight has settled above (or the budget expired
+       * and off is still the honest direction). */
+      let disconnectError = null;
+      try { await this._arman().disconnect(); }
+      catch (e) { disconnectError = e; }
+      if (!disconnectError) this.running = false;
+      /* Demote a false Connected (word Connected, session
+       * not running, no newer attempt owning the word —
+       * a gating reconnect paints Starting, a stop paints
+       * Stopping/Idle, so an exact Connected here is the
+       * stale paint itself). */
+      if (isConnectedWord(engineState.get(this.engine)) && !this.running) {
+        engineState.set(this.engine, 'Idle');
+      }
+      /* A genuine Idle/Failed pick (choose before Connect)
+       * saved the location and the proxy is restored off:
+       * return ok. Anything else — was Connected, or
+       * superseded by a stop/start — settles cancelled
+       * and paints nothing further. */
+      if (!wasConnected && !this._gen.stale(gen) &&
+          !isConnectedWord(engineState.get(this.engine))) {
+        if (disconnectError) throw disconnectError;
+        return r;
       }
       throw connectCancelledError(this.engine);
     }
-    /* A pick issued while Connecting that lands after that
-     * attempt earned Connected is a live-session pick too:
-     * Connected was earned by the OLD location's proof, so
-     * it must be re-earned exactly as a Connected pick. */
-    if (!wasConnected && !isConnectedWord(engineState.get(this.engine))) return r;
+    /* Live pick: Connected was earned by the OLD
+     * location's proof, so it drops to Connecting and must
+     * be re-earned exactly as before. */
     engineState.set(this.engine, 'Connecting');
     try {
       const status = await this._statusNow();
@@ -4231,22 +4480,48 @@ class MozillaController extends ProcEngine {
        * on the new location before Connected stands again. */
       await this.mozillaTrafficProof();
     } catch (e) {
-      /* ADV3-3: superseded during the re-proof — paint
-       * nothing (no Failed/Idle over the newer attempt,
-       * which is still gated on this flight), disconnect
+      /* Superseded during the re-proof (stop/start bumped
+       * the generation, a stop is in flight, or the session
+       * stopped running): paint nothing over the newer
+       * attempt (still gated on this flight), disconnect
        * the restarted proxy, settle cancelled. */
-      if (this._gen.stale(gen)) {
+      if (this._gen.stale(gen) || !this.running ||
+          [...this._unsettledOps].some(x => x.kind === 'stop')) {
         try { await this._arman().disconnect().catch(() => {}); } catch {}
         throw connectCancelledError(this.engine);
       }
       if (e && e.cancelled) {
-        if (!this.running) engineState.set(this.engine, 'Idle');
+        try { await this._arman().disconnect().catch(() => {}); } catch {}
+        try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+        this.tunRaised = false;
+        this.running = false;
+        engineState.set(this.engine, 'Idle');
         throw e;
       }
+      /* ADV4-1: a failed re-proof means the restarted
+       * proxy is not carrying traffic — disconnect it
+       * rather than leaving it on under Failed (the
+       * genuine-failure teardown shape). If the disconnect
+       * itself is refused, running stays true under Failed
+       * so the funnel disconnect branch can still stop it. */
+      let disconnectOk = true;
+      try { await this._arman().disconnect(); }
+      catch { disconnectOk = false; }
+      /* The TUN bridge this session raised comes down too
+       * (the genuine-failure shape) — never leave it
+       * routing into a disconnected proxy under Failed. */
+      try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+      this.tunRaised = false;
+      if (disconnectOk) this.running = false;
       engineState.set(this.engine, 'Failed');
       throw e;
     }
-    if (this._gen.stale(gen)) {
+    /* Final paint guard: superseded or demoted during the
+     * proof — never stamp Connected over it. */
+    if (this._gen.stale(gen) || !this.running ||
+        [...this._unsettledOps].some(x => x.kind === 'stop') ||
+        !['connecting', 'connected']
+          .includes(String(engineState.get(this.engine) || '').trim().toLowerCase())) {
       try { await this._arman().disconnect().catch(() => {}); } catch {}
       throw connectCancelledError(this.engine);
     }
