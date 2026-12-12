@@ -641,7 +641,41 @@ function mozillaBootstrapAttempt() {
     String(engineState.get('mozilla') || '').trim().toLowerCase() !== 'failed' &&
     String(engineState.get('v2ray') || '').trim().toLowerCase() !== 'failed');
 }
+/* BUILD 2067 fix ADV15-2 (adversarial round-15 Low):
+ * the Prepare-now/ping-gate donor window outranked a
+ * THIRD live engine — Lantern Connected, Mozilla Idle,
+ * donor token standing: Home/tab/route derived Mozilla
+ * PREPARING and the rail headlined Mozilla, hiding the
+ * live Lantern tunnel and its Home Disconnect for the
+ * whole prepare window (donor wait bound 60 s +
+ * prepare). The prepare derivation now yields to a
+ * Connected non-v2ray/non-mozilla engine: it is the
+ * live trust fact and its Disconnect stays reachable;
+ * the donor stays secondary (nav dot/tag, Mozilla
+ * page's own Preparing paint) and the token/adoption
+ * guard stand untouched. Connect-flight semantics are
+ * preserved exactly: Mozilla Connecting/Starting/
+ * Registering/Reconnecting/Stopping beside Lantern +
+ * donor still derives Mozilla (route click cancels
+ * the attempt the user started, ADV13-2), and Mozilla
+ * Connected still names its own session with the
+ * donor secondary (SB-2f). Only the Idle prepare
+ * window — no Mozilla attempt, no Mozilla session —
+ * yields, and only to a Connected third engine: a
+ * merely Connecting Lantern does not preempt the
+ * prepare paint, and donor-only prepare (no third
+ * engine live) is unchanged (ADV14-3). */
+function bootstrapPrepareYieldEngine() {
+  if (!mozillaBootstrapAttempt()) return null;
+  const mozillaWord = engineState.get('mozilla');
+  if (isConnectedWord(mozillaWord) ||
+      isInFlightWord(mozillaWord)) return null;
+  return ENGINES.find(e => e !== 'v2ray' && e !== 'mozilla' &&
+    isConnectedWord(engineState.get(e))) || null;
+}
 function homeWordEngine() {
+  const prepareYield = bootstrapPrepareYieldEngine(); // ADV15-2
+  if (prepareYield) return prepareYield;
   if (mozillaBootstrapAttempt()) return 'mozilla'; // ADV13-2
   const live = liveWordEngine();
   if (live) return live;
@@ -779,7 +813,25 @@ async function syncSubsProfilesToStore() {
   const selBefore = selectedProfile();
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
   const oldProfiles = store.profiles || [];
-  const keep = oldProfiles.filter((p) => !p.subId);
+  /* ADV15-1: the registry holds only built-ins + legacy
+   * localStorage subs — a subscription imported through
+   * the app's own door is store-only (record + profiles,
+   * never a registry entry), so this sync has no fresh
+   * members for it and must preserve its profiles
+   * verbatim. Keeping only !subId + registry members
+   * made manual Update-all deterministically destroy
+   * every imported subscription's profiles, and the
+   * bulk delete below took their vault credentials too.
+   * Store-only = a store record exists and no registry
+   * entry does; a subId with neither is an orphan and
+   * still drops, and a registry sub's old members still
+   * drop in favour of its fresh/hydrated members. */
+  const registrySubs = S.allSubscriptions() || [];
+  const registryIds = new Set(registrySubs.map((s) => s && s.id));
+  const storeSubIds = new Set((store.subscriptions || [])
+    .filter(Boolean).map((x) => x.id));
+  const keep = oldProfiles.filter((p) => !p.subId ||
+    (storeSubIds.has(p.subId) && !registryIds.has(p.subId)));
   /* ADV14-2: a non-built-in registry sub with no store
    * record was Removed (or never adopted) — syncing it
    * re-added profiles + credentials and the quota loop
@@ -788,16 +840,10 @@ async function syncSubsProfilesToStore() {
    * re-reads the store per call: the quota loop runs
    * after awaits, so a Remove during the persist is
    * seen there too. */
-  /* BUILD 2062 FIX (C-2): every re-parse assigns fresh ids, so all
-   * old subscription profiles are dropped here — their vault
-   * entries must go with them, or every Update orphans ~5,215
-   * cred:* entries. Deleted in one bulk call before the persist
-   * (persistProfiles' orphan sweep is the backstop, not the plan). */
-  const dropped = oldProfiles.filter((p) => p.subId);
   const syncableSub = (sub) => !!sub.builtin ||
     (store.subscriptions || []).some(x => x && x.id === sub.id);
   let added = 0;
-  for (const sub of S.allSubscriptions()) {
+  for (const sub of registrySubs) {
     if (!syncableSub(sub)) continue;
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
     for (const p of fresh) keep.push(p);
@@ -816,9 +862,29 @@ async function syncSubsProfilesToStore() {
   if (reselected) await storeSet('selectedProfileId', store.selectedProfileId);
   /* M-R10: persist FIRST, delete after — a crash between must
    * not leave old profiles on disk with credentials deleted.
-   * Orphaned entries are swept by persistProfiles' backstop. */
+   * Orphaned entries are swept by persistProfiles' backstop.
+   * BUILD 2062 FIX (C-2): a re-parse assigns fresh ids, so the
+   * replaced members' vault entries must go with them, or
+   * every Update orphans ~5,215 cred:* entries — one bulk
+   * call (the sweep is the backstop, not the plan).
+   * ADV15-1: the drop set is computed AFTER the persist
+   * against the CURRENT store, never from every old subId
+   * profile. A failed registry fetch leaves hydrated
+   * same-id members in keep — bulk-deleting their ids
+   * stripped the credentials the persist had just
+   * re-vaulted, leaving them credential-less after
+   * restart — and store-only survivors (above) are live
+   * profiles, not drops. Only an old subId profile whose
+   * id is no longer in the store loses its credential;
+   * the re-read also spares an id re-imported during the
+   * persist await and still collects a survivor removed
+   * in that window. */
   await persistProfiles();
-  if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
+  const liveIds = new Set((store.profiles || []).map((p) => p && p.id));
+  const droppedIds = [...new Set(oldProfiles
+    .filter((p) => p.subId && !liveIds.has(p.id))
+    .map((p) => p.id))];
+  if (droppedIds.length) await deleteManyProfileCredentials(droppedIds);
   /* BUILD 2064 (L-2): persist each fetched quota on its store
    * record — built-ins included (a record is created for a
    * built-in only when its panel actually sent a header, so
@@ -1956,8 +2022,6 @@ function refreshRailStates() {
    * engine (navigating to another engine page while a
    * tunnel is up renamed CONNECTED's sub-line to that
    * engine + the selected profile). */
-  const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home
-  const live = !!liveEng;
   /* ADV13-2 + ADV14-3: during the bootstrap donor
    * window the rail names Mozilla, never the donor
    * as the headline and never a false CONNECTED
@@ -1967,8 +2031,18 @@ function refreshRailStates() {
    * only when Mozilla itself is), the donor stays
    * visible secondarily in the sub-line and its nav
    * dot/tag, and the protection word below still
-   * reads the live fact. */
-  const bootstrap = mozillaBootstrapAttempt();
+   * reads the live fact. ADV15-2: the Idle prepare
+   * window yields the headline to a Connected third
+   * engine (Lantern) — CONNECTED + its session sub,
+   * never PREPARING Mozilla over the live tunnel and
+   * never the donor's profile even when v2ray is the
+   * selected engine (liveWordEngine's selected-wins
+   * would name the donor). Connect flight / Stopping
+   * / Mozilla Connected keep the Mozilla headline. */
+  const prepareYield = bootstrapPrepareYieldEngine();
+  const liveEng = prepareYield || liveWordEngine(); // ADV12-1: one live derivation, rail + Home
+  const live = !!liveEng;
+  const bootstrap = mozillaBootstrapAttempt() && !prepareYield;
   const mozillaWord = String(engineState.get('mozilla') || '')
     .trim().toLowerCase();
   const bootstrapStopping = bootstrap && mozillaWord === 'stopping';

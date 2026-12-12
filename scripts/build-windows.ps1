@@ -429,7 +429,11 @@ $stubSuites = @(
     # BUILD 2067 SA/SB: adversarial round-14 delete-order
     # + donor identity token locks.
     'build2067-sa-stub-test.cjs',
-    'build2067-sb-stub-test.cjs'
+    'build2067-sb-stub-test.cjs',
+    # BUILD 2067 TA/TB: adversarial round-15 Update-all
+    # preservation + prepare-yield locks.
+    'build2067-ta-stub-test.cjs',
+    'build2067-tb-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
