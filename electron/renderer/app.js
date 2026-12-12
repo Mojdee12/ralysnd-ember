@@ -155,6 +155,30 @@ const ZAPRET_STRATEGIES = window.EmberControllers.ZAPRET_STRATEGIES || [];
 const EP = window.EmberProfiles;
 const ENGINES = ['v2ray', 'mozilla', 'lantern'];
 const ENGINE_LABEL = { v2ray: 'V2Ray', mozilla: 'Mozilla', lantern: 'Lantern' };
+/* BUILD 2067 fix ADV10-1 (adversarial round-10 High): a
+ * profile's `engine` is a FACE ('v2ray' Xray core or
+ * 'singbox' sing-box core); the state WORD for both faces
+ * lives on 'v2ray' (ENGINES). Every word-level derivation
+ * from a profile or from the persisted selection must map
+ * face -> word first. The Servers kebab used to persist
+ * selectedEngine='singbox' and call toggleConnect('singbox')
+ * — a dead toggle (no branch matches; SingboxEngine start
+ * without a config path throws) that poisoned Home
+ * engineOf, the Ctrl+Alt+E shortcut and auto-connect until
+ * an engine chip was re-picked, and its Disconnect label
+ * stopped a live sing-box session outside the funnel
+ * (trafficSession/hop/kill-switch cleanup never ran).
+ * wordOfFace is the one mapping; selectedWordEngine reads
+ * the persisted selection through it, so a store already
+ * poisoned by the old kebab heals on read (boot also
+ * re-persists the healed word). Genuine Xray/mozilla/
+ * lantern values pass through unchanged. */
+function wordOfFace(face) { return face === 'singbox' ? 'v2ray' : face; }
+function profileWord(p) { return wordOfFace((p && p.engine) || 'v2ray'); }
+function selectedWordEngine() {
+  const w = wordOfFace(store.selectedEngine);
+  return ENGINES.includes(w) ? w : 'mozilla';
+}
 let templates = {}, store = {}, meta = {}, currentScreen = 'home';
 let serversFilter = 'all', serversQuery = '';
 
@@ -495,7 +519,7 @@ function route() {
 }
 function engineOf(screen) {
   if (ENGINES.includes(screen)) return screen;
-  if (screen === 'home' || screen === 'home-connected') return (store.selectedEngine || 'mozilla');
+  if (screen === 'home' || screen === 'home-connected') return selectedWordEngine(); // ADV10-1: poisoned 'singbox' reads as its word
   return null;
 }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
@@ -681,11 +705,29 @@ async function syncSubsProfilesToStore() {
   if (currentScreen === 'servers') renderServersPage();
   return added;
 }
+/* BUILD 2067 fix ADV10-2 (adversarial round-10 Medium):
+ * face-aware selected-profile derivation. This used to
+ * return the selected profile only when its face matched
+ * the word exactly, else the FIRST Xray profile — so with
+ * a sing-box profile selected (the normal row-click path)
+ * Home SELECTED CONFIG / EXIT / session / map, the rail
+ * sub-line, the route connect sub-line, the disconnected
+ * footer, the V2Ray selected-config card and the V2Ray
+ * Ping chip all named (and pinged) an unrelated Xray
+ * profile while Connect ran the sing-box one. The 'v2ray'
+ * word owns BOTH faces: the selected profile wins when it
+ * runs on either face, and the fallback is the first
+ * profile on either face. Other engines are unchanged.
+ * Audit: every consumer is word-level (paint/ping/footer/
+ * rail/route/card/donor+toggle fallback, where the spawn
+ * then branches on p.engine itself) — none needs an
+ * Xray-only profile; pool/chain/hop candidate filters
+ * keep their own explicit sing-box exclusions. */
 function selectedProfileFor(engine) {
-  const want = engine;
+  const faces = engine === 'v2ray' ? ['v2ray', 'singbox'] : [engine];
   const sel = selectedProfile();
-  if (sel && sel.engine === want) return sel;
-  return (store.profiles || []).find(p => p.engine === want) || null;
+  if (sel && faces.includes(sel.engine)) return sel;
+  return (store.profiles || []).find(p => faces.includes(p.engine)) || null;
 }
 async function addProfiles(list) {
   store.profiles = [...(store.profiles || []), ...list];
@@ -1593,7 +1635,7 @@ function refreshRailStates() {
     el.textContent = word;
     el.style.color = word === 'Connected' ? 'var(--orange)' : (word === 'Failed' ? 'var(--red)' : 'var(--green)');
   });
-  const selEng = engineOf(currentScreen) || store.selectedEngine || 'mozilla';
+  const selEng = engineOf(currentScreen) || selectedWordEngine();
   const live = engineState.anyLive();
   const wEl = document.getElementById('rail-status-word');
   if (wEl) {
@@ -2001,7 +2043,7 @@ function paintEnginePage() {
     if (m) heroSubSuffixByScreen[eng] = m[1].trim();
   }
   if (eng === 'v2ray') {
-    const mine = profiles.filter(p => p.engine === 'v2ray');
+    const mine = profiles.filter(p => p.engine === 'v2ray' || p.engine === 'singbox'); // ADV10-2: both faces count
     const p = selectedProfileFor('v2ray');
     setHeroSub(mine.length
       ? mine.length + ' config(s) on this machine; the selected one runs on the Connect button.'
@@ -2400,23 +2442,58 @@ async function startV2rayDonorFace() {
    * user's session, borrowed, never owned/stopped by the
    * handoff; if it settles dead the spawn below proceeds;
    * if it is still in flight at the bound, refuse honestly
-   * instead of spawning a second core. */
-  const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);
-  if (activeFaces.length) {
-    const ops = [];
-    for (const face of activeFaces) {
-      if (face._unsettledOps) ops.push(...face._unsettledOps);
-    }
-    let timer = null;
-    await Promise.race([
-      Promise.all(ops.map(op => op.settledPromise)),
-      new Promise(resolve => { timer = setTimeout(resolve, v2rayDonorFaceWaitMs); }),
-    ]);
-    if (timer) clearTimeout(timer);
-    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
-    if (live) { live.borrowed = true; return live; }
-    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
-      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+   * instead of spawning a second core.
+   * ADV10-4: the toggle's PRE-CONTROLLER window is the same
+   * attempt with no face evidence yet — a user Xray toggle
+   * (lanSharing/byedpiHop on) paints Connecting and claims
+   * its token, then awaits lanPass/hop before any face
+   * registers a flight/op. Face-only checks spawned owned
+   * (borrowed=false) in that window; the toggle then
+   * resumed (its token still current) and its start()
+   * single-flight-JOINED the donor flight, so the handoff
+   * owned and stopped the user's joined session. An
+   * in-flight v2ray word is therefore attempt evidence
+   * too: the entry wait polls it (a pre-controller attempt
+   * has no op to await) until a face lands live (borrow),
+   * the attempt settles dead / the word leaves the
+   * in-flight family (spawn proceeds), or the bound
+   * expires (refuse). A stale in-flight word with no
+   * attempt behind it waits the bound and refuses honestly
+   * rather than spawning over a word that claims a connect
+   * is resolving. */
+  const v2rayAttemptPending = () =>
+    [CTRLS.v2ray, sb].some(v2rayFaceActive) ||
+    isInFlightWord(engineState.get('v2ray'));
+  if (v2rayAttemptPending()) {
+    const waitDeadline = Date.now() + v2rayDonorFaceWaitMs;
+    for (;;) {
+      const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+      if (live) { live.borrowed = true; return live; }
+      if (!v2rayAttemptPending()) break;
+      const remainingMs = waitDeadline - Date.now();
+      if (remainingMs <= 0) {
+        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+      }
+      const ops = [];
+      for (const face of [CTRLS.v2ray, sb].filter(v2rayFaceActive)) {
+        if (face._unsettledOps) ops.push(...face._unsettledOps);
+      }
+      let timer = null;
+      const waitStarted = Date.now();
+      await Promise.race([
+        Promise.all(ops.map(op => op.settledPromise)),
+        new Promise(resolve => {
+          timer = setTimeout(resolve, Math.min(remainingMs, 250));
+        }),
+      ]);
+      if (timer) clearTimeout(timer);
+      /* Spin guard: a flight-only face (no ops) or a
+       * pre-controller word resolves the race instantly —
+       * poll on a pause instead of busy-looping to the
+       * deadline. */
+      if (Date.now() - waitStarted < 25) {
+        await new Promise(resolve => setTimeout(resolve, 25));
+      }
     }
   }
   const sel = selectedProfile();
@@ -2458,11 +2535,21 @@ async function startV2rayDonorFace() {
    * not-live face refuses honestly instead of joining or
    * spawning beside it. The sing-box donor path needs no
    * recheck: entry-to-startWithConfig is synchronous and
-   * it registers its connect op in the same tick. */
+   * it registers its connect op in the same tick.
+   * ADV10-4: the recheck is not faces-only — a user toggle
+   * that entered its pre-controller window during either
+   * donor await has painted Connecting but registered no
+   * flight/op, so an in-flight word with no live/active
+   * face refuses here too; spawning owned would let the
+   * toggle join this flight and the handoff stop the
+   * user's session. Only synchronous config build sits
+   * between the final recheck and start() registering its
+   * flight, so no toggle can slip between them. */
   const recheckFacesAtIssue = () => {
     const live = [CTRLS.v2ray, sb].find(face => face && face.running);
     if (live) { live.borrowed = true; return live; }
-    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
+    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||
+        isInFlightWord(engineState.get('v2ray'))) {
       throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
     }
     return null;
@@ -2520,10 +2607,13 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
-  /* ADV8-1 + ADV9-3: freshly spawned by the handoff —
-   * owned. Truthful only because the issue recheck proved
-   * no live/active face and start() was issued
-   * synchronously after it, so this spawn joined nobody. */
+  /* ADV8-1 + ADV9-3 + ADV10-4: freshly spawned by the
+   * handoff — owned. Truthful only because the issue
+   * recheck proved no live/active face and no in-flight
+   * word (no pre-controller toggle attempt) and start()
+   * was issued synchronously after it, so this spawn
+   * joined nobody and nobody can join it as a user
+   * attempt that predates it. */
   CTRLS.v2ray.borrowed = false;
   return CTRLS.v2ray;
 }
@@ -2806,7 +2896,7 @@ function refreshConnectBar() {
      * engine of their own, but the strip + card are top chrome
      * on every page — paint their cells from the selected
      * engine instead of leaving the baked "—" placeholders. */
-    const sel = store.selectedEngine || 'mozilla';
+    const sel = selectedWordEngine();
     paintBarCells(sel, isConnectedWord(engineState.get(sel)));
     paintRouteBar(sel);
     return;
@@ -3751,7 +3841,7 @@ function wireToggles() {
     const row = tgl.closest('.krow,.srow,.growhead');
     const label = row ? ((row.querySelector('.nm,.t') || {}).textContent || '') : '';
     const inEngineSection = !!(row && row.closest('.engine-section'));
-    const b = toggleBinding(label.trim(), { engineSection: inEngineSection, engine: store.selectedEngine || 'mozilla' });
+    const b = toggleBinding(label.trim(), { engineSection: inEngineSection, engine: selectedWordEngine() });
     if (b && b.custom === 'lanAuth') { wireLanAuthToggle(tgl); bindSrowToggleRow(row, tgl); return; }
     if (b && b.custom === 'sessionBudget') { wireSessionBudgetToggle(tgl); bindSrowToggleRow(row, tgl); return; }
     if (!b || b.disabled) {
@@ -3789,7 +3879,7 @@ function syncTogglesForKey(key, value) {
     const label = r ? ((r.querySelector('.nm,.t') || {}).textContent || '') : '';
     const inEngineSection = !!(r && r.closest('.engine-section'));
     let b;
-    try { b = toggleBinding(label.trim(), { engineSection: inEngineSection, engine: store.selectedEngine || 'mozilla' }); } catch { return; }
+    try { b = toggleBinding(label.trim(), { engineSection: inEngineSection, engine: selectedWordEngine() }); } catch { return; }
     if (b && b.key === key) other.classList.toggle('on', !!value);
   });
 }
@@ -4071,7 +4161,7 @@ const ENGINE_SECTION_ROWS = {
 function buildEngineSection() {
   const sec = document.querySelector('#app .engine-section');
   if (!sec) return;
-  const eng = store.selectedEngine || 'mozilla';
+  const eng = selectedWordEngine();
   const sub = document.querySelector('#app .hero .sub b');
   if (sub) sub.textContent = ENGINE_LABEL[eng] || eng;
   const rows = ENGINE_SECTION_ROWS[eng];
@@ -5263,7 +5353,7 @@ function paintMozillaBootstrapCard(st) {
   };
 }
 function wireEngineSection() {
-  const eng = store.selectedEngine || 'mozilla';
+  const eng = selectedWordEngine();
   document.querySelectorAll('#app .engine-section .srow').forEach(row => {
     const val = row.querySelector('.val');
     if (!val || val.querySelector('.tgl')) return;
@@ -5873,7 +5963,11 @@ function sanitizeRestoredStoreExtras(clean, profiles, opts) {
     clean.lastDailyReportDate = '';
   } else {
     if ('selectedEngine' in clean && !ENGINES.includes(clean.selectedEngine)) {
-      clean.selectedEngine = 'mozilla'; forced.push('selectedEngine');
+      /* ADV10-1: a backup carrying the old kebab's poisoned
+       * 'singbox' meant V2Ray — heal to the word, not the
+       * mozilla default; any other invalid value defaults. */
+      clean.selectedEngine = clean.selectedEngine === 'singbox' ? 'v2ray' : 'mozilla';
+      forced.push('selectedEngine');
     }
     if ('selectedProfileId' in clean && clean.selectedProfileId != null &&
         !profiles.some(p => p.id === clean.selectedProfileId)) {
@@ -7381,13 +7475,18 @@ function buildServerRow(p) {
      * engine was connected — the row kebab's Connect item keeps
      * that behaviour (the label is computed at menu-open time,
      * and toggleConnect toggles either way). */
-    const liveConnected = isConnectedWord(engineState.get(p.engine === 'singbox' ? 'v2ray' : (p.engine || 'v2ray')));
+    /* ADV10-1: map the profile's face to its word for BOTH
+     * the persisted selection and the toggle — 'singbox'
+     * is not an engine. Disconnect then rides the funnel
+     * (trafficSession/hop/kill-switch cleanup included). */
+    const word = profileWord(p);
+    const liveConnected = isConnectedWord(engineState.get(word));
     showMenu(kebab, [
       { label: liveConnected ? 'Disconnect' : 'Connect', fn: async () => {
           store.selectedProfileId = p.id;
           await storeSet('selectedProfileId', p.id);
-          if (p.engine) { await storeSet('selectedEngine', p.engine); store.selectedEngine = p.engine; }
-          toggleConnect(p.engine || 'v2ray');
+          await storeSet('selectedEngine', word); store.selectedEngine = word;
+          toggleConnect(word);
         } },
       { label: 'Ping (TCP)', fn: async () => {
           await pingProfileInto(p, { textContent: '' });
@@ -8158,7 +8257,7 @@ function wireControls() {
   const routeBtn = document.getElementById('route-connect');
   if (routeBtn) {
     routeBtn.style.cursor = 'pointer';
-    routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || store.selectedEngine || 'mozilla');
+    routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || selectedWordEngine());
   }
   /* BUILD 2060 win-fresh: the sample header actions. Each one is
    * bound to a real effect here — nothing in the new header is a
@@ -8321,6 +8420,11 @@ function clearBlockedAlert() {
 
 const blockedWatcher = {
   timer: null, engine: null, since: 0, samples: [], dismissed: false, failedProbes: 0,
+  /* ADV10-3: generation bumps on every watcher start/stop
+   * (a session boundary); tickSeq orders overlapping ticks.
+   * A tick applies its verdict only while both still match
+   * what it captured before the probe await. */
+  generation: 0, tickSeq: 0,
   downlink(engine) {
     if (trafficSession && trafficSession.engine === engine) return trafficSession.down || 0;
     /* ADV9-2: the adopted-session fallback reads the
@@ -8336,6 +8440,7 @@ const blockedWatcher = {
     const eng = isConnectedWord(engineState.get('v2ray')) ? 'v2ray' : null;
     if (eng && this.timer && this.engine !== eng) this.stop();
     if (eng && !this.timer) {
+      this.generation++; // ADV10-3: a new session's watcher
       this.engine = eng;
       this.since = Date.now();
       this.samples = [{ t: this.since, down: this.downlink(eng) }];
@@ -8345,6 +8450,7 @@ const blockedWatcher = {
     } else if (!eng && this.timer) this.stop();
   },
   stop() {
+    this.generation++; // ADV10-3: invalidate any held tick
     if (this.timer) clearInterval(this.timer);
     this.timer = null; this.engine = null; this.samples = []; this.failedProbes = 0;
     clearBlockedAlert();
@@ -8353,6 +8459,19 @@ const blockedWatcher = {
   async tick() {
     const eng = this.engine;
     if (!eng || !isConnectedWord(engineState.get(eng))) { this.sync(); return; }
+    /* ADV10-3: capture the session this tick judges BEFORE
+     * the probe await (up to the host's 10 s timeout). A
+     * disconnect during the probe stops the watcher and
+     * clears the alert — the held tick then re-showed
+     * 'Connected but blocked' over Idle; a disconnect +
+     * reconnect landed the stale alert over the new healthy
+     * session and polluted its failedProbes. Generation
+     * (watcher start/stop), tick order, engine, word and
+     * trafficSession identity are all rechecked after the
+     * await; a moved session drops the verdict entirely. */
+    const generation = this.generation;
+    const tickSeq = ++this.tickSeq;
+    const sessionAtTick = trafficSession;
     const now = Date.now();
     const down = this.downlink(eng);
     this.samples.push({ t: now, down });
@@ -8392,6 +8511,14 @@ const blockedWatcher = {
         probeOk = !!(r && r.ok);
       }
     }
+    /* ADV10-3: recheck after the probe await, before ANY
+     * mutation or paint — failedProbes, dismissed and the
+     * alert all belong to the session captured above. A
+     * tick with no probe ran synchronously and cannot be
+     * stale; the recheck is a no-op for it. */
+    if (generation !== this.generation || tickSeq !== this.tickSeq ||
+        this.engine !== eng || trafficSession !== sessionAtTick ||
+        !isConnectedWord(engineState.get(eng))) return;
     const verdict = blockedVerdict({ toggleOn, connectedMs, downlinkGrowth: growth, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)
@@ -8498,13 +8625,16 @@ function showEmergencyAlternatives(engine, err) {
     panel.appendChild(b);
   };
   addBtn('Try next best config', async () => {
-    const want = engine;
-    let candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined && p.id !== store.selectedProfileId);
-    if (!candidates.length) candidates = (store.profiles || []).filter(p => p.engine === want && !p.quarantined);
+    /* ADV10-2: the v2ray word's candidates span both faces
+     * — a sing-box config is a real alternative, not
+     * invisible to the emergency walk. */
+    const faces = engine === 'v2ray' ? ['v2ray', 'singbox'] : [engine];
+    let candidates = (store.profiles || []).filter(p => faces.includes(p.engine) && !p.quarantined && p.id !== store.selectedProfileId);
+    if (!candidates.length) candidates = (store.profiles || []).filter(p => faces.includes(p.engine) && !p.quarantined);
     if (!candidates.length) { showSvcNote('No other non-quarantined config to try.'); return; }
     // BUILD 2060: no auto ping-all here (owner order). Unmeasured
     // candidates keep list order — null sorts last.
-    candidates.sort((a, b) => (a.lastPingMs == null ? 1e9 : a.lastPingMs) - (b.lastPingMs == null ? 1e9 : b.lastPingMs));
+    candidates.sort((a, b) => ((a.lastPingMs != null ? a.lastPingMs : a.ping) == null ? 1e9 : (a.lastPingMs != null ? a.lastPingMs : a.ping)) - ((b.lastPingMs != null ? b.lastPingMs : b.ping) == null ? 1e9 : (b.lastPingMs != null ? b.lastPingMs : b.ping))); // ADV10-2: Ping-chip ms (p.ping) counts too
     const best = candidates.find(p => !p.quarantined);
     if (!best) { showSvcNote('Every candidate is quarantined — restore one on the Servers page.'); return; }
     store.selectedProfileId = best.id;
@@ -9094,6 +9224,11 @@ function paintLanternSessions() {
   }
 }
 async function toggleConnect(engine) {
+  /* ADV10-1 choke point: a face is never an engine — any
+   * caller still passing 'singbox' lands on the v2ray word
+   * and the full funnel (connect AND disconnect cleanup),
+   * never the dead else-branch c.toggle. */
+  engine = wordOfFace(engine);
   if (!engine || !CTRLS[engine]) return;
   const c = CTRLS[engine];
   // BUILD 2047 (item 9): entry instrumentation — engine, the
@@ -9240,8 +9375,9 @@ async function toggleConnect(engine) {
         await killSwitchUserDisconnected(engine);
       }
       else {
-        // The selected profile may be a sing-box profile even though
-        // selectedProfileFor(engine) only matches engine 'v2ray'.
+        // The selected profile may be a sing-box profile;
+        // selectedProfileFor is face-aware since ADV10-2, and
+        // the spawn below branches on p.engine itself.
         const sel = selectedProfileFromPicker() || selectedProfile();
         const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor(engine);
         if (!p) throw new Error('No ' + ENGINE_LABEL[engine] + ' config selected — import one on the Servers page first.');
@@ -9576,6 +9712,15 @@ async function boot() {
   templates = await (await fetch('templates.json')).json();
   meta = await apiGet('/api/meta');
   store = await storeGet();
+  /* ADV10-1: heal a persisted selectedEngine poisoned by
+   * the old Servers kebab ('singbox' face) — re-persist the
+   * word so Home/shortcut/auto-connect never see the face.
+   * selectedWordEngine also maps on every read, so even a
+   * failed heal write cannot resurrect the dead toggle. */
+  if (store.selectedEngine && store.selectedEngine !== selectedWordEngine()) {
+    store.selectedEngine = selectedWordEngine();
+    await storeSet('selectedEngine', store.selectedEngine).catch(() => {});
+  }
   /* BUILD 2062 FIX (MATRIX-4): mark sessions left open by a previous
    * run interrupted + restore the last exit — this runs at BOOT, not
    * only on backup import (see markInterruptedLanternSessions). */
@@ -9623,11 +9768,12 @@ async function boot() {
     if (reconciled || !data || data.state !== 'running') return;
     reconciled = true;
     adoptionPromise = reconcile({ proxyMode: settingGet('tunMode') === false,
-      sessionEngine: store.selectedEngine }).then(async () => {
+      /* ADV10-1: word, never the singbox face */
+      sessionEngine: selectedWordEngine() }).then(async () => {
       // settings.autoConnect consumer: connect the selected engine
       // once at boot, only when nothing was adopted live.
       if (settingGet('autoConnect') && !engineState.anyLive()) {
-        await toggleConnect(store.selectedEngine || 'mozilla').catch(() => {});
+        await toggleConnect(selectedWordEngine()).catch(() => {});
       }
     }).catch(() => {});
   };
@@ -9735,7 +9881,7 @@ async function boot() {
   // when Ctrl+Alt+E is registered (settings.globalShortcut) — it
   // toggle-connects the currently selected engine, same path as
   // the pill.
-  subscribePush('app.shortcutToggle', () => { toggleConnect(store.selectedEngine || 'mozilla'); });
+  subscribePush('app.shortcutToggle', () => { toggleConnect(selectedWordEngine()); });
   // App lock gate: blocks before the first render when armed.
   await appLockGate();
   render();

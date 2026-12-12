@@ -338,6 +338,13 @@ function extractFn(src, marker) {
        * pull the predicate verbatim too (H-6b/H-6c died
        * with "Bootstrap via v2ray failed" without it). */
       extractFn(appSrc, 'function v2rayFaceActive'),
+      /* ADV10-4 (OB): the donor also reads the v2ray word
+       * (in-flight word, no active face = toggle in its
+       * pre-controller window) — pull the predicate
+       * verbatim; engineState is the real controllers'
+       * word store, declared below. */
+      appSrc.match(/const IN_FLIGHT_WORDS = \[[^\]]*\];/)[0],
+      extractFn(appSrc, 'function isInFlightWord'),
       extractFn(appSrc, 'async function startV2rayDonorFace'),
       extractFn(appSrc, 'async function stopV2rayDonorFace'),
       extractFn(appSrc, 'function wireMozillaDonorHooks'),
@@ -376,6 +383,7 @@ function extractFn(src, marker) {
     let trafficSession = null;
     let v2rayHopActive = false;
     let v2rayDonorFaceWaitMs = 65000; // BUILD 2067 MA donor-wait seam
+    const engineState = EC.engineState; // ADV10-4 (OB) donor word read
   /* BUILD 2062 FIX (appearance/H-4): the funnel reads/writes the
    * auto-reconnect state (userStoppedEngine set on deliberate
    * disconnect/cancel, autoReconnectState timer cleared on
@@ -410,6 +418,15 @@ function extractFn(src, marker) {
     ok(vH6.verdict === 'failed' && donorHooks.toggleCalls() === 0 && elapsedH6 < 10000,
       'H-6a: a v2ray donor failure is a fast handoff failure — the funnel is never invoked, no 60 s donor wait',
       'verdict=' + JSON.stringify(vH6) + ' funnelCalls=' + donorHooks.toggleCalls() + ' elapsed=' + elapsedH6);
+    /* ADV10-4 audit (OB): the failed spawn's proc.start
+     * refusal sat outside _startAttempt's verification
+     * try and stranded the word at Starting with no
+     * attempt behind it — the donor's in-flight-word
+     * guard then waited the bound and refused H-6b/H-6c.
+     * A current attempt's failure settles Failed. */
+    ok(word('v2ray') === 'Failed',
+      'H-6a2 (ADV10-4 audit) failed donor spawn settles the word Failed, never stranded Starting',
+      'word=' + word('v2ray'));
     S.procStartErrorFor = null;
 
     /* H-6b: a sing-box-profile donor reaches reported-up through
