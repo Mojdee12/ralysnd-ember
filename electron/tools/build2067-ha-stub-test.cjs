@@ -34,6 +34,27 @@
  * before c.toggle() (JA-* below, real inner controller +
  * real funnel region, mutation per recheck).
  *
+ * BUILD 2067 fix round KA extends it with round-6 ADV6-1
+ * (Low: Mozilla genuine-failure catches checked staleness
+ * at catch entry, awaited teardown, then painted Failed
+ * unconditionally — cancel during the held teardown
+ * settled Idle and was overwritten; pick door also
+ * rethrew into choose()'s toast; reconnect variant
+ * painted Failed over gated Starting). Post-teardown
+ * _gen.stale recheck before the Failed paint on both
+ * doors (+ the pick e.cancelled Idle sibling), settling
+ * cancelled when superseded; genuine failure still
+ * Failed. Paint-after-await audit of the Mozilla adapter:
+ * gate-expiry Failed / res.cancelled Idle / Connected /
+ * Connecting / final Connected all paint synchronously
+ * after their check; stop-body paints are stale-guarded
+ * at paint; the !trulyLive running-clear + false-
+ * Connected demote re-read word/running after the
+ * disconnect await with any reconnect still gated on the
+ * pick op (KA-7 locks it by effect). Sign-out cannot
+ * supersede a teardown window: it refuses while
+ * connecting/in-flight and awaits a choose flight first.
+ *
  * Method: the REAL renderer/controllers.js under the stub
  * host (lantern2060 shape), scriptable proc/TUN state, held
  * spawns/proofs/inner-connect/pick. Exact probe shapes:
@@ -1189,6 +1210,303 @@ const firstIdxAfter = (method, idx) =>
         'JA-8 (ADV5-1 NEG) genuine proceed verdict still toggles and connects');
     }
 
+    /* ================= BUILD 2067 KA — ADV6-1 ================= */
+    const mozHistory = (ec) => {
+      const h = [];
+      ec.engineState.on((e, w) => { if (e === 'mozilla') h.push(w); });
+      return h;
+    };
+    /* Hold the nth inner disconnect; others land at once. */
+    const holdNthDisconnect = (M, nth) => {
+      const hold = deferred();
+      let n = 0;
+      M.disconnectImpl = async () => {
+        n++;
+        if (n === nth) await hold.promise;
+        M.proxyOn = false;
+        return { connected: false };
+      };
+      return hold;
+    };
+    const cancelledErr = (msg) => {
+      const e = new Error(msg); e.cancelled = true; return e;
+    };
+
+    /* ---- KA-1 ADV6-1 exact (connect door): inner connect
+     * proof-fails, catch teardown disconnect held -> user
+     * cancel stop settles Idle -> held disconnect lands.
+     * Pre-fix: Failed over Idle, genuine error rethrown. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      const hist = mozHistory(EC);
+      const hold = holdNthDisconnect(M, 1);
+      M.connectImpl = async () => {
+        M.proxyOn = true; moz.tunRaised = true;
+        throw new Error('proof failed');
+      };
+      const aP = settle(moz.start());
+      await sleep(100);
+      await moz.stop();
+      ok(EC.engineState.get('mozilla') === 'Idle' && M.proxyOn === false,
+        'KA-1a cancel during held teardown settles Idle, proxy off');
+      hold.resolve();
+      const a = await aP;
+      ok(!!a.e && a.e.cancelled === true &&
+         EC.engineState.get('mozilla') === 'Idle' &&
+         moz.running === false && M.proxyOn === false &&
+         moz._unsettledOps.size === 0 &&
+         hist.join('>') === 'Starting>Stopping>Idle',
+        'KA-1 (ADV6-1) connect teardown landing after cancel settles cancelled, paints nothing (no Failed over Idle)',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>') +
+        ' err=' + (a.e && a.e.message));
+    }
+
+    /* ---- KA-2 ADV6-1 reconnect variant (connect door):
+     * held teardown -> cancel Idle -> reconnect B gates
+     * under Starting -> teardown lands -> B Connected,
+     * word history never contains Failed (no failure
+     * observer / auto-reconnect timer can fire). */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      const hist = mozHistory(EC);
+      const hold = holdNthDisconnect(M, 1);
+      M.connectImpl = async () => {
+        M.proxyOn = true; moz.tunRaised = true;
+        throw new Error('proof failed');
+      };
+      const aP = settle(moz.start());
+      await sleep(100);
+      await moz.stop();
+      M.connectImpl = null;
+      const bP = settle(moz.start());
+      await sleep(150);
+      ok(EC.engineState.get('mozilla') === 'Starting' && M.connects === 1,
+        'KA-2a reconnect B gates under Starting while A teardown is held');
+      hold.resolve();
+      const a = await aP;
+      const b = await bP;
+      ok(!!a.e && a.e.cancelled === true && b.ok === true &&
+         EC.engineState.get('mozilla') === 'Connected' &&
+         moz.running === true && M.proxyOn === true &&
+         moz._unsettledOps.size === 0 &&
+         hist.join('>') === 'Starting>Stopping>Idle>Starting>Connected',
+        'KA-2 (ADV6-1) stale teardown paints no Failed over gated Starting; B Connected untouched',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+      await moz.stop();
+    }
+
+    /* ---- KA-3 ADV6-1 exact (pick door): live pick
+     * re-proof fails, teardown disconnect held -> user
+     * disconnect settles Idle -> held disconnect lands.
+     * Pre-fix: Failed over Idle + genuine error into
+     * choose()'s toast. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      await moz.start();
+      const hist = mozHistory(EC);
+      moz._statusNow = async () => ({ connect_failure: 'wake failed' });
+      const hold = holdNthDisconnect(M, 1);
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(100);
+      await moz.stop();
+      ok(EC.engineState.get('mozilla') === 'Idle' && M.proxyOn === false,
+        'KA-3a disconnect during held pick teardown settles Idle, proxy off');
+      hold.resolve();
+      const pick = await pickP;
+      ok(!!pick.e && pick.e.cancelled === true &&
+         EC.engineState.get('mozilla') === 'Idle' &&
+         moz.running === false && M.proxyOn === false &&
+         moz._unsettledOps.size === 0 &&
+         hist.join('>') === 'Connecting>Stopping>Idle',
+        'KA-3 (ADV6-1) pick teardown landing after disconnect settles cancelled (choose silent), no Failed over Idle',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>') +
+        ' err=' + (pick.e && pick.e.message));
+    }
+
+    /* ---- KA-4 ADV6-1 reconnect variant (pick door). */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      await moz.start();
+      const hist = mozHistory(EC);
+      moz._statusNow = async () => ({ connect_failure: 'wake failed' });
+      const hold = holdNthDisconnect(M, 1);
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(100);
+      await moz.stop();
+      const connectsBeforeB = M.connects;
+      const bP = settle(moz.start());
+      await sleep(150);
+      ok(EC.engineState.get('mozilla') === 'Starting' &&
+         M.connects === connectsBeforeB,
+        'KA-4a reconnect B gates under Starting while pick teardown is held');
+      hold.resolve();
+      const pick = await pickP;
+      const b = await bP;
+      ok(!!pick.e && pick.e.cancelled === true && b.ok === true &&
+         EC.engineState.get('mozilla') === 'Connected' &&
+         moz.running === true && M.proxyOn === true &&
+         moz._unsettledOps.size === 0 &&
+         hist.join('>') === 'Connecting>Stopping>Idle>Starting>Connected',
+        'KA-4 (ADV6-1) stale pick teardown paints no Failed over gated Starting; B Connected untouched',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+      await moz.stop();
+    }
+
+    /* ---- KA-5 NEG genuine failure both doors: held
+     * teardown released with NO supersession still paints
+     * Failed and rethrows the genuine error. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      const hist = mozHistory(EC);
+      const hold = holdNthDisconnect(M, 1);
+      M.connectImpl = async () => {
+        M.proxyOn = true; moz.tunRaised = true;
+        throw new Error('proof failed');
+      };
+      const aP = settle(moz.start());
+      await sleep(100);
+      hold.resolve();
+      const a = await aP;
+      ok(!!a.e && !a.e.cancelled && /proof failed/.test(a.e.message) &&
+         EC.engineState.get('mozilla') === 'Failed' &&
+         moz.running === false && M.proxyOn === false &&
+         hist.join('>') === 'Starting>Failed',
+        'KA-5a (ADV6-1 NEG) genuine connect failure still Failed + genuine error',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+
+      resetS();
+      const m2 = makeMozilla(EC);
+      await m2.moz.start();
+      const hist2 = mozHistory(EC);
+      m2.moz._statusNow = async () => ({ connect_failure: 'wake failed' });
+      const hold2 = holdNthDisconnect(m2.M, 1);
+      const pickP = settle(m2.moz.setLocation('FR'));
+      await sleep(100);
+      hold2.resolve();
+      const pick = await pickP;
+      ok(!!pick.e && !pick.e.cancelled &&
+         /not carrying traffic/.test(pick.e.message) &&
+         EC.engineState.get('mozilla') === 'Failed' &&
+         m2.moz.running === false && m2.M.proxyOn === false &&
+         hist2.join('>') === 'Connecting>Failed',
+        'KA-5b (ADV6-1 NEG) genuine pick re-proof failure still Failed + genuine error (toast earned)',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist2.join('>'));
+    }
+
+    /* ---- KA-6 audit sibling (pick e.cancelled branch):
+     * re-proof settles cancelled current-generation,
+     * teardown held -> disconnect + reconnect B gates
+     * Starting -> teardown lands. Pre-fix Idle painted
+     * over Starting. Genuine cancelled still Idle. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      await moz.start();
+      const hist = mozHistory(EC);
+      moz.mozillaTrafficProof = async () => {
+        throw cancelledErr('proof superseded');
+      };
+      const hold = holdNthDisconnect(M, 1);
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(100);
+      await moz.stop();
+      const bP = settle(moz.start());
+      await sleep(150);
+      ok(EC.engineState.get('mozilla') === 'Starting',
+        'KA-6a reconnect B gates under Starting while cancelled-pick teardown is held');
+      hold.resolve();
+      const pick = await pickP;
+      const b = await bP;
+      ok(!!pick.e && pick.e.cancelled === true && b.ok === true &&
+         EC.engineState.get('mozilla') === 'Connected' &&
+         moz.running === true && M.proxyOn === true &&
+         hist.join('>') === 'Connecting>Stopping>Idle>Starting>Connected',
+        'KA-6 (ADV6-1 audit) cancelled-pick teardown paints no Idle over gated Starting; B Connected',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+      await moz.stop();
+
+      resetS();
+      const m2 = makeMozilla(EC);
+      await m2.moz.start();
+      const hist2 = mozHistory(EC);
+      m2.moz.mozillaTrafficProof = async () => {
+        throw cancelledErr('proof superseded');
+      };
+      const pick2 = await settle(m2.moz.setLocation('NL'));
+      ok(!!pick2.e && pick2.e.cancelled === true &&
+         EC.engineState.get('mozilla') === 'Idle' &&
+         m2.moz.running === false && m2.M.proxyOn === false &&
+         hist2.join('>') === 'Connecting>Idle',
+        'KA-6b (ADV6-1 NEG) genuine cancelled re-proof still settles Idle',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist2.join('>'));
+    }
+
+    /* ---- KA-7 audit (!trulyLive demote): held pick lands
+     * after disconnect + reconnect B gated Starting; the
+     * settlement disconnect is held, then lands. The
+     * demote re-reads word/running after that await
+     * (Starting, not Connected) and B is still gated on
+     * the pick op, so nothing demotes or clobbers B. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      await moz.start();
+      const hist = mozHistory(EC);
+      const pickHold = deferred();
+      M.pickImpl = async (country) => {
+        await pickHold.promise;
+        M.location = country; M.proxyOn = true;
+        return { ok: true };
+      };
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(50);
+      /* Stop disconnect is #1 (lands), pick settlement
+       * disconnect is #2 (held). */
+      const hold = holdNthDisconnect(M, 2);
+      await moz.stop();
+      const bP = settle(moz.start());
+      await sleep(100);
+      pickHold.resolve();
+      await sleep(150);
+      ok(EC.engineState.get('mozilla') === 'Starting',
+        'KA-7a B still gated under Starting while settlement disconnect is held');
+      hold.resolve();
+      const pick = await pickP;
+      const b = await bP;
+      ok(!!pick.e && pick.e.cancelled === true && b.ok === true &&
+         EC.engineState.get('mozilla') === 'Connected' &&
+         moz.running === true && M.proxyOn === true &&
+         moz._unsettledOps.size === 0 &&
+         hist.join('>') === 'Stopping>Idle>Starting>Connected',
+        'KA-7 (ADV6-1 audit) !trulyLive settlement demotes nothing over gated B; B Connected untouched',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+      await moz.stop();
+    }
+
+    /* ---- KA-8 audit sibling (connect e.cancelled
+     * current-generation): settles Idle, never Failed. */
+    {
+      resetS();
+      const { moz, M } = makeMozilla(EC);
+      const hist = mozHistory(EC);
+      M.connectImpl = async () => {
+        M.proxyOn = true; moz.tunRaised = true;
+        throw cancelledErr('connect superseded');
+      };
+      const a = await settle(moz.start());
+      ok(!!a.e && a.e.cancelled === true &&
+         EC.engineState.get('mozilla') === 'Idle' &&
+         moz.running === false && M.proxyOn === false &&
+         hist.join('>') === 'Starting>Idle',
+        'KA-8 (ADV6-1 audit) current-generation cancelled connect settles Idle, not Failed',
+        'word=' + EC.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+    }
+
     /* ---- Mutations: each guard removed resurrects its bug. */
     /* HA-10 Proc gate removed. */
     {
@@ -1557,6 +1875,92 @@ const firstIdxAfter = (method, idx) =>
       ok(I.setPower.join(',') === 'true',
         'JA-15 (ADV5-1 MUTATION) epoch recheck removed: proxy powered on after cancel — proving JA-10 bites',
         'setPower=' + I.setPower.join(','));
+    }
+    /* ---- KA-9 MUTATION: connect post-teardown recheck
+     * removed — Failed paints over the user's Idle again. */
+    {
+      const mutated = ctrlSrc.replace(
+        'if (this._gen.stale(gen)) { /* ADV6-1 connect recheck */',
+        'if (false) { /* ADV6-1 connect recheck mutated */');
+      ok(mutated !== ctrlSrc, 'KA-9 harness: connect-recheck mutation applied');
+      const ECm = loadControllers(mutated);
+      resetS();
+      const { moz, M } = makeMozilla(ECm);
+      const hist = mozHistory(ECm);
+      const hold = holdNthDisconnect(M, 1);
+      M.connectImpl = async () => {
+        M.proxyOn = true; moz.tunRaised = true;
+        throw new Error('proof failed');
+      };
+      const aP = settle(moz.start());
+      await sleep(100);
+      await moz.stop();
+      const idleAfterCancel = ECm.engineState.get('mozilla') === 'Idle';
+      hold.resolve();
+      const a = await aP;
+      ok(idleAfterCancel && !!a.e && !a.e.cancelled &&
+         ECm.engineState.get('mozilla') === 'Failed' &&
+         hist.join('>') === 'Starting>Stopping>Idle>Failed',
+        'KA-9 (ADV6-1 MUTATION) connect recheck removed: Failed over Idle + genuine error — proving KA-1 bites',
+        'word=' + ECm.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+    }
+    /* ---- KA-10 MUTATION: pick post-teardown recheck
+     * removed — Failed over Idle + toast error again. */
+    {
+      const mutated = ctrlSrc.replace(
+        'if (this._gen.stale(gen)) { /* ADV6-1 pick recheck */',
+        'if (false) { /* ADV6-1 pick recheck mutated */');
+      ok(mutated !== ctrlSrc, 'KA-10 harness: pick-recheck mutation applied');
+      const ECm = loadControllers(mutated);
+      resetS();
+      const { moz, M } = makeMozilla(ECm);
+      await moz.start();
+      const hist = mozHistory(ECm);
+      moz._statusNow = async () => ({ connect_failure: 'wake failed' });
+      const hold = holdNthDisconnect(M, 1);
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(100);
+      await moz.stop();
+      const idleAfterStop = ECm.engineState.get('mozilla') === 'Idle';
+      hold.resolve();
+      const pick = await pickP;
+      ok(idleAfterStop && !!pick.e && !pick.e.cancelled &&
+         ECm.engineState.get('mozilla') === 'Failed' &&
+         hist.join('>') === 'Connecting>Stopping>Idle>Failed',
+        'KA-10 (ADV6-1 MUTATION) pick recheck removed: Failed over Idle + genuine error — proving KA-3 bites',
+        'word=' + ECm.engineState.get('mozilla') + ' hist=' + hist.join('>'));
+    }
+    /* ---- KA-11 MUTATION: pick-cancelled recheck removed
+     * — Idle paints over gated Starting again. */
+    {
+      const mutated = ctrlSrc.replace(
+        'if (this._gen.stale(gen)) { /* ADV6-1 pick-cancelled recheck */',
+        'if (false) { /* ADV6-1 pick-cancelled recheck mutated */');
+      ok(mutated !== ctrlSrc, 'KA-11 harness: pick-cancelled mutation applied');
+      const ECm = loadControllers(mutated);
+      resetS();
+      const { moz, M } = makeMozilla(ECm);
+      await moz.start();
+      const hist = mozHistory(ECm);
+      moz.mozillaTrafficProof = async () => {
+        throw cancelledErr('proof superseded');
+      };
+      const hold = holdNthDisconnect(M, 1);
+      const pickP = settle(moz.setLocation('DE'));
+      await sleep(100);
+      await moz.stop();
+      const bP = settle(moz.start());
+      await sleep(150);
+      const startingBefore = ECm.engineState.get('mozilla') === 'Starting';
+      hold.resolve();
+      await pickP;
+      const b = await bP;
+      ok(startingBefore && b.ok === true &&
+         hist.join('>') ===
+           'Connecting>Stopping>Idle>Starting>Idle>Connected',
+        'KA-11 (ADV6-1 MUTATION) pick-cancelled recheck removed: Idle over gated Starting — proving KA-6 bites',
+        'hist=' + hist.join('>'));
+      await moz.stop();
     }
   } finally {
     try { await host.stop(); } catch {}

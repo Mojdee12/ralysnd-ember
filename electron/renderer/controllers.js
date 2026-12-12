@@ -3930,6 +3930,30 @@ class MozillaController extends ProcEngine {
        * down fully: proxy off too (core process stays). */
       try { await this._arman().disconnect().catch(() => {}); } catch {}
       this.running = false;
+      /* BUILD 2067 fix ADV6-1 (adversarial round 6 Low): the
+       * staleness check at catch entry is not enough — the
+       * teardown awaits above are a window in which a user
+       * stop settles Idle (or a reconnect gates under
+       * Starting), and the unconditional Failed paint then
+       * landed over it, firing the failure observer /
+       * auto-reconnect scheduling for an attempt the user
+       * already superseded. Recheck after the teardown,
+       * mirroring ProcEngine's catch: superseded settles
+       * cancelled and paints nothing (the running clear
+       * above is safe unconditional — settlement gating
+       * keeps a newer attempt from issuing until this op
+       * settles, and a stop clears running itself). A
+       * current-generation cancelled error settles Idle,
+       * never Failed (the res.cancelled / ProcEngine
+       * shape). Genuine current failure still paints
+       * Failed and rethrows. */
+      if (this._gen.stale(gen)) { /* ADV6-1 connect recheck */
+        throw connectCancelledError(this.engine);
+      }
+      if (e && e.cancelled) {
+        engineState.set(this.engine, 'Idle');
+        throw e;
+      }
       engineState.set(this.engine, 'Failed');
       throw e;
     }
@@ -4495,6 +4519,14 @@ class MozillaController extends ProcEngine {
         try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
         this.tunRaised = false;
         this.running = false;
+        /* ADV6-1 audit sibling: same post-teardown recheck
+         * as the genuine branch below — a stop/reconnect
+         * landing in the teardown window owns the word
+         * (Idle / gated Starting); this branch must not
+         * paint Idle over it. */
+        if (this._gen.stale(gen)) { /* ADV6-1 pick-cancelled recheck */
+          throw connectCancelledError(this.engine);
+        }
         engineState.set(this.engine, 'Idle');
         throw e;
       }
@@ -4513,6 +4545,24 @@ class MozillaController extends ProcEngine {
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
       this.tunRaised = false;
       if (disconnectOk) this.running = false;
+      /* BUILD 2067 fix ADV6-1 (round 6 Low, pick door): the
+       * entry check above cannot see a stop landing during
+       * the teardown awaits — it settles Idle, then this
+       * Failed painted over it and the genuine error
+       * rethrew into choose()'s error toast for a pick the
+       * user superseded (reconnect variant: Failed over
+       * gated Starting + auto-reconnect timer risk).
+       * Recheck after the teardown: superseded settles
+       * cancelled (choose stays silent) and paints
+       * nothing. Generation alone is the exact signal —
+       * stop/start bump it synchronously before mutating
+       * state, and !running cannot be repeated here (the
+       * disconnectOk clear above just made it true on the
+       * genuine path too). Genuine current failure still
+       * paints Failed and rethrows. */
+      if (this._gen.stale(gen)) { /* ADV6-1 pick recheck */
+        throw connectCancelledError(this.engine);
+      }
       engineState.set(this.engine, 'Failed');
       throw e;
     }
