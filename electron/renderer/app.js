@@ -354,6 +354,40 @@ async function deleteManyProfileCredentials(ids) {
   try { await vaultDeleteMany(keys); }
   catch { for (const k of keys) { try { await secretsDelete(k); } catch {} vaultedValues.delete(k); } }
 }
+/* ADV16-1 delete-by-id sibling: Delete removes ONE
+ * occurrence — the clicked object, else the first
+ * same-id entry. The old filter(x => x.id !== p.id)
+ * removed every duplicate copy (pre-ADV16-1 stores can
+ * already hold them) and its credential, so cleaning
+ * up one duplicate row destroyed the config. The
+ * credential, the registry member and the selection
+ * are touched only when no same-id copy remains;
+ * with a copy left, selection by id still names it.
+ * The splice is synchronous (SA-0c: before any await)
+ * so no racing sync sees the deleted profile live. */
+async function removeOneProfile(p) {
+  const list = store.profiles || [];
+  let idx = list.indexOf(p);
+  if (idx < 0 && p && p.id) idx = list.findIndex(x => x && x.id === p.id);
+  if (idx < 0) return false;
+  list.splice(idx, 1);
+  store.profiles = list;
+  const remains = !!(p && p.id &&
+    list.some(x => x && x.id === p.id));
+  if (!remains) {
+    const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+    if (S && typeof S.forgetProfile === 'function' && p && p.id) {
+      try { S.forgetProfile(p.id); } catch {}
+    }
+    if (p && p.id) await deleteProfileCredentials(p.id);
+    if (p && store.selectedProfileId === p.id) {
+      store.selectedProfileId = list.length ? list[0].id : null;
+      await storeSet('selectedProfileId', store.selectedProfileId);
+    }
+  }
+  await persistProfiles();
+  return true;
+}
 /* BUILD 2062 (B-3) FIX-ROUND-1 (C-1): boot rehydration + migration,
  * two-phase. For each stored profile: if it carries a credRef, read
  * the secrets from the vault and merge them into the in-memory
@@ -802,6 +836,28 @@ function syncGroupQuotaToRecord(grp, rec) {
   rec.quotaAt = grpAt;
   return true;
 }
+/* ADV16-1: profile id IS identity in this store —
+ * credRef is cred:<id>, selection is selectedProfileId,
+ * the vault sweep keys on id — so two entries with one
+ * non-empty id are one profile twice, never two
+ * profiles. First occurrence wins (the store copy; an
+ * adopted registry member is that same object/id).
+ * Identity dedupe too: a legacy id-less profile adopted
+ * as a member is the same object in both lists.
+ * Distinct id-less profiles are never collapsed —
+ * nothing proves they are the same profile. */
+function dedupeProfilesById(list) {
+  const seenIds = new Set(), seenRefs = new Set(), out = [];
+  for (const p of (list || [])) {
+    if (!p) continue;
+    if (seenRefs.has(p)) continue;
+    if (p.id && seenIds.has(p.id)) continue;
+    seenRefs.add(p);
+    if (p.id) seenIds.add(p.id);
+    out.push(p);
+  }
+  return out;
+}
 async function syncSubsProfilesToStore() {
   const S = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
   if (!S || typeof S.allSubscriptions !== 'function' || typeof S.profilesOf !== 'function') return 0;
@@ -830,8 +886,18 @@ async function syncSubsProfilesToStore() {
   const registryIds = new Set(registrySubs.map((s) => s && s.id));
   const storeSubIds = new Set((store.subscriptions || [])
     .filter(Boolean).map((x) => x.id));
-  const keep = oldProfiles.filter((p) => !p.subId ||
-    (storeSubIds.has(p.subId) && !registryIds.has(p.subId)));
+  /* ADV16-1: a group-only profile (!subId, group ===
+   * a registry sub's name — legacy shape or a manual
+   * group named DarkPX/Ermao) is adopted by
+   * hydrateFromStore as that sub's member. On a failed
+   * fetch the member survives, so the !subId keep
+   * clause AND the member push below each carried it:
+   * +1 copy per failed Update-all, persisted,
+   * self-amplifying after restart. Dedupe keep by id
+   * (also heals copies already persisted) and exclude
+   * member ids already kept. */
+  const keep = dedupeProfilesById(oldProfiles.filter((p) => !p.subId ||
+    (storeSubIds.has(p.subId) && !registryIds.has(p.subId))));
   /* ADV14-2: a non-built-in registry sub with no store
    * record was Removed (or never adopted) — syncing it
    * re-added profiles + credentials and the quota loop
@@ -843,11 +909,18 @@ async function syncSubsProfilesToStore() {
   const syncableSub = (sub) => !!sub.builtin ||
     (store.subscriptions || []).some(x => x && x.id === sub.id);
   let added = 0;
+  const keptIds = new Set(keep.filter((p) => p.id).map((p) => p.id));
+  const keptRefs = new Set(keep);
   for (const sub of registrySubs) {
     if (!syncableSub(sub)) continue;
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
-    for (const p of fresh) keep.push(p);
-    added += fresh.length;
+    for (const p of fresh) {
+      if (!p || keptRefs.has(p) || (p.id && keptIds.has(p.id))) continue; // ADV16-1
+      keptRefs.add(p);
+      if (p.id) keptIds.add(p.id);
+      keep.push(p);
+      added++;
+    }
   }
   store.profiles = keep;
   let reselected = false;
@@ -1289,7 +1362,13 @@ async function importSubscription(url, existing) {
     // vault entries are deleted with them.
     const removed = (store.profiles || []).filter(p => p.subId ? p.subId === sub.id : p.group === url);
     store.profiles = (store.profiles || []).filter(p => p.subId ? p.subId !== sub.id : p.group !== url);
-    for (const p of removed) await deleteProfileCredentials(p.id);
+    /* ADV16-1 sibling: a same-id copy outside this
+     * subscription (duplicate-id store) keeps its
+     * credential — delete only ids no longer live. */
+    for (const p of removed) {
+      if (p.id && (store.profiles || []).some(x => x && x.id === p.id)) continue;
+      await deleteProfileCredentials(p.id);
+    }
     carryTrafficCounters(profiles, removed); // BUILD 2062 (H-1): counters survive the refetch
     /* ADV13-1 sibling: the credential-delete loop above
      * is another await window — a delete landing there
@@ -1383,7 +1462,11 @@ async function syncOneSubToStore(subId) {
   carryTrafficCounters(fresh, old); // H-1
   const selBefore = selectedProfile();
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
-  store.profiles = (store.profiles || []).filter(x => !(x && x.subId === subId)).concat(fresh);
+  /* ADV16-1 sibling: same dedupe — a group-only profile
+   * adopted as this sub's member survives the subId
+   * filter above and must not be concatenated again. */
+  store.profiles = dedupeProfilesById(
+    (store.profiles || []).filter(x => !(x && x.subId === subId)).concat(fresh));
   if (selKey) {
     const same = store.profiles.find(x => profileIdentityKey(x) === selKey);
     if (same && same.id !== store.selectedProfileId) {
@@ -1392,7 +1475,15 @@ async function syncOneSubToStore(subId) {
     }
   }
   await persistProfiles(); // NEW-1 vault split; M-R10 persist before delete
-  if (old.length) await deleteManyProfileCredentials(old.map(x => x.id));
+  /* ADV16-1 sibling (ADV15-1 shape): only ids no longer
+   * live after the persist lose their credential — an
+   * old member id that survived (adopted group-only
+   * copy kept above, or a same-id fresh member) must
+   * not be stripped by the bulk delete. */
+  const liveIds = new Set((store.profiles || []).map(x => x && x.id));
+  const droppedIds = [...new Set(old
+    .filter(x => x.id && !liveIds.has(x.id)).map(x => x.id))];
+  if (droppedIds.length) await deleteManyProfileCredentials(droppedIds);
   /* BUILD 2064 (L-2): quota from the auto-update fetch. */
   const grp = (typeof S.subscriptionGroups === 'function')
     ? (S.subscriptionGroups() || []).find(g => g.id === subId) : null;
@@ -2274,7 +2365,9 @@ async function paintV2raySubs() {
   const groups = (S.subscriptionGroups() || []).map((g) => {
     if ((g.profiles || []).length) return g;
     const rec = persistedSubs.find((s) => s && s.id === g.id) || persistedSubs.find((s) => s && s.name === g.name) || null;
-    const mine = persistedProfiles.filter((p) => p && (p.subId === g.id || (!p.subId && p.group === g.name)));
+    /* ADV16-1: same adoption shape as hydrate — a
+     * duplicate-id store must not paint/count twice. */
+    const mine = dedupeProfilesById(persistedProfiles.filter((p) => p && (p.subId === g.id || (!p.subId && p.group === g.name))));
     if (!mine.length) return g;
     const rows = mine.map((p) => ({
       id: p.id, name: p.name, protocol: p.protocol, security: p.security,
@@ -8045,13 +8138,8 @@ function buildServerRow(p) {
         } },
       { label: 'Delete', fn: async () => {
           if (!(await emberConfirm('Delete "' + p.name + '"?'))) return;
-          store.profiles = (store.profiles || []).filter(x => x.id !== p.id);
-          await deleteProfileCredentials(p.id);
-          if (store.selectedProfileId === p.id) {
-            store.selectedProfileId = store.profiles.length ? store.profiles[0].id : null;
-            await storeSet('selectedProfileId', store.selectedProfileId);
-          }
-          await persistProfiles(); renderServersPage();
+          await removeOneProfile(p); // ADV16-1: one occurrence only
+          renderServersPage();
         } },
     ]);
   };
@@ -8174,7 +8262,12 @@ function subscriptionMenuItems(g) {
             typeof regS.removeSubscription === 'function') {
           try { regS.removeSubscription(subId); } catch {}
         }
-        for (const pr of removed) await deleteProfileCredentials(pr.id);
+        /* ADV16-1 sibling: same-id copy outside this
+         * subscription keeps its credential. */
+        for (const pr of removed) {
+          if (pr.id && (store.profiles || []).some(x => x && x.id === pr.id)) continue;
+          await deleteProfileCredentials(pr.id);
+        }
         /* BUILD 2062 FIX (review R2-W4): the raw secretsDelete
          * calls below used to leave stale suburl:/suburlfb:
          * entries in the vaultedValues change cache — a later

@@ -433,7 +433,10 @@ $stubSuites = @(
     # BUILD 2067 TA/TB: adversarial round-15 Update-all
     # preservation + prepare-yield locks.
     'build2067-ta-stub-test.cjs',
-    'build2067-tb-stub-test.cjs'
+    'build2067-tb-stub-test.cjs',
+    # BUILD 2067 UA: adversarial round-16 group-only
+    # adopted-profile duplication locks.
+    'build2067-ua-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

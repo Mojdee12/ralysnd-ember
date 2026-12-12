@@ -1777,7 +1777,7 @@ function loadSubs(stub) {
             pickSubscriptionQuota: (g, r) => ({ quota: (g && g.quota) || (r && r.quota) || null, source: 'group' }) }, // F2 L-b
         };
         vm.createContext(ctx);
-        vm.runInContext(paintSrc, ctx);
+        vm.runInContext(fixFn('dedupeProfilesById') + '\n' + paintSrc, ctx); // ADV16-1
         return { ctx, mount };
       };
       const mkProfiles = (subId, group, n, ping) => Array.from({ length: n }, (_, i) => ({

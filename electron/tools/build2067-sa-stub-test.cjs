@@ -242,19 +242,24 @@ function makeWorld(src, opts) {
     const recAt = menu.indexOf(
       'store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);');
     const loopAt = menu.indexOf(
-      'for (const pr of removed) await deleteProfileCredentials(pr.id);');
+      'for (const pr of removed) {'); // ADV16-1 live-copy guard inside
     ok(recAt >= 0 && loopAt > recAt &&
        menu.includes('try { regS.removeSubscription(subId); } catch {}'),
       'SA-0a Remove: record filtered before credential loop, registry remove wired');
     ok((appSrc.match(/if \(!syncableSub\(sub\)\) continue;/g) || [])
         .length === 2,
       'SA-0b syncSubsProfilesToStore membership check in profile + quota loops');
-    const delAt = appSrc.indexOf(
-      "store.profiles = (store.profiles || []).filter(x => x.id !== p.id);");
-    const delCredAt = appSrc.indexOf(
+    /* ADV16-1: Delete is removeOneProfile — one
+     * occurrence spliced synchronously before its
+     * credential await (pin updated to the new shape). */
+    const delFn = sliceOf(appSrc, 'async function removeOneProfile(p)',
+      '/* BUILD 2062 (B-3) FIX-ROUND-1 (C-1): boot');
+    const delAt = delFn.indexOf('list.splice(idx, 1);');
+    const delCredAt = delFn.indexOf(
       'await deleteProfileCredentials(p.id);', delAt);
-    ok(delAt >= 0 && delCredAt > delAt,
-      'SA-0c audit: profile Delete filters synchronously before its credential await');
+    ok(delAt >= 0 && delCredAt > delAt &&
+       appSrc.includes('await removeOneProfile(p);'),
+      'SA-0c audit: profile Delete splices synchronously before its credential await');
   }
 
   /* SA-1 ADV14-1 exact: import fetch held before Remove,
@@ -496,9 +501,9 @@ function makeWorld(src, opts) {
   {
     const mutated = appSrc
       .replace('        store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);\n', '')
-      .replace('        for (const pr of removed) await deleteProfileCredentials(pr.id);',
-        '        for (const pr of removed) await deleteProfileCredentials(pr.id);\n' +
-        '        store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);');
+      .replace("        await vaultDeleteMany(['suburl:' + subId, 'suburlfb:' + subId]).catch(() => {});",
+        '        store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);\n' +
+        "        await vaultDeleteMany(['suburl:' + subId, 'suburlfb:' + subId]).catch(() => {});");
     ok(mutated !== appSrc, 'SA-10a harness: record-last mutation applied');
     const W = makeWorld(mutated, { holdFetch: true, holdDeleteCred: true });
     const a = subRec('a');
