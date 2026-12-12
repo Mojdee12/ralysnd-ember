@@ -1723,7 +1723,9 @@ async function partB() {
     const funnelEnd42 = appSrc42.indexOf('/* ---------- note/error bar', funnelStart42);
     ok(funnelStart42 > 0 && funnelEnd42 > funnelStart42,
       'L2067-R42 harness: real funnel region located in app.js');
-    const funnelRegion42 = appSrc42.slice(funnelStart42, funnelEnd42);
+    const wordOfFace42 = appSrc42.slice(appSrc42.indexOf('function wordOfFace'),
+      appSrc42.indexOf('\n', appSrc42.indexOf('function wordOfFace')));
+    const funnelRegion42 = wordOfFace42 + '\n' + appSrc42.slice(funnelStart42, funnelEnd42);
     const makeFunnel42 = (region) => {
       const notices = { notes: [], errors: [], dialogs: [] };
       const CTRLS = { lantern: lan };

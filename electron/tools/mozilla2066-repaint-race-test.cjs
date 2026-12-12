@@ -1015,7 +1015,8 @@ async function pingInFlight(src) {
   }
   /* BUILD 2067 ADV2-1: toggleConnect claims a funnel
    * attempt token — prepend the real helpers. */
-  const toggleSrc = extractFn('let toggleAttemptSeq', '/* BUILD 2049 (Item 4, D-2)') +
+  const toggleSrc = extractFn('function wordOfFace', '\n') +
+    extractFn('let toggleAttemptSeq', '/* BUILD 2049 (Item 4, D-2)') +
     extractFn('async function toggleConnect(engine)', '/* ---------- note/error bar');
   {
     const h = toggleHarness(toggleSrc);
