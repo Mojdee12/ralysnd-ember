@@ -950,24 +950,18 @@ class MozillaArmanController {
     }
   }
 
-  // Sort: recommended first, then by measured delay (answered first), errors
-  // last, then name. (Old mozillaLocationPing / sortMozillaLocationsByPing.)
+  // Sort (BUILD 2065, arman servers_page.dart _countries verbatim):
+  // answered by delay ascending, every unanswered location (failed
+  // included) after them, ties by name. The REC place is excluded
+  // by the caller, exactly as arman excludes it from countries.
   static sortLocations(locations) {
     const list = Array.isArray(locations) ? [...locations] : [];
-    const rank = (loc) => {
-      const ms = loc && typeof loc.ping_ms === 'number' ? loc.ping_ms : -1;
-      if (ms > 0) return 0;
-      if (loc && loc.ping_error) return 2;
-      return 1;
-    };
+    const delay = (loc) => (loc && typeof loc.ping_ms === 'number' && loc.ping_ms > 0 ? loc.ping_ms : (1 << 30));
     list.sort((a, b) => {
-      if (a.recommended && !b.recommended) return -1;
-      if (b.recommended && !a.recommended) return 1;
-      const ra = rank(a);
-      const rb = rank(b);
-      if (ra !== rb) return ra - rb;
-      if (ra === 0) return (a.ping_ms || 0) - (b.ping_ms || 0);
-      return String(a.name || a.code || '').localeCompare(String(b.name || b.code || ''));
+      const da = delay(a);
+      const db = delay(b);
+      if (da !== db) return da - db;
+      return String((a && (a.name || a.code)) || '').localeCompare(String((b && (b.name || b.code)) || ''));
     });
     return list;
   }

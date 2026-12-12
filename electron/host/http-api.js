@@ -548,6 +548,15 @@ function createHttpApi(deps) {
     { method: 'POST', pattern: ['api', 'mozilla', 'cancel-signin'], run: (c) => mozillaTypedRoute((api) => api.cancelSignIn(mozBody(c).id)) },
     { method: 'POST', pattern: ['api', 'mozilla', 'login-link'], run: () => mozillaTypedRoute((api) => api.loginLink()) },
     { method: 'POST', pattern: ['api', 'mozilla', 'locations'], run: () => mozillaTypedRoute((api) => api.locations()) },
+    /* BUILD 2065 (arman servers_page _load): the chosen country
+     * (proxy.country) for the Recommended/Fastest/country choice
+     * rows. ONLY that field crosses to the renderer — the raw
+     * config can carry relay secrets (privacy law). */
+    { method: 'POST', pattern: ['api', 'mozilla', 'settings'], run: () => mozillaTypedRoute(async (api) => {
+      const config = await api.settings();
+      const country = config && config.proxy && typeof config.proxy.country === 'string' ? config.proxy.country : '';
+      return { proxy: { country } };
+    }) },
     { method: 'POST', pattern: ['api', 'mozilla', 'set-location'], run: (c) => mozillaTypedRoute((api) => api.setLocation(mozBody(c).country)) },
     { method: 'POST', pattern: ['api', 'mozilla', 'prepare-bootstrap'], run: (c) => mozillaTypedRoute((api) => api.prepareBootstrap(mozBody(c))) },
     { method: 'POST', pattern: ['api', 'mozilla', 'save-bootstrap-relay'], run: (c) => mozillaTypedRoute((api) => api.saveBootstrapRelay(mozBody(c).url, mozBody(c).key)) },

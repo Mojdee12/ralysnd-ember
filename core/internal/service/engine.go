@@ -492,6 +492,15 @@ func (d *Daemon) refreshLocations(cfg config.Config) []serverlist.Country {
 	ctx, cancel := context.WithTimeout(context.Background(), proxy.APIRequestTimeout)
 	countries, err := serverlist.Fetch(ctx)
 	cancel()
+	// Build 2065 (mobile 2183): keep the last fetch failure for
+	// GET /api/locations; a successful fetch clears it.
+	d.mu.Lock()
+	if err == nil {
+		d.locationsErr = ""
+	} else {
+		d.locationsErr = err.Error()
+	}
+	d.mu.Unlock()
 	if err == nil && len(countries) > 0 {
 		if err := serverlist.SaveCache(d.paths.ServerList, countries); err != nil {
 			logx.Warn("saving the server list failed err=%s", logx.Err(err))

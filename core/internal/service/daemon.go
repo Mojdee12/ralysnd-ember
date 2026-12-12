@@ -209,7 +209,13 @@ type Daemon struct {
 	engine         *proxyEngine
 	state          engineState
 	countries      []serverlist.Country
-	locationsMu    sync.Mutex
+	// locationsErr is why the last server-list fetch failed ("" when
+	// it worked): build 2065 surfaces it in GET /api/locations like
+	// mobile build 2183, so the failure is visible where the list
+	// is shown instead of journal-only. A stale saved list still
+	// shows when one exists. Guarded by mu.
+	locationsErr string
+	locationsMu  sync.Mutex
 	exit           *proxy.ExitProbeResult
 	lastTest       *proxy.ConnectionTestResult
 	dashboard      *dashboardServer

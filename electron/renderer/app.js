@@ -4006,263 +4006,233 @@ function paintMozillaSignInVerify() {
     } catch (e) { paintMozillaError(e); showSvcError(e); }
   };
 }
-/* The in-app Mozilla Locations panel (BUILD 2048E): the
- * server/country list is fetched from the core API and rendered
- * HERE (country -> city/server rows), never in the core's web
- * dashboard. Ping on a row measures through the core API
- * (CTRLS.mozilla.pingLocations — the old host's mechanism) and
- * the rows then stand fastest-first, failed last, each showing
- * its measured ms or the core's failure words. Tapping a row
- * picks that location through the core API
- * (CTRLS.mozilla.setLocation — POST /api/location {country}),
- * exactly as the old host's panel did; the ring's own connect
- * then runs it and earns Connected by its existing proofs. */
-/* BUILD 2056 (adversarial round 2, L6): the ping single-flight
- * flag lives at MODULE scope, shared by every
- * paintMozillaLocations painter instance. It used to live in
- * the painter's own closure, so a repaint mid-run (a streamed
- * result, a screen revisit) built a NEW panel closure whose
- * flag read false — a click on the new panel's chip started a
- * SECOND concurrent ping POST, and the old run's finally then
- * cleared the new panel's busy state. One flag for the whole
- * module: any painter's run refuses every painter's chips,
- * and only the run that set it clears it. */
+/* BUILD 2065 (Mozilla full copy — armanlife servers_page.dart
+ * _load/_test/_choose, Ember face only): opening the list loads
+ * locations + the chosen country, then AUTO-measures when an
+ * account exists and the last measurement is missing or older
+ * than 10 minutes (fresh:false — slow locations keep their last
+ * figure). The Test delay button measures everything
+ * (fresh:true) and becomes Stop while a run is live. Runs are
+ * single-flight by run-id: a new run supersedes the old one and
+ * its late records are dropped (the bridge stream has no abort
+ * handle; the core serialises measurements under its ping lock).
+ * Recommended (country '') and Fastest (country 'fastest') are
+ * choice rows above the countries, exactly as arman; choosing
+ * the already-chosen row or while a choice is saving is a no-op.
+ * The ping gate is arman's: an account must exist. There is NO
+ * forced bootstrap prepare before ping (that was the 2064 PC
+ * failure: list, no ping, then a bootstrap error) — the core's
+ * offPass acquires the Guardian pass itself; the NON-forced
+ * prepareIfNeeded still runs first so a configured donor
+ * prepares through the frozen bootstrap handoff, while donor
+ * 'off' or a fresh pass proceeds straight to the measurement. */
 let mozillaPingInFlight = false;
-async function paintMozillaLocations() {
+let mozillaPingRunId = 0;
+let mozillaChosenCountry = '';
+let mozillaChooseBusy = null;
+const MOZILLA_PING_STALE_MS = 10 * 60 * 1000; // arman _pingStale
+async function paintMozillaLocations(opts) {
   if (currentScreen !== 'mozilla') return;
   const rowsHost = document.querySelector('#mozilla-servers-live') || document.querySelector('#app .rows') || document.querySelector('#app .cards');
   if (!rowsHost) return;
   let panel = document.getElementById('mozilla-locations');
   if (!panel) {
     panel = document.createElement('div');
-    /* BUILD 2054 (F1): NOT a .krow any more. As a .krow the
-     * panel was one flex row whose third child was the whole
-     * location list at width:100% — the note was squeezed to
-     * a one-word-per-line column and the Ping chip clipped
-     * (the owner's 2053 photo). The panel is a block with its
-     * own head row; the list takes its own full-width line
-     * (app.css .mozilla-locations-panel). */
     panel.className = 'mozilla-locations-panel';
     panel.id = 'mozilla-locations';
     rowsHost.appendChild(panel);
   }
-  /* BUILD 2055 (WS1): the whole-ping failure line's text —
-   * kept OUTSIDE paintRows so a streamed repaint cannot wipe
-   * it; runPing sets it on failure and clears it at the start
-   * of the next run. */
   let pingErrorText = '';
-  /* BUILD 2055 (W6): per-PANEL single-flight for runPing. The
-   * flag lives HERE, in the paintMozillaLocations scope — not
-   * inside paintRows, whose closures are rebuilt on every
-   * streamed repaint — so a Ping-all run and a per-row Ping run
-   * can never overlap: two live runs would each merge into
-   * their own `current` array and repaint over each other.
-   * BUILD 2056 (WS-A, A1) supersedes the W6 refusal half: the
-   * 2055 panel had no busy affordance and a refused tap was
-   * simply ignored — on the owner's PC that read as a dead
-   * button (2055-pingall-diagnosis). A run now paints its
-   * in-flight state on the chips (see setPingBusy + the
-   * pingInFlight-aware chip labels in paintRows) and a refused
-   * tap paints a visible note in the panel, never silence.
-   * BUILD 2056 (adversarial round 2, L6) supersedes the W6
-   * placement: the flag is now the MODULE-scope
-   * mozillaPingInFlight (declared above paintMozillaLocations)
-   * — a repaint mid-run builds a new painter closure, and a
-   * per-closure flag let the new panel start a second run
-   * while the old run's finally cleared its busy state. The
-   * alias below keeps every painter body reading the ONE
-   * shared flag: every `mozillaPingInFlight` read/write in
-   * this painter body below is that one module flag. */
-  const paintRows = locations => {
-    /* The list this paint stands on: runPing merges streamed
-     * records into it (by code) and repaints as each lands. */
-    const current = (locations || []).slice();
-    const sorted = window.EmberControllers.sortMozillaLocationsByPing(current);
-    panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
-      '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; Ping on a row measures real delay through the core.</div></div></div>' +
-      '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
-      '<div class="mozilla-location-rows">' +
-      sorted.map(loc => {
-        const p = window.EmberControllers.mozillaLocationPing(loc);
-        /* BUILD 2055 (WS1, D3): a failed location paints its
-         * REASON (the core's own error words, truncated sane),
-         * never the bare word "Failed" alone. */
-        const reason = p.error.length > 90 ? p.error.slice(0, 87) + '\u2026' : p.error;
-        const right = p.ms > 0 ? p.ms + ' ms' : (p.error ? 'Failed \u2014 ' + reason : '—');
-        return '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
-          '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + '</div>' +
-          '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + (loc.recommended ? ' · Recommended' : '') + '</div></div>' +
-          '<div class="val">' + esc(right) + ' <span class="mozilla-ping-one' + (mozillaPingInFlight ? ' mozilla-ping-busy' : '') + '" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">' + (mozillaPingInFlight ? 'Pinging\u2026' : 'Ping') + '</span></div></div>';
-      }).join('') + '</div>';
-    /* BUILD 2054 (F1): the sign-in gate for the per-row Ping
-     * chips. Ping is gated behind
-     * sign-in (contract §7): the core measures through a
-     * Guardian pass and fails with no accounts at all — say
-     * so in-app before calling. BUILD 2048J (L2):
-     * core-UNREACHABLE and NO-ACCOUNT are two different
-     * failures with two different messages — the pre-fix gate
-     * swallowed the status error and misreported an
-     * unreachable core as "sign in first". */
-    const pingGate = async () => {
-      let st = null, coreErr = null;
-      try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
-      if (coreErr) {
-        throw new Error('The Mozilla core is unreachable — ping cannot run until the core answers: ' + (coreErr.message || coreErr));
-      }
-      const counts = (st && st.accounts) || {};
-      if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
-        throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
-      }
-      /* BUILD 2056 (WS-A, A2): pass freshness — the check the
-       * 2055 diagnosis convicted this gate of skipping. The
-       * pre-2056 gate checked only that an account exists, so
-       * with a stale pass the core's offPass discovered it
-       * alone — a direct-only Guardian acquire under the
-       * 2-minute renew budget, in a panel with no busy state.
-       * Now the gate consults the ONE shared freshness
-       * predicate (controllers.js mozillaPassFreshEnough, via
-       * the controller's passFreshEnough) on the status it
-       * already fetched: fresh ⇒ run as before. NOT fresh ⇒
-       * route through the SAME bootstrap handoff connect uses
-       * FIRST (prepareIfNeeded, forced so the no-donor state
-       * names itself instead of proceeding): it starts a
-       * configured donor itself and confirms via passReady.
-       * A 'failed' verdict throws its message VERBATIM —
-       * runPing paints it in the panel and NO ping POST is
-       * issued; 'proceed' runs the ping on the pass the
-       * prepare just confirmed. */
-      if (!CTRLS.mozilla.passFreshEnough(st && st.pass_expires_at, Date.now())) {
-        const verdict = await CTRLS.mozilla.prepareIfNeeded({ force: true });
-        if (!verdict || verdict.verdict !== 'proceed') {
-          throw new Error((verdict && verdict.message) ||
-            'The stored Guardian pass is not fresh and the bootstrap prepare did not confirm one — ping did not run.');
-        }
-      }
-    };
-    /* BUILD 2056 (WS-A, A1): the busy affordance. While a run
-     * is in flight every per-row chip reads "Pinging…" and
-     * carries .mozilla-ping-busy. paintRows
-     * renders the same state from mozillaPingInFlight, so streamed
-     * repaints keep it; this helper flips the LIVE elements
-     * at run start/settle without waiting for a repaint. */
-    const setPingBusy = busy => {
-      panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
-        chip.textContent = busy ? 'Pinging\u2026' : 'Ping';
-        if (busy) chip.classList.add('mozilla-ping-busy'); else chip.classList.remove('mozilla-ping-busy');
-      });
-    };
-    const runPing = async codes => {
-      /* BUILD 2055 (W6): single-flight — a second invocation
-       * while a run is in flight is refused outright; the
-       * in-flight run continues untouched. The per-row chips
-       * funnel through here, so the guard lives here. */
-      if (mozillaPingInFlight) {
-        /* BUILD 2056 (WS-A, A1): a refused tap is NAMED, never
-         * silent — the owner's 2055 verdict was that the
-         * button "does nothing". The note paints the panel's
-         * persistent line directly (not pingErrorText): the
-         * in-flight run's own repaints replace it as results
-         * land, and its settle leaves the line as the run
-         * itself left it. */
-        const noteEl = panel.querySelector('.mozilla-ping-error');
-        if (noteEl) {
-          noteEl.textContent = 'A ping run is already in progress \u2014 wait for it to finish.';
-          noteEl.style.display = '';
-        }
-        return;
-      }
-      mozillaPingInFlight = true;
-      /* BUILD 2056 (WS-A, A1): the busy state paints at run
-       * START — before the gate and the core's pass
-       * resolution, the exact window that was silent in 2055. */
-      setPingBusy(true);
-      try {
-      /* BUILD 2055 (WS1): a new run clears the previous run's
-       * failure line first — in the variable (so repaints
-       * keep it cleared) and in the live element. */
-      pingErrorText = '';
-      const staleErr = panel.querySelector('.mozilla-ping-error');
-      if (staleErr) { staleErr.textContent = ''; staleErr.style.display = 'none'; }
-      try {
-        await pingGate();
-        /* Each streamed record merges into the CURRENT list
-         * (matched by code; the stream record's `error` is
-         * stored as the GET shape's ping_error too) and the
-         * rows repaint IMMEDIATELY — a row shows its ms or
-         * its failure as its own result lands, not at the
-         * end of the run. Unreported locations keep their
-         * previous/"—" state. */
-        await CTRLS.mozilla.pingLocations(codes, rec => {
-          if (!rec || !rec.code) return;
-          const merged = { ping_ms: rec.ping_ms, ping_error: rec.error || '', error: rec.error || '' };
-          const idx = current.findIndex(l => l && l.code === rec.code);
-          if (idx >= 0) current[idx] = { ...current[idx], ...merged };
-          else current.push({ ...rec, ...merged });
-          paintRows(current);
-        });
-      } catch (e) {
-        /* Whole-ping failure (e.g. the 409 pass-state refusal):
-         * a PERSISTENT line inside the locations panel carries
-         * the error verbatim — in addition to the caller's
-         * banner. Rows are NEVER reset: results already
-         * painted stay painted. */
-        pingErrorText = String((e && e.message) || e);
-        const errEl = panel.querySelector('.mozilla-ping-error');
-        if (errEl) { errEl.textContent = pingErrorText; errEl.style.display = ''; }
-        else paintRows(current);
-        throw e;
-      }
-      // Display comes from a fresh GET /api/locations (the
-      // core merges the measurement into the list it serves).
-      const fresh = await CTRLS.mozilla.locations();
-      paintRows((fresh && fresh.locations) || []);
-      } finally {
-        /* W6: the flight ends only when the run has FULLY
-         * settled (stream + authoritative refresh, or the
-         * rethrown failure) — never mid-run. BUILD 2056
-         * (A1): the busy state ends with it, on the live
-         * elements (the final repaint above still rendered
-         * with the flight flag set). */
-        mozillaPingInFlight = false;
-        setPingBusy(false);
-      }
-    };
-    /* BUILD 2054 (F1): per-location ping — the same gate and
-     * the same core call with ONE code; the row's own click
-     * stays the location pick, so the chip stops propagation. */
-    panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
-      chip.onclick = async ev => {
-        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-        try { await runPing([chip.dataset.code].filter(Boolean)); }
-        catch (e) { paintMozillaError(e); showSvcError(e); }
-      };
-    });
-    panel.querySelectorAll('.mozilla-location-row').forEach(row => {
-      row.style.cursor = 'pointer';
-      row.onclick = async () => {
-        try {
-          /* BUILD 2048J (M5): a pick while Connected restarts
-           * the core proxy — the controller drops the word to
-           * Connecting and re-proves before Connected stands
-           * again; the note says which shape actually happened. */
-          const wasConnected = isConnectedWord(engineState.get('mozilla'));
-          await CTRLS.mozilla.setLocation(row.dataset.code || '');
-          showSvcNote(wasConnected
-            ? 'Mozilla location set to ' + (row.dataset.code || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
-            : 'Mozilla location set to ' + (row.dataset.code || 'recommended') + ' — connect from the ring to run it.');
-        } catch (e) { paintMozillaError(e); showSvcError(e); }
-      };
-    });
+  let fetchErrorText = '';
+  let summaryText = '';
+  let pingedAtMs = null;
+  let pending = new Set();
+  let doneCount = 0;
+  let totalCount = 0;
+  let current = [];
+  const isRec = loc => String((loc && loc.code) || '').toUpperCase() === 'REC';
+  const delayText = loc => {
+    const p = window.EmberControllers.mozillaLocationPing(loc);
+    if (pending.has(String(loc.code || '').toUpperCase())) return 'Testing…';
+    if (p.ms > 0) return p.ms + ' ms';
+    if (p.error) {
+      const reason = p.error.length > 90 ? p.error.slice(0, 87) + '…' : p.error;
+      return 'No answer — ' + reason;
+    }
+    return '—';
   };
+  const agoText = () => {
+    if (summaryText) return summaryText;
+    if (!pingedAtMs) return '';
+    const mins = Math.max(0, Math.round((Date.now() - pingedAtMs) / 60000));
+    return 'Tested ' + (mins < 1 ? 'just now' : mins + ' min ago') + '.';
+  };
+  const paintRows = () => {
+    const rec = current.find(isRec) || null;
+    const countries = window.EmberControllers.sortMozillaLocationsByPing(current.filter(l => !isRec(l)));
+    const chosen = String(mozillaChosenCountry || '').toLowerCase();
+    const choiceRow = (country, title, sub, loc) =>
+      '<div class="krow mozilla-location-row mozilla-choice-row" data-country="' + esc(country) + '">' +
+      '<div class="t"><div class="nm">' + esc(title) + (chosen === country.toLowerCase() ? ' ●' : '') + '</div>' +
+      '<div class="ds">' + esc(sub) + '</div></div>' +
+      '<div class="val">' + esc(loc ? delayText(loc) : '') + '</div></div>';
+    const progress = mozillaPingInFlight
+      ? '<div class="ds mozilla-ping-progress">' + (totalCount > 0 ? 'Testing delay ' + doneCount + '/' + totalCount + '…' : 'Testing delay…') + '</div>'
+      : (agoText() ? '<div class="ds mozilla-ping-progress">' + esc(agoText()) + '</div>' : '');
+    panel.innerHTML = '<div class="mozilla-locations-head"><div class="t"><div class="nm">Mozilla Locations</div>' +
+      '<div class="ds mozilla-locations-note">Loaded in the app from the Mozilla core. Tap a location to choose it; delay is measured through the core.</div></div>' +
+      '<span class="chipbtn o mozilla-test-delay" data-ember-wired="1">' + (mozillaPingInFlight ? 'Stop' : 'Test delay') + '</span></div>' +
+      '<div class="mozilla-ping-error"' + (pingErrorText ? '' : ' style="display:none"') + '>' + esc(pingErrorText) + '</div>' +
+      (fetchErrorText ? '<div class="mozilla-ping-error">' + esc(fetchErrorText) + '</div>' : '') +
+      progress +
+      '<div class="mozilla-location-rows">' +
+      choiceRow('', 'Recommended', 'Mozilla picks the location for you', rec) +
+      choiceRow('fastest', 'Fastest', 'The lowest measured delay', null) +
+      countries.map(loc =>
+        '<div class="krow mozilla-location-row" data-code="' + esc(loc.code || '') + '">' +
+        '<div class="t"><div class="nm">' + esc(loc.city || loc.name || loc.code || '') + (chosen === String(loc.code || '').toLowerCase() ? ' ●' : '') + '</div>' +
+        '<div class="ds">' + esc(loc.name || '') + (loc.server ? ' · ' + esc(loc.server) : '') + '</div></div>' +
+        '<div class="val">' + esc(delayText(loc)) + ' <span class="mozilla-ping-one" data-ember-wired="1" data-code="' + esc(loc.code || '') + '">Ping</span></div></div>'
+      ).join('') + '</div>';
+    wirePanel();
+  };
+  const pingGate = async () => {
+    let st = null, coreErr = null;
+    try { st = await CTRLS.mozilla.guardianStatus(); } catch (e) { coreErr = e; }
+    if (coreErr) {
+      throw new Error('The Mozilla core is unreachable — ping cannot run until the core answers: ' + (coreErr.message || coreErr));
+    }
+    const counts = (st && st.accounts) || {};
+    if (!st || (!st.active_account && !(Number(counts.total) > 0))) {
+      throw new Error('Sign in first — the Mozilla core cannot ping locations without an account (it measures through a Guardian pass).');
+    }
+    /* Non-forced prepare (delta2049 shape): donor off or fresh
+     * pass proceeds at once; a configured donor with a stale
+     * pass prepares through the bootstrap handoff first. A
+     * failed verdict is painted verbatim and no ping POST is
+     * issued; the core's own offPass is the pass acquirer. */
+    const verdict = await CTRLS.mozilla.prepareIfNeeded();
+    if (verdict && verdict.verdict === 'failed') {
+      throw new Error(verdict.message || 'The Guardian pass prepare did not confirm a pass — ping did not run.');
+    }
+    if (verdict && verdict.verdict === 'cancelled') {
+      throw new Error('Ping cancelled.');
+    }
+  };
+  const runPing = async (codes, fresh) => {
+    const runId = ++mozillaPingRunId;
+    mozillaPingInFlight = true;
+    pingErrorText = '';
+    summaryText = '';
+    pending = new Set((codes || []).map(c => String(c).toUpperCase()));
+    doneCount = 0;
+    totalCount = 0;
+    paintRows();
+    try {
+      await pingGate();
+      if (runId !== mozillaPingRunId) return;
+      totalCount = pending.size;
+      paintRows();
+      await CTRLS.mozilla.pingLocations(codes, rec => {
+        if (runId !== mozillaPingRunId || !rec || !rec.code) return;
+        const merged = { ping_ms: rec.ping_ms, ping_error: rec.error || '', error: rec.error || '' };
+        const idx = current.findIndex(l => l && String(l.code).toUpperCase() === String(rec.code).toUpperCase());
+        if (idx >= 0) current[idx] = { ...current[idx], ...merged };
+        else current.push({ ...rec, ...merged });
+        pending.delete(String(rec.code).toUpperCase());
+        doneCount++;
+        paintRows();
+      }, { fresh });
+      if (runId !== mozillaPingRunId) return;
+      const freshList = await CTRLS.mozilla.locations();
+      if (runId !== mozillaPingRunId) return;
+      current = (freshList && freshList.locations) || current;
+      pingedAtMs = freshList && freshList.pinged_at ? Date.parse(freshList.pinged_at) || Date.now() : Date.now();
+      const answered = current.filter(l => window.EmberControllers.mozillaLocationPing(l).ms > 0).length;
+      summaryText = answered + ' of ' + current.length + ' locations answered.';
+    } catch (e) {
+      if (runId !== mozillaPingRunId) return;
+      pingErrorText = String((e && e.message) || e);
+      paintRows();
+      throw e;
+    } finally {
+      if (runId === mozillaPingRunId) {
+        mozillaPingInFlight = false;
+        pending = new Set();
+        if (currentScreen === 'mozilla' && document.getElementById('mozilla-locations') === panel) paintRows();
+      }
+    }
+  };
+  const stopPing = () => {
+    mozillaPingRunId++;
+    mozillaPingInFlight = false;
+    pending = new Set();
+    paintRows();
+  };
+  const choose = async country => {
+    if (mozillaChooseBusy !== null) return;
+    if (String(mozillaChosenCountry || '').toLowerCase() === String(country).toLowerCase()) return;
+    mozillaChooseBusy = country;
+    try {
+      const wasConnected = isConnectedWord(engineState.get('mozilla'));
+      await CTRLS.mozilla.setLocation(country);
+      mozillaChosenCountry = country;
+      showSvcNote(wasConnected
+        ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
+        : 'Mozilla location set to ' + (country || 'recommended') + ' — connect from the ring to run it.');
+      paintRows();
+    } catch (e) { paintMozillaError(e); showSvcError(e); }
+    finally { mozillaChooseBusy = null; }
+  };
+  function wirePanel() {
+    const testBtn = panel.querySelector('.mozilla-test-delay');
+    if (testBtn) testBtn.onclick = () => {
+      if (mozillaPingInFlight) { stopPing(); return; }
+      runPing(current.map(l => l.code).filter(Boolean), true)
+        .catch(e => { paintMozillaError(e); showSvcError(e); });
+    };
+    panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
+      chip.onclick = ev => {
+        if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
+        runPing([chip.dataset.code].filter(Boolean), true)
+          .catch(e => { paintMozillaError(e); showSvcError(e); });
+      };
+    });
+    panel.querySelectorAll('.mozilla-choice-row').forEach(row => {
+      row.style.cursor = 'pointer';
+      row.onclick = () => choose(row.dataset.country || '');
+    });
+    panel.querySelectorAll('.mozilla-location-row:not(.mozilla-choice-row)').forEach(row => {
+      row.style.cursor = 'pointer';
+      row.onclick = () => choose(row.dataset.code || '');
+    });
+  }
   try {
     const list = await CTRLS.mozilla.locations();
-    const locations = (list && list.locations) || [];
-    if (!locations.length) {
+    current = (list && list.locations) || [];
+    fetchErrorText = (list && list.fetch_error) || '';
+    pingedAtMs = list && list.pinged_at ? Date.parse(list.pinged_at) || null : null;
+    mozillaChosenCountry = await CTRLS.mozilla.settingsCountry();
+    if (!current.length) {
       panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
         '<div class="ds">The core reports no locations yet — sign in first, then this list loads in the app.</div></div>';
       return;
     }
-    paintRows(locations);
+    paintRows();
+    /* Arman _load auto-test: signed in and the figures are
+     * missing or stale → measure at once, fresh:false. A header
+     * Test press (opts.freshTest) measures fresh regardless. */
+    let noAccounts = false;
+    try {
+      const st = await CTRLS.mozilla.guardianStatus();
+      const counts = (st && st.accounts) || {};
+      noAccounts = !!st && !st.active_account && !(Number(counts.total) > 0);
+    } catch { noAccounts = false; }
+    const stale = !pingedAtMs || (Date.now() - pingedAtMs) > MOZILLA_PING_STALE_MS;
+    if (!noAccounts && (stale || (opts && opts.freshTest))) {
+      runPing(current.map(l => l.code).filter(Boolean), !!(opts && opts.freshTest))
+        .catch(e => { paintMozillaError(e); });
+    }
   } catch (e) {
     panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
       '<div class="ds">The core did not answer: ' + esc(e.message || String(e)) + '</div></div>';
@@ -7156,7 +7126,7 @@ function wireControls() {
    * dead button (contract T23). */
   document.querySelectorAll('[data-action="refresh-status"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => render(); });
   document.querySelectorAll('[data-action="choose-server"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { location.hash = '#/servers'; }; });
-  document.querySelectorAll('[data-action="mozilla-refresh-pings"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { paintMozillaLocations().catch(e => showSvcError(e)); }; });
+  document.querySelectorAll('[data-action="mozilla-refresh-pings"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { paintMozillaLocations({ freshTest: true }).catch(e => showSvcError(e)); }; });
   document.querySelectorAll('[data-action="guardian-test"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { guardianTest().catch(e => showSvcError(e)); }; });
   document.querySelectorAll('[data-action="reset-defaults"]').forEach(b => { b.style.cursor = 'pointer'; b.onclick = () => { resetSettings().catch(e => showSvcError(e)); }; });
   if (currentScreen === 'account') wireAccountPage();

@@ -2054,20 +2054,19 @@ function mozillaLocationPing(loc) {
   if (!loc) return { ms: 0, error: '' };
   return { ms: Number(loc.ping_ms) || 0, error: String(loc.ping_error || loc.error || '') };
 }
-/* The old host's display sort after a ping run (models_more.dart
- * sortedLocationsByPing): measured fastest-first, then
- * unmeasured, failed last; stable; display only. */
+/* BUILD 2065 (Mozilla full copy): arman's display sort verbatim
+ * (servers_page.dart _countries): answered fastest-first, every
+ * unanswered location (unmeasured OR failed — arman does not rank
+ * failed below unmeasured) after them, ties by name. Display only;
+ * the caller excludes the REC place from the country list. */
 function sortMozillaLocationsByPing(locations) {
-  const rank = l => { const p = mozillaLocationPing(l); return p.ms > 0 ? 0 : (p.error ? 2 : 1); };
-  return (locations || []).map((l, i) => [l, i]).sort((a, b) => {
-    const ra = rank(a[0]), rb = rank(b[0]);
-    if (ra !== rb) return ra - rb;
-    if (ra === 0) {
-      const byPing = mozillaLocationPing(a[0]).ms - mozillaLocationPing(b[0]).ms;
-      if (byPing !== 0) return byPing;
-    }
-    return a[1] - b[1];
-  }).map(d => d[0]);
+  const delay = l => { const ms = mozillaLocationPing(l).ms; return ms > 0 ? ms : (1 << 30); };
+  const name = l => String((l && (l.name || l.code)) || '');
+  return (locations || []).slice().sort((a, b) => {
+    const da = delay(a), db = delay(b);
+    if (da !== db) return da - db;
+    return name(a).localeCompare(name(b));
+  });
 }
 
 /* BUILD 2060 (engine phase): MozillaController is now a thin
@@ -2221,6 +2220,7 @@ class MozillaController extends ProcEngine {
       cancelSignIn: (id) => call('cancel-signin', { id }),
       loginLink: () => call('login-link'),
       locations: () => call('locations'),
+      settings: () => call('settings'),
       setLocation: (country) => call('set-location', { country }),
       prepareBootstrap: (body) => call('prepare-bootstrap', body),
       saveBootstrapRelay: (url, key) => call('save-bootstrap-relay', { url, key }),
@@ -2862,6 +2862,22 @@ class MozillaController extends ProcEngine {
    * {locations:[{code,name,city,server,recommended,ping_ms?,
    * ping_error?}], pinged_at}. */
   async locations() { return this._arman().locations(); }
+  /* BUILD 2065 (arman servers_page _load): the chosen country from
+   * the core settings (proxy.country: '' recommended, 'fastest', or
+   * a code). The host route returns ONLY that field — the raw
+   * config can carry relay secrets and never reaches the renderer
+   * (privacy law). Unknown/unreadable → '' (arman's default). */
+  async settingsCountry() {
+    try {
+      const s = await this._apiBridgeSettings();
+      const c = s && s.proxy && typeof s.proxy.country === 'string' ? s.proxy.country : '';
+      return c;
+    } catch { return ''; }
+  }
+  async _apiBridgeSettings() {
+    if (!this._api) this._arman();
+    return this._api.settings();
+  }
   /* In-app ping via the core API (core_api.dart pingLocations —
    * the core measures the real delay through each location; the
    * answer can take up to two minutes, so the bridge is given
@@ -2876,15 +2892,16 @@ class MozillaController extends ProcEngine {
    * batch fallback when the stream fails before any line).
    * Deliberately NOT the inner controller's pingLocations
    * (object args, {status:'done'} result, no batch fallback). */
-  async pingLocations(codes, onPing) {
-    /* BUILD 2059 (Phase 3, Mozilla): an explicit ping measures
-     * every location, also those slow lately (fresh: true —
-     * upstream handleLocationPing reads Fresh + Stream, as
-     * arman's core_api.dart sends {codes, fresh, stream:true}
-     * for explicit pings). The batch fallback below is the
-     * non-streaming shape, so it carries fresh without stream. */
-    const body = { codes: codes || [], fresh: true, stream: true };
-    const batchBody = { codes: codes || [], fresh: true };
+  async pingLocations(codes, onPing, opts) {
+    /* BUILD 2065 (arman servers_page _test): fresh is the caller's
+     * word — a test the page starts by itself (auto on open) sends
+     * fresh:false so slow locations keep their last figure; a
+     * button press sends fresh:true and measures every location.
+     * Default stays fresh:true (the explicit-ping shape T9 pins).
+     * The batch fallback is the non-streaming shape, same fresh. */
+    const fresh = !opts || opts.fresh !== false;
+    const body = { codes: codes || [], fresh, stream: true };
+    const batchBody = { codes: codes || [], fresh };
     let done = null;
     let measured = 0;
     let r;

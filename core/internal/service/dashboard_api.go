@@ -587,9 +587,13 @@ type locationView struct {
 func (s *dashboardServer) handleLocations(w http.ResponseWriter, r *http.Request) {
 	s.d.mu.Lock()
 	countries := s.d.countries
+	fetchErr := s.d.locationsErr
 	s.d.mu.Unlock()
 	if len(countries) == 0 {
 		countries = s.d.refreshLocations(s.d.config())
+		s.d.mu.Lock()
+		fetchErr = s.d.locationsErr
+		s.d.mu.Unlock()
 	}
 	seen := make(map[string]bool)
 	var out []locationView
@@ -617,7 +621,7 @@ func (s *dashboardServer) handleLocations(w http.ResponseWriter, r *http.Request
 			out[i].PingMS, out[i].PingError = p.PingMS, p.Error
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"locations": out, "pinged_at": pingedAt, "firefox_version": s.d.knownFirefoxVersion()})
+	writeJSON(w, http.StatusOK, map[string]any{"locations": out, "pinged_at": pingedAt, "firefox_version": s.d.knownFirefoxVersion(), "fetch_error": fetchErr})
 }
 
 // handleLocationPing measures every location's latency; the result is
