@@ -968,12 +968,12 @@ function loadSubs(stub) {
     // that prints the body and exits (args like 'disarm' ignored).
     const preload = path.join(h3tmp, 'fake-preload.cjs');
     fs.writeFileSync(preload, 'eval(process.env.EMBER_FAKE_BODY || ""); process.exit(process.exitCode || 0);\n');
-    const mkFake = (name, body) => {
-      const f = path.join(h3tmp, name.replace(/\.js$/, '') + (process.platform === 'win32' ? '.exe' : ''));
-      fs.copyFileSync(process.execPath, f);
-      try { fs.chmodSync(f, 0o755); } catch {}
-      return { path: f, body };
-    };
+    // One shared node copy for every fake (body rides the env) —
+    // per-fake copies of a ~100 MB binary fill small tmpfs mounts.
+    const fakeExe = path.join(h3tmp, 'fake-helper' + (process.platform === 'win32' ? '.exe' : ''));
+    fs.copyFileSync(process.execPath, fakeExe);
+    try { fs.chmodSync(fakeExe, 0o755); } catch {}
+    const mkFake = (name, body) => ({ path: fakeExe, body });
     const withFake = (exe, fn) => {
       const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
       process.env.NODE_OPTIONS = '--require ' + preload.replace(/\\/g, '/'); // NODE_OPTIONS eats backslashes on Windows
@@ -1030,12 +1030,12 @@ function loadSubs(stub) {
   try {
     const preload = path.join(h7tmp, 'fake-preload.cjs');
     fs.writeFileSync(preload, 'eval(process.env.EMBER_FAKE_BODY || ""); process.exit(process.exitCode || 0);\n');
-    const mkFake = (name, body) => {
-      const f = path.join(h7tmp, name.replace(/\.js$/, '') + (process.platform === 'win32' ? '.exe' : ''));
-      fs.copyFileSync(process.execPath, f);
-      try { fs.chmodSync(f, 0o755); } catch {}
-      return { path: f, body };
-    };
+    // One shared node copy for every fake (body rides the env) —
+    // per-fake copies of a ~100 MB binary fill small tmpfs mounts.
+    const fakeExe = path.join(h7tmp, 'fake-helper' + (process.platform === 'win32' ? '.exe' : ''));
+    fs.copyFileSync(process.execPath, fakeExe);
+    try { fs.chmodSync(fakeExe, 0o755); } catch {}
+    const mkFake = (name, body) => ({ path: fakeExe, body });
     const withFake = (exe, fn) => {
       const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
       process.env.NODE_OPTIONS = '--require ' + preload.replace(/\\/g, '/'); // NODE_OPTIONS eats backslashes on Windows
