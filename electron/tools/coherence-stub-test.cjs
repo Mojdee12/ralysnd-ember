@@ -119,6 +119,9 @@ const R = {}; // results filled by the driver inside the eval scope
   async function storeSet(k, v) { persistCalls.push([k, v]); return true; }
   const engineOf = s => (ENGINES.includes(s) ? s : (s === 'home' || s === 'home-connected' ? store.selectedEngine : null));
   const sessionStartByEngine = {}; // module-level in app.js (Home SESSION clock)
+  let v2rayAttemptProfile = null; let trafficSession = null; // ADV11-1
+  const selectedProfile = () => null;
+  const isInFlightWord = (w) => ['starting','connecting','registering','reconnecting','stopping'].includes(String(w||'').trim().toLowerCase());
   const refreshCounts = { rail: 0, bar: 0 };
   function refreshRailStates() { refreshCounts.rail++; }
   function refreshConnectBar() { refreshCounts.bar++; }

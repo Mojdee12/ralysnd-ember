@@ -991,6 +991,8 @@ async function pingInFlight(src) {
       } },
       engineState: new Map([['mozilla', 'Idle']]),
       selectedProfileFor: () => null, selectedProfile: () => null,
+      connectedProfileFor: () => null, v2rayAttemptProfile: null, // ADV11-1
+      clearV2rayAttemptProfile: () => {},
       shellLog: () => {},
       isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
       isInFlightWord: w => ['connecting', 'starting', 'registering', 'stopping']
@@ -1074,7 +1076,7 @@ async function pingInFlight(src) {
       engineState: new Map([['mozilla', 'Idle']]),
       isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
       isInFlightWord: () => false,
-      selectedProfileFor: () => null,
+      selectedProfileFor: () => null, connectedProfileFor: () => null, // ADV11-1
       ENGINE_LABEL: { mozilla: 'Mozilla' },
       mozillaSigningOut: false,
     };

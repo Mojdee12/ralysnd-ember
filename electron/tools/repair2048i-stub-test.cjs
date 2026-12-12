@@ -295,6 +295,8 @@ async function part2(EC) {
     let currentScreen = 'servers';
     let serversFilter = 'all', serversQuery = '';
     let trafficSession = null;
+    let v2rayAttemptProfile = null; // ADV11-1
+    const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
     let logsSource = 'all';
     let pendingCardScroll = null;
     let svcInstalling = false, svcStickyNote = '', svcStickyError = null;
@@ -1071,8 +1073,8 @@ function part4() {
     'P4 F-17 lock: the row kebab Connect item flips to Disconnect for the live profile');
   const helperSlice = sliceOf(appSrc, 'function liveProfileSession(p)', 'function wireServersPage');
   ok(helperSlice.includes('CTRLS.singbox') && helperSlice.includes('isConnectedWord(engineState.get(face))')
-    && helperSlice.includes('selectedProfileFor(face)'),
-    'P4 F-17 lock: liveProfileSession checks the sing-box owner, the connected word, and face selection');
+    && helperSlice.includes('connectedProfileFor(face)'),
+    'P4 F-17 lock: liveProfileSession checks the sing-box owner, the connected word, and session identity (ADV11-1)');
 }
 
 (async () => {

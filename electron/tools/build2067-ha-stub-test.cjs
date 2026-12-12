@@ -564,6 +564,12 @@ const firstIdxAfter = (method, idx) =>
       const shellLog = () => {};
       const resolveFromRealState = async () => null;
       let trafficSession = null;
+      let v2rayAttemptProfile = null; // ADV11-1 stamp
+      const clearV2rayAttemptProfile = (t) => {
+        if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+      };
+      const connectedProfileFor = () => null;
+      const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
       let v2rayHopActive = false;
       const BYEDPI = { stopForHop: async () => {} };
       const endTrafficSession = async () => { trafficSession = null; };
@@ -1163,6 +1169,12 @@ const firstIdxAfter = (method, idx) =>
       const BYEDPI = { stopForHop: async () => {}, startForHop: async () => {} };
       let v2rayHopActive = false;
       let trafficSession = null;
+      let v2rayAttemptProfile = null; // ADV11-1 stamp
+      const clearV2rayAttemptProfile = (t) => {
+        if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+      };
+      const connectedProfileFor = () => null;
+      const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
       const endTrafficSession = async () => { trafficSession = null; };
       const showEmergencyAlternatives = () => {};
       const userFacingFailureText = () => '';
@@ -2745,6 +2757,12 @@ const firstIdxAfter = (method, idx) =>
         const BYEDPI = { startForHop: async () => {}, stopForHop: async () => {}, socksPort: 20864 };
         let v2rayHopActive = false;
         let trafficSession = null;
+        let v2rayAttemptProfile = null; // ADV11-1 stamp
+        const clearV2rayAttemptProfile = (t) => {
+          if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+        };
+        const connectedProfileFor = () => null;
+        const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
         /* ADV10-4 (OB): donor reads the v2ray word too
          * (pre-controller toggle window) — Idle stub keeps
          * MA-7 shapes at their pre-OB meaning. */
@@ -2855,6 +2873,12 @@ const firstIdxAfter = (method, idx) =>
         const BYEDPI = { stopForHop: async () => {}, startForHop: async () => {} };
         let v2rayHopActive = false;
         let trafficSession = null;
+        let v2rayAttemptProfile = null; // ADV11-1 stamp
+        const clearV2rayAttemptProfile = (t) => {
+          if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null;
+        };
+        const connectedProfileFor = () => null;
+        const wordOfFace = (f) => f === 'singbox' ? 'v2ray' : f; // OA re-pin
         const endTrafficSession = async () => { trafficSession = null; };
         const showEmergencyAlternatives = () => {};
         const userFacingFailureText = () => '';

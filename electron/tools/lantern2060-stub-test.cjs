@@ -1743,6 +1743,9 @@ async function partB() {
         notices.dialogs.push(String((err && err.message) || err));
       const refreshRailStates = () => {}; const refreshConnectBar = () => {};
       const selectedProfileFor = () => null; const selectedProfile = () => null;
+      const connectedProfileFor = () => null; // ADV11-1
+      let v2rayAttemptProfile = null;
+      const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
       const settingGet = () => undefined;
       const killSwitchUserDisconnected = async () => {};
       const mozillaSigningOut = false;
@@ -1953,6 +1956,9 @@ async function partB() {
       const newClashSecret = () => 'stub-secret';
       const secretsGet = async () => null;
       let trafficSession = null;
+      let v2rayAttemptProfile = null; // ADV11-1
+      const clearV2rayAttemptProfile = (t) => { if (v2rayAttemptProfile && v2rayAttemptProfile.token === t) v2rayAttemptProfile = null; };
+      const connectedProfileFor = () => null;
       let v2rayHopActive = false;
       let funnelApi = null;
       eval(endFn + '\n' + ksFn43 + '\n' + region + // eslint-disable-line no-eval
