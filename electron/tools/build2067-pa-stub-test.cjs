@@ -126,6 +126,7 @@ function makeWorld(opts) {
     settingGet: () => false,
     mozillaAccountState: 'unknown',
     mozillaSigningOut: false,
+    mozillaConnectFlight: null, // RB re-pin (ADV13-2 bootstrap predicate)
     apiPost: async () => ({}),
     proofVerifiedAt: () => null,
     verifiedAgoText: () => '—',

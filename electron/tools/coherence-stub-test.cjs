@@ -99,6 +99,11 @@ check('no adoption logic on disconnect paths inside the listener (no other selec
 /* ================= behavioural harness =================
  * Eval the REAL extracted chunks in one scope with stubs. */
 const isConnChunk = sliceOf(ctrlSrc, 'function isConnectedWord(word) {', '}') + '}';
+/* RB re-pin (ADV13-2): the listener's adoption guard calls
+ * the real mozillaBootstrapAttempt — extract it too; the
+ * harness flight is null, so genuine adoption is exact. */
+const bootstrapChunk = sliceOf(src, 'function mozillaBootstrapAttempt()',
+  'function homeWordEngine()');
 check('extracted the real isConnectedWord from controllers.js', isConnChunk.includes("=== 'connected'"));
 check('extracted the real listener registration', listenerChunk.trimEnd().endsWith('});'));
 
@@ -120,6 +125,7 @@ const R = {}; // results filled by the driver inside the eval scope
   const engineOf = s => (ENGINES.includes(s) ? s : (s === 'home' || s === 'home-connected' ? store.selectedEngine : null));
   const sessionStartByEngine = {}; // module-level in app.js (Home SESSION clock)
   let v2rayAttemptProfile = null; let trafficSession = null; // ADV11-1
+  let mozillaConnectFlight = null; // RB re-pin (ADV13-2)
   const selectedProfile = () => null;
   const isInFlightWord = (w) => ['starting','connecting','registering','reconnecting','stopping'].includes(String(w||'').trim().toLowerCase());
   const refreshCounts = { rail: 0, bar: 0 };
@@ -188,7 +194,7 @@ const R = {}; // results filled by the driver inside the eval scope
     R.heroOnSettings = subEl.innerHTML;
     R.listenerCount = listeners.length;
   `;
-  eval(isConnChunk + '\n' + heroChunk + '\n' + listenerChunk + '\n' + driver);
+  eval(isConnChunk + '\n' + bootstrapChunk + '\n' + heroChunk + '\n' + listenerChunk + '\n' + driver);
 })();
 
 check('harness: exactly one listener was registered by the extracted code', R.listenerCount === 1);
