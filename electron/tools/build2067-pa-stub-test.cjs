@@ -176,7 +176,7 @@ function makeWorld(opts) {
   /* QA re-pin (ADV12-1/3): rail live derivation is the
    * shared liveWordEngine(); adopted stamp is the ternary
    * identity/unknown-marker assignment. */
-  ok(appSrc.includes('const liveEng = liveWordEngine();') &&
+  ok(appSrc.includes('const liveEng = prepareYield || liveWordEngine();') &&
      appSrc.includes('return ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;') &&
      appSrc.includes("exitIp = eng === 'v2ray'") &&
      appSrc.includes('? { profileId: sel.id, token: {} }'),
@@ -396,7 +396,7 @@ function makeWorld(opts) {
       'PA-9c (MUTATION) stale session shadows attempt — PA-3 bites');
 
     const mutC = railChunk.replace(
-      'const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home',
+      'const liveEng = prepareYield || liveWordEngine(); // ADV12-1: one live derivation, rail + Home',
       'const liveEng = engineOf(currentScreen) || selectedWordEngine();');
     ok(mutC !== railChunk, 'PA-9d mutation applied (screen engine rail)');
     const W3 = makeWorld({ railChunk: mutC,

@@ -641,7 +641,41 @@ function mozillaBootstrapAttempt() {
     String(engineState.get('mozilla') || '').trim().toLowerCase() !== 'failed' &&
     String(engineState.get('v2ray') || '').trim().toLowerCase() !== 'failed');
 }
+/* BUILD 2067 fix ADV15-2 (adversarial round-15 Low):
+ * the Prepare-now/ping-gate donor window outranked a
+ * THIRD live engine — Lantern Connected, Mozilla Idle,
+ * donor token standing: Home/tab/route derived Mozilla
+ * PREPARING and the rail headlined Mozilla, hiding the
+ * live Lantern tunnel and its Home Disconnect for the
+ * whole prepare window (donor wait bound 60 s +
+ * prepare). The prepare derivation now yields to a
+ * Connected non-v2ray/non-mozilla engine: it is the
+ * live trust fact and its Disconnect stays reachable;
+ * the donor stays secondary (nav dot/tag, Mozilla
+ * page's own Preparing paint) and the token/adoption
+ * guard stand untouched. Connect-flight semantics are
+ * preserved exactly: Mozilla Connecting/Starting/
+ * Registering/Reconnecting/Stopping beside Lantern +
+ * donor still derives Mozilla (route click cancels
+ * the attempt the user started, ADV13-2), and Mozilla
+ * Connected still names its own session with the
+ * donor secondary (SB-2f). Only the Idle prepare
+ * window — no Mozilla attempt, no Mozilla session —
+ * yields, and only to a Connected third engine: a
+ * merely Connecting Lantern does not preempt the
+ * prepare paint, and donor-only prepare (no third
+ * engine live) is unchanged (ADV14-3). */
+function bootstrapPrepareYieldEngine() {
+  if (!mozillaBootstrapAttempt()) return null;
+  const mozillaWord = engineState.get('mozilla');
+  if (isConnectedWord(mozillaWord) ||
+      isInFlightWord(mozillaWord)) return null;
+  return ENGINES.find(e => e !== 'v2ray' && e !== 'mozilla' &&
+    isConnectedWord(engineState.get(e))) || null;
+}
 function homeWordEngine() {
+  const prepareYield = bootstrapPrepareYieldEngine(); // ADV15-2
+  if (prepareYield) return prepareYield;
   if (mozillaBootstrapAttempt()) return 'mozilla'; // ADV13-2
   const live = liveWordEngine();
   if (live) return live;
@@ -1956,8 +1990,6 @@ function refreshRailStates() {
    * engine (navigating to another engine page while a
    * tunnel is up renamed CONNECTED's sub-line to that
    * engine + the selected profile). */
-  const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home
-  const live = !!liveEng;
   /* ADV13-2 + ADV14-3: during the bootstrap donor
    * window the rail names Mozilla, never the donor
    * as the headline and never a false CONNECTED
@@ -1967,8 +1999,18 @@ function refreshRailStates() {
    * only when Mozilla itself is), the donor stays
    * visible secondarily in the sub-line and its nav
    * dot/tag, and the protection word below still
-   * reads the live fact. */
-  const bootstrap = mozillaBootstrapAttempt();
+   * reads the live fact. ADV15-2: the Idle prepare
+   * window yields the headline to a Connected third
+   * engine (Lantern) — CONNECTED + its session sub,
+   * never PREPARING Mozilla over the live tunnel and
+   * never the donor's profile even when v2ray is the
+   * selected engine (liveWordEngine's selected-wins
+   * would name the donor). Connect flight / Stopping
+   * / Mozilla Connected keep the Mozilla headline. */
+  const prepareYield = bootstrapPrepareYieldEngine();
+  const liveEng = prepareYield || liveWordEngine(); // ADV12-1: one live derivation, rail + Home
+  const live = !!liveEng;
+  const bootstrap = mozillaBootstrapAttempt() && !prepareYield;
   const mozillaWord = String(engineState.get('mozilla') || '')
     .trim().toLowerCase();
   const bootstrapStopping = bootstrap && mozillaWord === 'stopping';

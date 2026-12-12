@@ -272,7 +272,7 @@ const settle = async (p) => {
 (async () => {
   /* ---- QA-0 source locks ---- */
   ok(appSrc.includes("if (screen === 'home' || screen === 'home-connected') return homeWordEngine();") &&
-     appSrc.includes('const liveEng = liveWordEngine();') &&
+     appSrc.includes('const liveEng = prepareYield || liveWordEngine();') &&
      appSrc.includes('const sel = homeWordEngine();') &&
      appSrc.includes('toggleConnect(engineOf(currentScreen) || homeWordEngine())'),
     'QA-0a Home/tab chrome/route click/rail share live derivation');
