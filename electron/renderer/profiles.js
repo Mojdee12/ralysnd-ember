@@ -1949,7 +1949,20 @@ function domainTokenMatchesHost(tok, host) {
     return host === d || host.endsWith('.' + d);
   }
   if (tok.startsWith('regexp:')) {
-    try { return new RegExp(tok.slice(7)).test(host); } catch { return false; }
+    /* BUILD 2065 (R-1): the core's RE2 honours inline flag
+     * groups — regexp:(?i)\.[a-z]{2}$ is the all-ccTLD
+     * shape — but JS RegExp throws on (?i), so the matcher
+     * read it as matching nothing and the custom-config
+     * path built it. Translate (?ims) groups (and RE2
+     * (?P<name>) groups) to JS flags; applying a mid-pattern
+     * flag to the whole pattern only over-matches probes,
+     * which is fail-closed for a direct rule. */
+    let pat = tok.slice(7), flags = '';
+    pat = pat.replace(/\(\?([imsU]+)(?:-[imsU]+)?\)/g, (_, f) => {
+      for (const c of f) if ('ims'.includes(c) && !flags.includes(c)) flags += c;
+      return '';
+    }).replace(/\(\?P</g, '(?<');
+    try { return new RegExp(pat, flags).test(host); } catch { return false; }
   }
   return host.includes(tok.toLowerCase()); // raw bare token = Xray keyword semantics
 }
@@ -1965,40 +1978,83 @@ function domainTokensCoverAll(tokens) {
    * hostname matched (single-label intranet names aside) —
    * the same near-catch-all bar keyword:<1 char> already had. */
   if (dotted.every(matches)) return true;
-  /* BUILD 2064 (FV-3): tighten the recorded finite-probe
-   * threshold as far as honestly possible. A sole direct
-   * regexp:\.[a-z]{2,5}$ / {2,3}$ and wide TLD enumerations
-   * were accepted because a few long-TLD probes missed.
-   * Two semantic bars now apply, either is near-catch-all:
+  /* BUILD 2064 (FV-3) + BUILD 2065 (R-1): semantic bars
+   * beyond the probe fractions above, any one is
+   * near-catch-all:
    *  (a) >= 3/4 of dotted probes matched (the probe set
    *      spans ccTLD/gTLD/long-TLD space; legit multi-country
    *      rules like domain:ir+domain:cn match a small
    *      fraction, and a named geosite category matches
    *      none by construction);
-   *  (b) every generated host matched for >= 3 distinct TLD
-   *      lengths 2..8 (a TLD-shape regexp like {3,5} covers
-   *      whole lengths whatever letters the TLD uses; a
-   *      specific-domain regexp covers none).
-   * What remains inherent, precisely: token sets covering
-   * < 3/4 of dotted probes AND < 3 whole TLD lengths —
-   * e.g. domain:com/org/net/io enumeration, keyword unions
-   * (.com/.org/.net/.io), regexp:\.[a-z]{2}$ (all ccTLDs),
-   * regexp:\.[a-z]{3}$ — are accepted. They are
-   * editor-visible, plain restore resets customRules
-   * wholesale, and the legit direct-all preset sits beside
-   * them, so none is a silent crafted-backup vector; no
-   * finite probe set distinguishes them from a deliberate
-   * multi-country direct rule. */
+   *  (b) ONE whole TLD length 2..8 covered: for some SLD
+   *      template, every generated TLD spelling of that
+   *      length matched. 2064 required >= 3 lengths, so a
+   *      sole direct regexp:\.[a-z]{2}$ (every ccTLD) and
+   *      {3}$ compiled (R-1). One whole length is already
+   *      a shape class, not a named set: {2} is all ccTLDs,
+   *      {3} all 3-letter TLDs. Legit narrow rules cover no
+   *      length — domain:ir+domain:cn and geosite:cn match
+   *      none of the generated spellings, a specific regexp
+   *      (example.com) matches no template+spelling set.
+   *      Templates span the SLD shapes a TLD-shape regexp
+   *      can anchor on (alpha, digit, www-subdomain,
+   *      co.<cc> second level) with nonsense labels, so
+   *      ^[a-z]+\.[a-z]{2}$, ^www\..*\.[a-z]{2}$ and
+   *      \.co\.[a-z]{2}$ are covered too, while a keyword
+   *      naming a template label is itself the broad shape
+   *      (keyword:node already refused under the 2064 bar);
+   *  (c) TLD enumeration: >= 12 distinct single-label TLD
+   *      suffix tokens (domain:<tld>, keyword:.<tld> /
+   *      keyword:<tld>, bare <tld> on the raw custom path).
+   *      Enumerating 50-250 ccTLDs as domain:xx tokens is
+   *      the {2}$ class spelled out and matched too few
+   *      probes to trip (a). Assessed and KEPT accepted:
+   *      domain:com/org/net/io and the keyword:.com union
+   *      (4 named TLDs — deliberate split routing, every
+   *      ccTLD/long gTLD still proxied, editor-visible),
+   *      and multi-country sets below 12. Reaching
+   *      near-all-web by enumeration needs the major gTLDs
+   *      plus the major ccTLDs, which is > 12 tokens.
+   * What remains inherent, precisely: enumerations below
+   * 12 TLD tokens, a single TLD length > 8 (long-gTLD
+   * shape only), second-level enumerations (domain:co.uk
+   * + domain:co.jp + ...), and regexp shapes anchored on
+   * SLD forms no template carries. They are editor-visible,
+   * plain restore resets customRules wholesale, and the
+   * legit direct-all preset sits beside them, so none is a
+   * silent crafted-backup vector; no finite probe set
+   * distinguishes them from a deliberate split-routing
+   * rule. */
   if (dotted.filter(matches).length * 4 >= dotted.length * 3) return true;
-  let lengthsCovered = 0;
+  const tldSuffixes = new Set();
+  for (const t of tokens) {
+    const tok = String(t).toLowerCase();
+    let label = null;
+    if (tok.startsWith('domain:')) label = tok.slice(7);
+    else if (tok.startsWith('keyword:')) label = tok.slice(8).replace(/^\./, '');
+    else if (!tok.includes(':')) label = tok; // raw bare = suffix after L-7 normalization
+    if (label && /^[a-z]{2,}$/.test(label)) tldSuffixes.add(label);
+    /* The same enumeration spelled as a regexp alternation
+     * anchored at the TLD position: \.(de|uk|...)$ counts
+     * its labels too. A subdomain alternation
+     * (www|mail)\.example\.com does not match this shape. */
+    if (tok.startsWith('regexp:')) {
+      for (const m of tok.matchAll(/\\\.\((?:\?:)?([a-z]{2,}(?:\|[a-z]{2,})+)\)\$/g)) {
+        for (const x of m[1].split('|')) tldSuffixes.add(x);
+      }
+    }
+  }
+  if (tldSuffixes.size >= 12) return true;
+  const sldTemplates = ['kxmprtv', 'node7', 'www.kxmprtv', 'x.co'];
   for (let len = 2; len <= 8; len++) {
     const tlds = ['a'.repeat(len), 'qzxwvuts'.slice(0, len),
-      'mkprtvza'.slice(0, len)];
-    const hosts = [];
-    for (const tld of tlds) hosts.push('node7.' + tld, 'www.node7.' + tld);
-    if (hosts.every(matches)) lengthsCovered++;
+      'mkprtvza'.slice(0, len), 'bdfghjkl'.slice(0, len),
+      'npqrstvw'.slice(0, len)];
+    for (const sld of sldTemplates) {
+      if (tlds.every(tld => matches(sld + '.' + tld))) return true;
+    }
   }
-  return lengthsCovered >= 3;
+  return false;
 }
 function isUniversalDomainToken(tok) { return domainTokensCoverAll([tok]); }
 function isUniversalIpToken(tok) { return ipTokensCoverAll([tok]); }
@@ -2060,7 +2116,7 @@ function validateRoutingRule(r, i) {
   }
   if (balancerTag) validateBalancerTag(balancerTag, label); // RR-3: ember-pool/internal reserved
   const groups = [
-    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword catch-all)' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword/TLD catch-all)' },
     { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
     { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
@@ -2147,7 +2203,7 @@ function validateRawFieldRule(r, i) {
     attrsPresent = true;
   }
   const groups = [
-    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword catch-all)' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword/TLD catch-all)' },
     { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
     { present: source.length > 0, universal: ipTokensCoverAll(source), what: 'every source IP' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
@@ -3901,10 +3957,11 @@ function assertCustomOutboundDialerProxy(raw) {
  * union covering everything refuses by name.
  * Residual (documented precisely, editor-visible): what
  * pooling still cannot see — (i) DOMAIN tiling under the
- * FV-3 probe threshold (TLD enumerations like
- * regexp:\.[a-z]{2}$, domain:com/org/net/io sets): domain
- * coverage is a probe heuristic, not a finite exact set,
- * so pooled domain rules are not unioned; (ii) CROSS-
+ * FV-3/R-1 threshold (below-12 TLD enumerations like
+ * domain:com/org/net/io sets; a sole regexp:\.[a-z]{2}$
+ * now refuses per-rule under R-1): domain coverage is a
+ * probe heuristic, not a finite exact set, so pooled
+ * domain rules are not unioned; (ii) CROSS-
  * dimension tilings outside the network x port grid
  * (IP-half x network, domain-rule + IP-rule covering
  * sniffed vs unsniffed traffic, protocol x port mixes);

@@ -262,11 +262,12 @@ const echDialer = (cfg, tag) => {
   check('FV-3 wide TLD enumeration rejected',
     throws(() => P.compileRoutingRules([{ domain: wideEnum.split(' ')
       .map(x => 'domain:' + x), outboundTag: 'direct' }]), /catch-all/));
-  /* Documented inherent threshold (see profiles.js FV-3):
-   * below 3/4 dotted probes AND below 3 whole TLD lengths. */
+  /* BUILD 2065 (R-1) superseded the 2064 threshold lock:
+   * regexp {2}$ / {3}$ moved to the refused set below.
+   * What stays accepted here is the assessed legit set —
+   * 4 named TLDs (domain and keyword forms), multi-country,
+   * geosite category, specific-domain regexp. */
   const threshold = [
-    { domain: ['regexp:\\.[a-z]{2}$'], outboundTag: 'direct' },
-    { domain: ['regexp:\\.[a-z]{3}$'], outboundTag: 'direct' },
     { domain: ['domain:com', 'domain:org', 'domain:net', 'domain:io'], outboundTag: 'direct' },
     { domain: ['keyword:.com', 'keyword:.org', 'keyword:.net', 'keyword:.io'], outboundTag: 'direct' },
     { domain: ['domain:ir', 'domain:cn'], outboundTag: 'direct' },
@@ -276,6 +277,105 @@ const echDialer = (cfg, tag) => {
   threshold.forEach((rule, i) =>
     check('FV-3 threshold/legit rule ' + (i + 1) + ' still accepted',
       P.compileRoutingRules([rule]).rules.length === 1));
+}
+
+/* ---------- BUILD 2065 R-1: all-ccTLD / TLD-shape / enumeration ----------
+ * Regression lock: a sole direct regexp:\.[a-z]{2}$ (every
+ * ccTLD) compiled under the 2064 >=3-length bar. One whole
+ * TLD length 2..8 covered, or >=12 enumerated single-label
+ * TLD suffix tokens, is now refused by name on the editor,
+ * raw-rule, cross-rule-union and custom-config paths. */
+{
+  const NAMED = /matches every domain \(regexp\/keyword\/TLD catch-all\)/;
+  for (const q of ['{2}', '{3}', '{6}']) {
+    check('R-1 sole direct regexp TLD ' + q + ' rejected named (compile+validate)',
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:\\.[a-z]' + q + '$'], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.validateRoutingRules(
+        [{ domain: ['regexp:\\.[a-z]' + q + '$'], outboundTag: 'direct' }]), NAMED));
+  }
+  for (const [name, rx] of [['alpha-SLD', '^[a-z]+\\.[a-z]{2}$'],
+      ['www-subdomain', '^www\\..*\\.[a-z]{2}$'],
+      ['co.<cc>', '\\.co\\.[a-z]{2}$']]) {
+    check('R-1 sole direct regexp ' + name + ' ccTLD shape rejected',
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED));
+  }
+  check('R-1 raw field sole direct regexp {2} rejected named',
+    throws(() => P.compileRoutingRules(
+      [{ type: 'field', domain: ['regexp:\\.[a-z]{2}$'], outboundTag: 'direct' }]), NAMED));
+  const cc = n => 'de uk nl cn ru br au fr it ca jp es'.split(' ').slice(0, n)
+    .map(x => 'domain:' + x);
+  check('R-1 12-ccTLD enumeration rejected named',
+    throws(() => P.compileRoutingRules([{ domain: cc(12), outboundTag: 'direct' }]), NAMED));
+  check('R-1 50-ccTLD enumeration rejected named',
+    throws(() => P.compileRoutingRules([{ domain: Array.from({ length: 50 },
+      (_, i) => 'domain:' + String.fromCharCode(97 + (i / 26 | 0)) +
+        String.fromCharCode(97 + i % 26)), outboundTag: 'direct' }]), NAMED));
+  check('R-1 12 keyword TLD enumeration rejected named',
+    throws(() => P.compileRoutingRules([{ domain:
+      'com org net io co me tv cc biz info xyz top'.split(' ')
+        .map(x => 'keyword:.' + x), outboundTag: 'direct' }]), NAMED));
+  check('R-1 12-TLD regexp alternation enumeration rejected named',
+    throws(() => P.compileRoutingRules([{ domain:
+      ['regexp:\\.(de|uk|nl|cn|ru|br|au|fr|it|ca|jp|es)$'],
+      outboundTag: 'direct' }]), NAMED));
+  check('R-1 enumeration tiled across two direct rules rejected (union)',
+    throws(() => P.compileRoutingRules([
+      { domain: cc(6), outboundTag: 'direct' },
+      { domain: cc(12).slice(6), outboundTag: 'direct' }]), /catch-all across rules/));
+  /* Custom-config gate rides the same bar. */
+  const custom = dom => ({ inbounds: [], outbounds: [
+      { tag: 'proxy', protocol: 'vless', settings: { address: 'de.example.net',
+        port: 443, id: UUID, encryption: 'none' } },
+      { tag: 'direct', protocol: 'freedom' }],
+    routing: { rules: [
+      { type: 'field', domain: dom, outboundTag: 'direct' },
+      { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } });
+  const buildCustom = dom => P.buildCustomXrayConfig(
+    P.parseCustomJson(JSON.stringify(custom(dom))), { socksPort: 10808 });
+  check('R-1 custom config sole direct regexp {2} refused by name',
+    throws(() => buildCustom(['regexp:\\.[a-z]{2}$']),
+      /matches all traffic and routes it direct/));
+  check('R-1 custom config 12 bare ccTLD enumeration refused by name',
+    throws(() => buildCustom('de uk nl cn ru br au fr it ca jp es'.split(' ')),
+      /matches all traffic and routes it direct/));
+  check('R-1 custom config RE2 (?i) all-ccTLD regexp refused by name',
+    throws(() => buildCustom(['regexp:(?i)\\.[a-z]{2}$']),
+      /matches all traffic and routes it direct/) &&
+    throws(() => buildCustom(['regexp:^(?i)[a-z]+\\.[a-z]{2}$']),
+      /matches all traffic and routes it direct/));
+  /* Negative controls: legit narrow shapes still build. */
+  const legit = [
+    ['domain:ir+cn', ['domain:ir', 'domain:cn']],
+    ['geosite:cn', ['geosite:cn']],
+    ['specific regexp', ['regexp:^.*\\.example\\.com$']],
+    ['specific SLD any ccTLD', ['regexp:^.*\\.example\\.[a-z]{2}$']],
+    ['keyword:example', ['keyword:example']],
+    ['com/org/net/io assessed keep', ['domain:com', 'domain:org', 'domain:net', 'domain:io']],
+    ['keyword union assessed keep', ['keyword:.com', 'keyword:.org', 'keyword:.net', 'keyword:.io']],
+    ['regexp enumeration com/org/net/io', ['regexp:\\.(com|org|net|io)$']],
+    ['subdomain alternation regexp', ['regexp:^(www|mail|api|cdn|ftp|ssh|vpn|dev|test|stage|prod|admin)\\.example\\.com$']],
+    ['11 ccTLD below enumeration bar', cc(11)],
+    ['11 ccTLD + case duplicate not inflated', cc(11).concat(['domain:DE'])],
+    ['second-level co/com enumeration', ['domain:co.uk', 'domain:co.jp', 'domain:com.br', 'domain:com.au']],
+    ['long-TLD shape {9} documented residual', ['regexp:\\.[a-z]{9}$']],
+  ];
+  for (const [name, dom] of legit) {
+    check('R-1 legit narrow still accepted: ' + name,
+      P.compileRoutingRules([{ domain: dom, outboundTag: 'direct' }]).rules.length === 1);
+  }
+  check('R-1 {2} narrowed by port 443 still accepted',
+    P.compileRoutingRules([{ domain: ['regexp:\\.[a-z]{2}$'], port: '443',
+      outboundTag: 'direct' }]).rules.length === 1);
+  check('R-1 union 6+5 ccTLD below bar still accepted',
+    P.compileRoutingRules([
+      { domain: cc(6), outboundTag: 'direct' },
+      { domain: cc(11).slice(6), outboundTag: 'direct' }]).rules.length === 2);
+  check('R-1 custom config domain:ir direct + universal proxy still builds',
+    buildCustom(['domain:ir']).config.routing.rules.length === 2);
+  check('R-1 custom config specific (?i) regexp still builds',
+    buildCustom(['regexp:(?i)^.*\\.example\\.com$']).config.routing.rules.length === 2);
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
