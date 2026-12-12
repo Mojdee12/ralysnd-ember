@@ -1094,7 +1094,10 @@ function loadSubs(stub) {
       return wCtx.__rawResult;
     };
     vm.createContext(wCtx);
-    vm.runInContext('let sysproxyServer = null;\n' + mainSrc.slice(wrapStart, wrapEnd) +
+    /* BUILD 2067 ADV7-1: chain + set-seq + seal declarations
+     * ride along with the extracted wrapper. */
+    vm.runInContext('let sysproxyServer = null; let sysproxyChain = Promise.resolve();' +
+      ' let sysproxySetSeq = 0; let sysproxySealed = false;\n' + mainSrc.slice(wrapStart, wrapEnd) +
       '\nthis.__srv = () => sysproxyServer;\nthis.__run = sysproxyRun;', wCtx);
     wCtx.__rawResult = { enabled: true, server: 'socks=127.0.0.1:10808', ours: true, taken: false, takenBy: '' };
     await vm.runInContext('__run("set", { server: "socks=127.0.0.1:10808" })', wCtx);
@@ -1305,8 +1308,8 @@ function loadSubs(stub) {
         /function secretDeleteMany[\s\S]{0,1200}verifySecretsOnDisk\(Object\.fromEntries\(deleted\.map/.test(mainSrc) && /The vault delete did not verify/.test(mainSrc));
       check('FIX2 R2-W5 secretDelete verifies the delete back and throws on mismatch',
         /function secretDelete\(key\)[\s\S]{0,600}verifySecretsOnDisk\(\{ \[key\]: null \}\)/.test(mainSrc));
-      check('FIX2 R2-W1 sysproxyRun clears the tracker only on ours === false (a resolved ours:true keeps it for the settle)',
-        /if \(\(verb === 'restore' \|\| verb === 'clear'\) && r && r\.ours === false\) sysproxyServer = null;/.test(mainSrc));
+      check('FIX2 R2-W1 sysproxyRun clears the tracker only on ours === false (a resolved ours:true keeps it for the settle; BUILD 2067 ADV7-1 adds the set-seq guard so a restore issued before a newer set cannot clear its tracker)',
+        /if \(\(verb === 'restore' \|\| verb === 'clear'\) && r && r\.ours === false &&\s+sysproxySetSeq === setSeqAtIssue\) sysproxyServer = null;/.test(mainSrc));
     }
     // W-9: corrupt the vault file, then prove no write can wipe it.
     fs.writeFileSync(vaultFile, '{not json');
@@ -2400,6 +2403,10 @@ function loadSubs(stub) {
       settingGet: () => false,
       v2rayLiveSocksPort: () => 10808,
       isConnectedWord: (w) => w === 'Connected',
+      /* BUILD 2067 ADV7-1: the observer rechecks the live
+       * word at chain execution; W-7 drives the Idle restore
+       * door, so the word stays Idle here. */
+      engineState: { get: () => 'Idle' },
       showSvcNote: (m) => { w7Ctx.__notes.push(String(m)); },
       shellLog: (l) => { w7Ctx.__logs.push(String(l)); },
       svc: async (method) => {
@@ -2410,9 +2417,14 @@ function loadSubs(stub) {
         return next;
       },
     });
-    vm.runInContext('let activeSysproxyServer = null;', w7Ctx);
+    /* BUILD 2067 ADV7-1: ownership id + serialized chain
+     * declarations ride along with the extracted observer. */
+    vm.runInContext('let activeSysproxyServer = null; let activeSysproxyId = 0;' +
+      ' let sysproxySeq = 0; let sysproxyChain = Promise.resolve();', w7Ctx);
+    const sysCallFn = fixFn('sysproxyCall');
     const sysFn = fixFn('sysproxyOnWord');
-    if (!sysFn) throw new Error('W-7: could not extract sysproxyOnWord');
+    if (!sysFn || !sysCallFn) throw new Error('W-7: could not extract sysproxyOnWord/sysproxyCall');
+    vm.runInContext(sysCallFn, w7Ctx);
     vm.runInContext(sysFn, w7Ctx);
     const settle = () => new Promise(r => setTimeout(r, 50));
     check('REVIEW W-7 a clean restore is quiet (one call, no note)',

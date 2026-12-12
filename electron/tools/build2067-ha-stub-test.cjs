@@ -40,7 +40,20 @@
  * unconditionally — cancel during the held teardown
  * settled Idle and was overwritten; pick door also
  * rethrew into choose()'s toast; reconnect variant
- * painted Failed over gated Starting). Post-teardown
+ * painted Failed over gated Starting).
+ *
+ * BUILD 2067 fix round LA extends it with round-7 ADV7-1
+ * (Medium: sysproxy word observer unserialized — held set
+ * lands after disconnect leaving a dead system proxy; held
+ * restore removes the reconnect's proxy) and ADV7-2
+ * (Medium: WS-reconnect re-read paints a held stale
+ * Idle/Failed over a reconnected session). Serialized
+ * sysproxy chain + ownership at issue + word recheck at
+ * execution (renderer), serialized helper verbs + tracker
+ * at issue + quit seal (host main.js), EngineState
+ * transition-seq token + one fresh re-read (controllers).
+ * LA-* below: exact held shapes, genuine NEGs, mutations
+ * per mechanism (chain / recheck / seal / seq). Post-teardown
  * _gen.stale recheck before the Failed paint on both
  * doors (+ the pick e.cancelled Idle sibling), settling
  * cancelled when superseded; genuine failure still
@@ -1961,6 +1974,510 @@ const firstIdxAfter = (method, idx) =>
         'KA-11 (ADV6-1 MUTATION) pick-cancelled recheck removed: Idle over gated Starting — proving KA-6 bites',
         'hist=' + hist.join('>'));
       await moz.stop();
+    }
+    /* ---- LA (ADV7-1/ADV7-2): sysproxy serialization +
+     * WS re-read seq token. Real app.js sysproxy block and
+     * real main.js sysproxyRun wrapper extracted verbatim;
+     * real controllers EngineState for the seq. ---- */
+    {
+      const vm = require('vm');
+      const mainSrc = fs.readFileSync(
+        path.join(__dirname, '..', 'main.js'), 'utf8').replace(/\r\n/g, '\n');
+      const sysStart = appSrc.indexOf('let activeSysproxyServer = null;');
+      const sysEnd = appSrc.indexOf('\nfunction lanternSessionOnWord');
+      const sysBlock = appSrc.slice(sysStart, sysEnd);
+      ok(sysStart >= 0 && sysEnd > sysStart &&
+         sysBlock.includes('function sysproxyCall') &&
+         sysBlock.includes('function sysproxyOnWord'),
+        'LA-0 harness: real sysproxy block extractable from app.js');
+      const SERVER = 'socks=127.0.0.1:10808';
+      const makeSysproxy = (block) => {
+        const P = { proxy: null, order: [], notes: [], logs: [],
+          word: 'Idle', tunMode: false, holdSet: null,
+          holdRestore: null, setImpl: null, restoreImpl: null };
+        const ctx = vm.createContext({
+          console,
+          settingGet: () => P.tunMode,
+          v2rayLiveSocksPort: () => 10808,
+          isConnectedWord: (w) => w === 'Connected',
+          engineState: { get: () => P.word },
+          showSvcNote: (m) => P.notes.push(String(m)),
+          shellLog: (l) => P.logs.push(String(l)),
+          svc: async (method, params) => {
+            if (method === 'sysproxy.set') {
+              P.order.push('set');
+              if (P.setImpl) return P.setImpl(params.server);
+              if (P.holdSet) { const h = P.holdSet; P.holdSet = null; await h.promise; }
+              P.proxy = params.server;
+              return { ours: true, taken: false };
+            }
+            if (method === 'sysproxy.restore') {
+              P.order.push('restore');
+              if (P.restoreImpl) return P.restoreImpl(params.server);
+              if (P.holdRestore) { const h = P.holdRestore; P.holdRestore = null; await h.promise; }
+              if (P.proxy === params.server) P.proxy = null;
+              return { ours: false };
+            }
+            throw new Error('unexpected svc ' + method);
+          },
+        });
+        vm.runInContext(block +
+          '\nthis.__active = () => activeSysproxyServer;' +
+          '\nthis.__chain = () => sysproxyChain;', ctx);
+        const word = (w) => { P.word = w; ctx.sysproxyOnWord('v2ray', w); };
+        return { P, ctx, word, drain: () => ctx.__chain() };
+      };
+
+      /* LA-1 ADV7-1 exact: set held -> disconnect Idle ->
+       * restore queues behind the set (not issued, not
+       * dropped) -> set lands -> restore removes it. */
+      {
+        const { P, ctx, word, drain } = makeSysproxy(sysBlock);
+        P.holdSet = deferred();
+        const hold = P.holdSet;
+        word('Connected');
+        await sleep(30);
+        ok(P.order.join(',') === 'set' && ctx.__active() === SERVER,
+          'LA-1a ownership assigned at set issue while the set is held');
+        word('Stopping'); word('Idle');
+        await sleep(30);
+        ok(P.order.join(',') === 'set',
+          'LA-1b disconnect queues the restore behind the held set (not issued concurrently)');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore' && P.proxy === null &&
+           ctx.__active() === null && P.word === 'Idle',
+          'LA-1 (ADV7-1) held set lands, queued restore removes it — no dead system proxy under Idle',
+          'order=' + P.order.join(',') + ' proxy=' + P.proxy);
+      }
+
+      /* LA-2 ADV7-1 reverse: restore held -> reconnect
+       * Connected -> fresh set queues behind the restore ->
+       * restore lands -> set lands, proxy owned by B. */
+      {
+        const { P, word, drain } = makeSysproxy(sysBlock);
+        word('Connected');
+        await drain();
+        P.holdRestore = deferred();
+        const hold = P.holdRestore;
+        word('Idle');
+        await sleep(30);
+        word('Starting'); word('Connected');
+        await sleep(30);
+        ok(P.order.join(',') === 'set,restore' && P.proxy === SERVER,
+          'LA-2a reconnect set queued behind the held restore (not issued concurrently)');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore,set' && P.proxy === SERVER &&
+           P.word === 'Connected',
+          'LA-2 (ADV7-1) held restore lands before the reconnect set — B proxy intact under Connected',
+          'order=' + P.order.join(',') + ' proxy=' + P.proxy);
+        word('Idle');
+        await drain();
+        ok(P.proxy === null, 'LA-2b final disconnect restores, nothing left behind');
+      }
+
+      /* LA-3 ADV7-1 queued-set supersede: restore held, B
+       * Connected queues its set, B disconnects before the
+       * set executes — the word recheck skips the set
+       * entirely; the queued restore is a harmless no-op. */
+      {
+        const { P, word, drain } = makeSysproxy(sysBlock);
+        word('Connected');
+        await drain();
+        P.holdRestore = deferred();
+        const hold = P.holdRestore;
+        word('Idle');
+        await sleep(30);
+        word('Connected');
+        await sleep(30);
+        word('Idle');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore,restore' && P.proxy === null,
+          'LA-3 (ADV7-1) superseded queued set issues nothing (word recheck at execution); proxy restored',
+          'order=' + P.order.join(',') + ' proxy=' + P.proxy);
+      }
+
+      /* LA-4 NEG genuine set failure + taken note. */
+      {
+        const { P, ctx, word, drain } = makeSysproxy(sysBlock);
+        P.setImpl = async () => { throw new Error('helper gone'); };
+        word('Connected');
+        await drain();
+        ok(P.notes.length === 1 && /could not be set/.test(P.notes[0]) &&
+           ctx.__active() === null && P.proxy === null,
+          'LA-4a (ADV7-1 NEG) genuine set failure still warns and clears ownership');
+        word('Idle');
+        await drain();
+        ok(P.order.join(',') === 'set',
+          'LA-4b disconnect after a failed set issues no restore (nothing was set)');
+        const t = makeSysproxy(sysBlock);
+        t.P.setImpl = async (server) => { t.P.proxy = server; return { ours: true, taken: true, takenBy: 'other-app' }; };
+        t.word('Connected');
+        await t.drain();
+        ok(t.P.notes.length === 1 && /another program \(other-app\)/.test(t.P.notes[0]),
+          'LA-4c (ADV7-1 NEG) genuine taken still warns by name');
+      }
+
+      /* LA-5 stale set failure: held set fails after
+       * disconnect — no stale note, queued restore still
+       * runs, nothing left. */
+      {
+        const { P, word, drain } = makeSysproxy(sysBlock);
+        const hold = deferred();
+        P.setImpl = async () => { await hold.promise; throw new Error('helper gone'); };
+        word('Connected');
+        await sleep(30);
+        word('Idle');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore' && P.notes.length === 0 &&
+           P.proxy === null,
+          'LA-5 (ADV7-1) superseded set failure paints no stale note; restore still lands',
+          'order=' + P.order.join(',') + ' notes=' + P.notes.join('|'));
+      }
+
+      /* LA-6 restore retry is one chain link: first restore
+       * throws, retry held, reconnect set queues behind the
+       * whole link — the retry cannot land after B's set. */
+      {
+        const { P, word, drain } = makeSysproxy(sysBlock);
+        word('Connected');
+        await drain();
+        const hold = deferred();
+        let restores = 0;
+        P.restoreImpl = async (server) => {
+          restores++;
+          if (restores === 1) throw new Error('helper timed out');
+          await hold.promise;
+          if (P.proxy === server) P.proxy = null;
+          return { ours: false };
+        };
+        word('Idle');
+        await sleep(50);
+        word('Connected');
+        await sleep(30);
+        ok(P.order.join(',') === 'set,restore,restore',
+          'LA-6a reconnect set queued behind the held restore retry');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore,restore,set' &&
+           P.proxy === SERVER && P.notes.length === 0,
+          'LA-6 (ADV7-1) restore+retry one link: retry lands before B set, B proxy intact, quiet',
+          'order=' + P.order.join(','));
+      }
+
+      /* LA-7 NEG: TUN mode and other engines never drive it. */
+      {
+        const { P, ctx, word, drain } = makeSysproxy(sysBlock);
+        P.tunMode = true;
+        word('Connected');
+        await drain();
+        P.tunMode = false;
+        ctx.sysproxyOnWord('mozilla', 'Connected');
+        ctx.sysproxyOnWord('lantern', 'Connected');
+        await drain();
+        ok(P.order.length === 0 && P.proxy === null,
+          'LA-7 (ADV7-1 NEG) TUN mode / Mozilla / Lantern issue no sysproxy verb');
+      }
+
+      /* LA-8 host half (main.js sysproxyRun): serialized
+       * verbs, tracker at issue, quit seal, set-seq tracker
+       * guard. */
+      const wrapStart = mainSrc.indexOf('async function sysproxyRun(verb, target) {');
+      let wrapEnd = -1;
+      {
+        let depth = 0;
+        for (let k = mainSrc.indexOf('{', wrapStart); k < mainSrc.length; k++) {
+          if (mainSrc[k] === '{') depth++;
+          else if (mainSrc[k] === '}') { depth--; if (depth === 0) { wrapEnd = k + 1; break; } }
+        }
+      }
+      ok(wrapStart >= 0 && wrapEnd > wrapStart,
+        'LA-8 harness: real sysproxyRun wrapper extractable from main.js');
+      const wrapFn = mainSrc.slice(wrapStart, wrapEnd);
+      const makeHost = (fn) => {
+        const H = { proxy: null, order: [], holdSet: null, holdRestore: null };
+        const ctx = vm.createContext({
+          console,
+          sysproxyRunRaw: async (verb, target) => {
+            H.order.push(verb);
+            if (verb === 'set') {
+              if (H.holdSet) { const h = H.holdSet; H.holdSet = null; await h.promise; }
+              H.proxy = target.server;
+              return { ours: true, taken: false };
+            }
+            if (verb === 'restore') {
+              if (H.holdRestore) { const h = H.holdRestore; H.holdRestore = null; await h.promise; }
+              if (H.proxy === target.server) H.proxy = null;
+              return { ours: false };
+            }
+            return { ours: false };
+          },
+        });
+        vm.runInContext('let sysproxyServer = null;' +
+          ' let sysproxyChain = Promise.resolve();' +
+          ' let sysproxySetSeq = 0; let sysproxySealed = false;\n' + fn +
+          '\nthis.__run = sysproxyRun;' +
+          '\nthis.__srv = () => sysproxyServer;' +
+          '\nthis.__seal = () => { sysproxySealed = true; };', ctx);
+        return { H, ctx };
+      };
+      {
+        const { H, ctx } = makeHost(wrapFn);
+        H.holdSet = deferred();
+        const hold = H.holdSet;
+        const setP = ctx.__run('set', { server: SERVER });
+        await sleep(30);
+        ok(ctx.__srv() === SERVER && H.order.join(',') === 'set',
+          'LA-8a host tracker assigned at set issue, before the helper resolves');
+        /* Quit settle shape: seal, then restore queues
+         * behind the held set; a renderer-queued set issuing
+         * during the settle is refused by the seal. */
+        ctx.__seal();
+        const quitP = ctx.__run('restore', { server: ctx.__srv() });
+        const late = await ctx.__run('set', { server: SERVER });
+        ok(late.ours === false && H.order.join(',') === 'set',
+          'LA-8b set issued after the quit seal is refused, never reaches the helper');
+        hold.resolve();
+        await setP; await quitP;
+        ok(H.order.join(',') === 'set,restore' && H.proxy === null &&
+           ctx.__srv() === null,
+          'LA-8 (ADV7-1) quit restore queues behind the held set and removes it — no proxy after quit',
+          'order=' + H.order.join(',') + ' proxy=' + H.proxy);
+      }
+      {
+        const { H, ctx } = makeHost(wrapFn);
+        await ctx.__run('set', { server: SERVER });
+        H.holdRestore = deferred();
+        const hold = H.holdRestore;
+        const restoreP = ctx.__run('restore', { server: SERVER });
+        await sleep(30);
+        const setBP = ctx.__run('set', { server: SERVER });
+        await sleep(30);
+        hold.resolve();
+        await restoreP;
+        ok(ctx.__srv() === SERVER,
+          'LA-8c restore issued before a newer set does not clear the newer tracker (set-seq guard)');
+        await setBP;
+        ok(H.order.join(',') === 'set,restore,set' && H.proxy === SERVER &&
+           ctx.__srv() === SERVER,
+          'LA-8d host verbs land in issue order; B set intact and tracked for the quit restore');
+      }
+
+      /* LA-9..LA-13 ADV7-2: WS re-read seq token over the
+       * real EngineState. */
+      const wsStart = ctrlSrc.indexOf('async function __wsRereadEngineStates() {');
+      const wsEnd = ctrlSrc.indexOf('\nfunction subscribePush');
+      const wsFn = ctrlSrc.slice(wsStart, wsEnd);
+      ok(wsStart >= 0 && wsEnd > wsStart,
+        'LA-9 harness: real __wsRereadEngineStates extractable from controllers.js');
+      const makeWs = (fn, readImpl) => {
+        const ec = loadControllers(ctrlSrc);
+        const reads = {};
+        const ctx = vm.createContext({
+          console,
+          engineState: ec.engineState,
+          isConnectedWord: ec.isConnectedWord,
+          controllers: { lantern: { daemonRunning: true } },
+          readRealState: async (eng) => {
+            reads[eng] = (reads[eng] || 0) + 1;
+            return readImpl(eng, reads[eng]);
+          },
+        });
+        vm.runInContext(fn + '\nthis.__reread = __wsRereadEngineStates;', ctx);
+        const hist = [];
+        ec.engineState.on((eng, w) => hist.push(eng + ':' + w));
+        return { ec, ctx, reads, hist };
+      };
+      {
+        const hold = deferred();
+        const { ec, ctx, reads, hist } = makeWs(wsFn, async (eng, n) => {
+          if (eng !== 'v2ray') return { word: 'Connected' };
+          if (n === 1) { await hold.promise; return { word: 'Idle' }; }
+          return { word: 'Connected' };
+        });
+        ec.engineState.set('v2ray', 'Connected');
+        ec.engineState.set('mozilla', 'Connected');
+        ec.engineState.set('lantern', 'Connected');
+        const rereadP = ctx.__reread();
+        await sleep(30);
+        ec.engineState.set('v2ray', 'Stopping');
+        ec.engineState.set('v2ray', 'Idle');
+        ec.engineState.set('v2ray', 'Starting');
+        ec.engineState.set('v2ray', 'Connected');
+        hold.resolve();
+        await rereadP;
+        ok(ec.engineState.get('v2ray') === 'Connected' && reads.v2ray === 2 &&
+           hist.join('>') ===
+             'v2ray:Connected>mozilla:Connected>lantern:Connected>' +
+             'v2ray:Stopping>v2ray:Idle>v2ray:Starting>v2ray:Connected',
+          'LA-9 (ADV7-2) held stale Idle dropped, fresh re-read confirms B — Connected untouched',
+          'word=' + ec.engineState.get('v2ray') + ' reads=' + reads.v2ray +
+          ' hist=' + hist.join('>'));
+      }
+      {
+        const { ec, ctx, reads } = makeWs(wsFn, async (eng) =>
+          ({ word: eng === 'mozilla' ? 'Connected' : 'Idle' }));
+        ec.engineState.set('v2ray', 'Connected');
+        ec.engineState.set('mozilla', 'Connected');
+        ec.engineState.set('lantern', 'Connected');
+        await ctx.__reread();
+        ok(ec.engineState.get('v2ray') === 'Idle' &&
+           ec.engineState.get('lantern') === 'Idle' &&
+           ctx.controllers.lantern.daemonRunning === false && reads.v2ray === 1,
+          'LA-10 (ADV7-2 NEG) genuine stale Connected still demoted on the first read');
+      }
+      {
+        const hold = deferred();
+        const { ec, ctx, reads } = makeWs(wsFn, async (eng, n) => {
+          if (eng !== 'lantern') return { word: 'Connected' };
+          if (n === 1) { await hold.promise; return { word: 'Failed' }; }
+          return { word: 'Idle' };
+        });
+        ec.engineState.set('v2ray', 'Connected');
+        ec.engineState.set('mozilla', 'Connected');
+        ec.engineState.set('lantern', 'Connected');
+        const rereadP = ctx.__reread();
+        await sleep(30);
+        ec.engineState.set('lantern', 'Stopping');
+        ec.engineState.set('lantern', 'Idle');
+        ec.engineState.set('lantern', 'Connecting');
+        ec.engineState.set('lantern', 'Connected');
+        hold.resolve();
+        await rereadP;
+        ok(ec.engineState.get('lantern') === 'Idle' && reads.lantern === 2,
+          'LA-11 (ADV7-2) stale snapshot dropped but B silently dead: fresh re-read demotes B honestly');
+      }
+      {
+        const hold = deferred();
+        const { ec, ctx, reads } = makeWs(wsFn, async (eng, n) => {
+          if (eng !== 'mozilla') return { word: 'Connected' };
+          if (n === 1) { await hold.promise; return { word: 'Failed' }; }
+          return { word: 'Connected' };
+        });
+        ec.engineState.set('v2ray', 'Connected');
+        ec.engineState.set('mozilla', 'Connected');
+        ec.engineState.set('lantern', 'Connected');
+        const rereadP = ctx.__reread();
+        await sleep(30);
+        ec.engineState.set('mozilla', 'Stopping');
+        ec.engineState.set('mozilla', 'Idle');
+        ec.engineState.set('mozilla', 'Starting');
+        ec.engineState.set('mozilla', 'Connected');
+        hold.resolve();
+        await rereadP;
+        ok(ec.engineState.get('mozilla') === 'Connected' && reads.mozilla === 2,
+          'LA-12 (ADV7-2) held stale Failed paints nothing over reconnected Mozilla B');
+      }
+      {
+        const ec = loadControllers(ctrlSrc);
+        const s0 = ec.engineState.wordSeq('v2ray');
+        ec.engineState.set('v2ray', 'Connected');
+        const s1 = ec.engineState.wordSeq('v2ray');
+        ec.engineState.set('v2ray', 'Connected');
+        const s2 = ec.engineState.wordSeq('v2ray');
+        ec.engineState.set('v2ray', 'Idle');
+        ec.engineState.set('v2ray', 'Connected');
+        const s3 = ec.engineState.wordSeq('v2ray');
+        ok(s1 === s0 + 1 && s2 === s1 && s3 === s1 + 2,
+          'LA-13 (ADV7-2) wordSeq bumps per transition, not per same-word set; A/B Connected differ');
+      }
+
+      /* LA-14 MUTATION: renderer chain removed (direct op)
+       * — LA-1 shape resurrects: restore runs concurrently,
+       * held set lands after it under Idle. */
+      {
+        const mutated = sysBlock.replace(
+          'const run = sysproxyChain.then(op);', 'const run = op();');
+        ok(mutated !== sysBlock, 'LA-14 harness: chain mutation applied');
+        const { P, word, drain } = makeSysproxy(mutated);
+        P.holdSet = deferred();
+        const hold = P.holdSet;
+        word('Connected');
+        await sleep(30);
+        word('Idle');
+        await sleep(30);
+        hold.resolve();
+        await drain();
+        await sleep(30);
+        ok(P.proxy === SERVER && P.word === 'Idle',
+          'LA-14 (ADV7-1 MUTATION) chain removed: dead proxy left under Idle — proving LA-1 bites',
+          'order=' + P.order.join(',') + ' proxy=' + P.proxy);
+      }
+      /* LA-15 MUTATION: execution word recheck removed —
+       * LA-3 shape issues the superseded set under Idle. */
+      {
+        const mutated = sysBlock.replace(
+          "if (activeSysproxyId !== id ||\n            !isConnectedWord(engineState.get('v2ray'))) return;",
+          'if (false) return;');
+        ok(mutated !== sysBlock, 'LA-15 harness: word-recheck mutation applied');
+        const { P, word, drain } = makeSysproxy(mutated);
+        word('Connected');
+        await drain();
+        P.holdRestore = deferred();
+        const hold = P.holdRestore;
+        word('Idle');
+        await sleep(30);
+        word('Connected');
+        await sleep(30);
+        word('Idle');
+        hold.resolve();
+        await drain();
+        ok(P.order.join(',') === 'set,restore,set,restore',
+          'LA-15 (ADV7-1 MUTATION) recheck removed: superseded set issues under Idle — proving LA-3 bites',
+          'order=' + P.order.join(','));
+      }
+      /* LA-16 MUTATION: host quit seal removed — a set
+       * issuing during the settle reaches the helper after
+       * the quit restore queued. */
+      {
+        const mutated = wrapFn.replace(
+          "if (verb === 'set' && sysproxySealed) {", 'if (false) {');
+        ok(mutated !== wrapFn, 'LA-16 harness: seal mutation applied');
+        const { H, ctx } = makeHost(mutated);
+        H.holdSet = deferred();
+        const hold = H.holdSet;
+        const setP = ctx.__run('set', { server: SERVER });
+        await sleep(30);
+        ctx.__seal();
+        const quitP = ctx.__run('restore', { server: ctx.__srv() });
+        const lateP = ctx.__run('set', { server: SERVER });
+        hold.resolve();
+        await setP; await quitP; await lateP;
+        ok(H.order.join(',') === 'set,restore,set' && H.proxy === SERVER,
+          'LA-16 (ADV7-1 MUTATION) seal removed: late set lands after quit restore — proving LA-8 bites',
+          'order=' + H.order.join(',') + ' proxy=' + H.proxy);
+      }
+      /* LA-17 MUTATION: WS seq guard removed — LA-9 shape
+       * paints the stale Idle over B. */
+      {
+        const mutated = wsFn.replace(
+          'if (engineState.wordSeq(eng) !== seq) continue;',
+          '/* seq guard mutated */');
+        ok(mutated !== wsFn, 'LA-17 harness: seq-guard mutation applied');
+        const hold = deferred();
+        const { ec, ctx, reads } = makeWs(mutated, async (eng, n) => {
+          if (eng !== 'v2ray') return { word: 'Connected' };
+          if (n === 1) { await hold.promise; return { word: 'Idle' }; }
+          return { word: 'Connected' };
+        });
+        ec.engineState.set('v2ray', 'Connected');
+        ec.engineState.set('mozilla', 'Connected');
+        ec.engineState.set('lantern', 'Connected');
+        const rereadP = ctx.__reread();
+        await sleep(30);
+        ec.engineState.set('v2ray', 'Stopping');
+        ec.engineState.set('v2ray', 'Idle');
+        ec.engineState.set('v2ray', 'Starting');
+        ec.engineState.set('v2ray', 'Connected');
+        hold.resolve();
+        await rereadP;
+        ok(ec.engineState.get('v2ray') === 'Idle' && reads.v2ray === 1,
+          'LA-17 (ADV7-2 MUTATION) seq guard removed: stale Idle over B — proving LA-9 bites',
+          'word=' + ec.engineState.get('v2ray'));
+      }
     }
   } finally {
     try { await host.stop(); } catch {}

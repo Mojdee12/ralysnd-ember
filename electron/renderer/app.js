@@ -8659,6 +8659,45 @@ async function closeLanternSession() {
  * local inbound to point at. Boot adoption included:
  * reconcile stamps Connected through engineState. */
 let activeSysproxyServer = null;
+/* BUILD 2067 fix ADV7-1 (adversarial round-7 Medium): this
+ * observer was unserialized. A held set landed after the
+ * disconnect (activeSysproxyServer was assigned only in
+ * .then(), so leaving Connected issued no restore) and left
+ * the Windows system proxy pointing at the dead local SOCKS;
+ * a held restore could land after a reconnect's fresh set
+ * and remove the live session's proxy (same server string).
+ * The kill-switch driver solved this exact class with one
+ * serialized call chain (killSwitchCall) — sysproxy now uses
+ * the same shape: EVERY set/restore (the restore retry
+ * included, as one link) runs on sysproxyChain in issue
+ * order, so a restore can never overtake the set it undoes
+ * and a reconnect set can never be overtaken by the prior
+ * restore. Ownership is assigned at ISSUE, not at settle
+ * (activeSysproxyServer + an id, because the server string
+ * alone cannot tell session A's set from session B's), so
+ * leaving Connected always queues the restore behind a
+ * still-held set. A set link also rechecks the live word at
+ * EXECUTION: superseded before it ran (disconnect/reconnect
+ * while queued behind a restore), it issues nothing — the
+ * restore queued behind it still runs and is a harmless
+ * ours:false no-op. A restore link deliberately does NOT
+ * skip on a Connected word: chain order already puts the
+ * reconnect's set after it, and a TUN-mode reconnect queues
+ * no set at all, so skipping would leave the proxy behind.
+ * Leaves behind: no system proxy after disconnect (the
+ * restore is queued at the first word out of Connected and
+ * lands after any held set); quit is covered host-side
+ * (main.js serializes the helper verbs and tracks the
+ * server from set issue, so the quit settle's restore
+ * queues behind a held set). */
+let activeSysproxyId = 0;
+let sysproxySeq = 0;
+let sysproxyChain = Promise.resolve();
+function sysproxyCall(op) {
+  const run = sysproxyChain.then(op);
+  sysproxyChain = run.then(() => {}, () => {});
+  return run;
+}
 function v2rayLiveSocksPort() {
   try {
     const p = selectedProfileFor('v2ray');
@@ -8672,11 +8711,34 @@ function sysproxyOnWord(eng, word) {
   if (isConnectedWord(word)) {
     if (settingGet('tunMode') === false && !activeSysproxyServer) {
       const server = 'socks=127.0.0.1:' + v2rayLiveSocksPort();
-      svc('sysproxy.set', { server }).then(r => {
-        activeSysproxyServer = server;
-        if (r && r.taken) showSvcNote('Proxy mode: another program (' + (r.takenBy || 'unknown') + ') replaced the system proxy — your apps may not be using Ember.');
-      }).catch(e => {
-        showSvcNote('Proxy mode: the Windows system proxy could not be set (' + String((e && e.message) || e) + ') — configure apps to use 127.0.0.1:' + v2rayLiveSocksPort() + ' by hand.');
+      /* ADV7-1: ownership at issue (see the chain comment). */
+      const id = ++sysproxySeq;
+      activeSysproxyServer = server;
+      activeSysproxyId = id;
+      sysproxyCall(async () => {
+        /* ADV7-1 word recheck at execution: a set superseded
+         * while queued (ownership moved to a newer session,
+         * or the word already left Connected) issues nothing;
+         * the restore queued behind it still runs. */
+        if (activeSysproxyId !== id ||
+            !isConnectedWord(engineState.get('v2ray'))) return;
+        try {
+          const r = await svc('sysproxy.set', { server });
+          if (r && r.taken && activeSysproxyId === id &&
+              isConnectedWord(engineState.get('v2ray'))) {
+            showSvcNote('Proxy mode: another program (' + (r.takenBy || 'unknown') + ') replaced the system proxy — your apps may not be using Ember.');
+          }
+        } catch (e) {
+          /* A superseded set's failure is not this session's
+           * news, and must not clear a newer session's
+           * ownership (same server string). */
+          if (activeSysproxyId !== id) return;
+          activeSysproxyServer = null;
+          activeSysproxyId = 0;
+          if (isConnectedWord(engineState.get('v2ray'))) {
+            showSvcNote('Proxy mode: the Windows system proxy could not be set (' + String((e && e.message) || e) + ') — configure apps to use 127.0.0.1:' + v2rayLiveSocksPort() + ' by hand.');
+          }
+        }
       });
     }
     return;
@@ -8684,6 +8746,7 @@ function sysproxyOnWord(eng, word) {
   if (activeSysproxyServer) {
     const server = activeSysproxyServer;
     activeSysproxyServer = null;
+    activeSysproxyId = 0;
     /* BUILD 2062 FIX (review W-7): the restore failure was
      * swallowed (.catch(() => {})) — the system proxy then
      * stayed pointed at the dead local SOCKS port with no
@@ -8699,10 +8762,13 @@ function sysproxyOnWord(eng, word) {
       if (r && r.ours === false) return true;
       throw new Error('the system proxy still points at ' + server);
     });
-    restoreOnce().catch(() => restoreOnce()).catch(e => {
+    /* ADV7-1: the restore + its one retry are ONE chain
+     * link, queued behind any held set and ahead of any
+     * reconnect set — neither can interleave with it. */
+    sysproxyCall(() => restoreOnce().catch(() => restoreOnce()).catch(e => {
       showSvcNote('Proxy mode: the Windows system proxy could not be restored (' + String((e && e.message) || e) + ') — it may still point at ' + server + '. Turn the proxy off in Windows Settings, or reconnect and disconnect again.');
       shellLog('shell sysproxy restore FAILED server=' + server + ' error=' + String((e && e.message) || e));
-    });
+    }));
   }
 }
 function lanternSessionOnWord(eng, word) {

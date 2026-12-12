@@ -314,15 +314,37 @@ function __wsScheduleReconnect() {
 }
 /* OQ-12: after a drop, re-read every engine's real state from its
  * own proof surface and demote a stale Connected — never promote
- * from here (boot adoption owns that). */
+ * from here (boot adoption owns that).
+ * BUILD 2067 fix ADV7-2 (adversarial round-7 Medium): the read
+ * had no token. A stale Idle/Failed snapshot held across a
+ * disconnect + reconnect painted over session B's earned
+ * Connected (word observers fired on the false demotion). The
+ * word string cannot tell A-Connected from B-Connected, and a
+ * controller _gen cannot either (the v2ray word may belong to
+ * the singbox face, which carries its own generation) — so
+ * capture the engine word's transition sequence
+ * (EngineState.wordSeq) before the read and demote only if it
+ * is unchanged at settle: any transition during the read
+ * (disconnect, reconnect, proc.exit paint, pick re-proof)
+ * makes the snapshot another session's. A stale demotion
+ * candidate against a still-Connected word is resolved from
+ * real state instead: ONE fresh re-read under a fresh seq
+ * capture, demoting only if that seq also holds — B's own
+ * proof is fresher than the stale snapshot, but if B has
+ * since died silently the fresh read still demotes it. */
 async function __wsRereadEngineStates() {
   for (const eng of ['v2ray', 'mozilla', 'lantern']) {
     try {
-      const real = await readRealState(eng);
-      if (!real || !real.word) continue;
-      if (isConnectedWord(engineState.get(eng)) && !isConnectedWord(real.word)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const seq = engineState.wordSeq(eng);
+        const real = await readRealState(eng);
+        if (!real || !real.word) break;
+        if (!isConnectedWord(engineState.get(eng)) ||
+            isConnectedWord(real.word)) break;
+        if (engineState.wordSeq(eng) !== seq) continue;
         if (eng === 'lantern' && controllers.lantern) controllers.lantern.daemonRunning = false;
         engineState.set(eng, real.word);
+        break;
       }
     } catch { /* a failed re-read leaves the word alone — the next poll owns it */ }
   }
@@ -707,16 +729,29 @@ function recordUnprovenAdoption(engine, ctrl, reason) {
 }
 function clearUnprovenAdoption(engine) { delete unprovenAdoptions[engine]; }
 class EngineState {
-  constructor() { this.map = {}; this.listeners = []; }
+  constructor() { this.map = {}; this.listeners = []; this.seqs = {}; }
   set(engine, word) {
     const w = String(word || 'Idle');
     if (this.map[engine] === w) return;
-    this.map[engine] = w; this.listeners.forEach(f => f(engine, w));
+    this.map[engine] = w;
+    /* BUILD 2067 fix ADV7-2 (adversarial round-7 Medium):
+     * a per-engine transition sequence — the word's identity,
+     * not just its text. Connected -> Stopping -> Idle ->
+     * Starting -> Connected ends on the same string but is a
+     * different session; an async reader that captured the
+     * seq before its read can tell its snapshot is stale
+     * (the WS re-read below). Same-word sets are no-ops and
+     * do not bump: the identity genuinely did not change. */
+    this.seqs[engine] = (this.seqs[engine] || 0) + 1;
+    this.listeners.forEach(f => f(engine, w));
     /* BUILD 2062 (M-4): any transition means the state is now
      * known — an unproven-adoption flag for this engine clears. */
     if (unprovenAdoptions[engine]) delete unprovenAdoptions[engine];
   }
   get(engine) { return this.map[engine] || 'Idle'; }
+  /* ADV7-2: the transition sequence captured by async
+   * readers before a read and rechecked at settle. */
+  wordSeq(engine) { return this.seqs[engine] || 0; }
   on(fn) { this.listeners.push(fn); }
   anyLive() { return Object.values(this.map).some(isConnectedWord); }
 }

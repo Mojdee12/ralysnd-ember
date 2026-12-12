@@ -196,8 +196,50 @@ const killswitchRun = createKillswitchRun({ exePath: killswitchExe });
 const sysproxyExe = sysproxyExePath(corePaths);
 const sysproxyRunRaw = createSysproxyRun({ exePath: sysproxyExe });
 let sysproxyServer = null;
+/* BUILD 2067 fix ADV7-1 (adversarial round-7 Medium), host
+ * half: the renderer now serializes its set/restore observer
+ * (app.js sysproxyCall), but the quit settle's restore enters
+ * HERE, outside that chain — a set helper still in flight at
+ * quit had not assigned the tracker yet (it was assigned only
+ * after the helper resolved), so the settle took its null
+ * branch and the held set then landed after quit, leaving
+ * the system proxy on a dead local SOCKS. Every helper verb
+ * now runs on one serialized chain (the killSwitchCall
+ * shape) and the tracker is assigned at set ISSUE: the quit
+ * restore queues behind a held set and removes what it
+ * lands. A set that then fails keeps the tracker — the
+ * settle's restore is an ours:false no-op if nothing was
+ * set, and cleans up if the helper set partially before
+ * failing. The renderer is still alive while before-quit
+ * holds the settle, so a set queued on the RENDERER chain
+ * could issue during the settle, after the quit restore
+ * queued here, and land after it — the quit restore
+ * therefore SEALS the verbs: a set issued after the seal is
+ * refused as an ours:false no-op and never reaches the
+ * helper (a set issued before the seal is already queued
+ * ahead of the quit restore and is removed by it). Leaves
+ * behind after quit: no system proxy on the held-settle
+ * path; the deadline sync fallback and converge-on-start
+ * stranded release remain the last-resort backstops. */
+let sysproxyChain = Promise.resolve();
+let sysproxySetSeq = 0;
+let sysproxySealed = false;
 async function sysproxyRun(verb, target) {
-  const r = await sysproxyRunRaw(verb, target);
+  if (verb === 'set' && sysproxySealed) {
+    return { enabled: false, server: '', ours: false, taken: false, takenBy: '' };
+  }
+  if (verb === 'set' && target && target.server) {
+    sysproxyServer = String(target.server);
+    sysproxySetSeq++;
+  }
+  /* A restore issued before a newer set must not clear the
+   * newer set's tracker when it settles (same server string):
+   * the quit restore reads the tracker, and a cleared tracker
+   * would no-op while the queued set lands after quit. */
+  const setSeqAtIssue = sysproxySetSeq;
+  const run = sysproxyChain.then(() => sysproxyRunRaw(verb, target));
+  sysproxyChain = run.then(() => {}, () => {});
+  const r = await run;
   if (verb === 'set' && target && target.server) sysproxyServer = String(target.server);
   /* BUILD 2062 FIX (review R2-W1): a restore/clear that RESOLVES
    * with ours:true (the system proxy still points at our server)
@@ -210,7 +252,8 @@ async function sysproxyRun(verb, target) {
    * leaves behind after quit/reboot: nothing new — the tracker
    * is in-memory only; the settle still runs the helper restore
    * (and its sync fallback) at quit as before. */
-  if ((verb === 'restore' || verb === 'clear') && r && r.ours === false) sysproxyServer = null;
+  if ((verb === 'restore' || verb === 'clear') && r && r.ours === false &&
+      sysproxySetSeq === setSeqAtIssue) sysproxyServer = null;
   return r;
 }
 const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, log: hostLog,
@@ -228,7 +271,7 @@ const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, 
     cancelSync: () => { try { svcRouter('v2ray.cancelPingRunSync', {}); } catch {}
       try { clearStaleEngineConfigs(); } catch {} } },
   killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) },
-  sysproxy: { restore: () => (sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false })),
+  sysproxy: { restore: () => { sysproxySealed = true; return sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false }); },
     restoreSync: () => (sysproxyServer ? sysproxyRestoreSync(sysproxyExe, sysproxyServer) : true) } });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
