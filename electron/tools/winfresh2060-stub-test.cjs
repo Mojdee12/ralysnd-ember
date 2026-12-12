@@ -60,6 +60,9 @@
  *   R-6 (performance) CARRIED OVER as W-6: the blur ban,
  *       will-change ban and opacity-only transitions still
  *       apply; the arc/map layers are now the map card.
+ *   W-9  Rail footer version line one line (BUILD 2065 C-1):
+ *        .ver tracking 1px + nowrap, sample size/colour/card
+ *        geometry untouched, one .ver per template + railHTML.
  * Run: node electron/tools/winfresh2060-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
@@ -379,6 +382,34 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
     'W-8: Account Mozilla card has live-paint hooks (pill/title/note ids)');
   ok(appSrc.includes('function paintAccountMozilla') && /paintAccountMozilla\(\)\.catch/.test(appSrc) && appSrc.includes('guardianStatus()'),
     'W-8: paintAccountMozilla paints the Account card from the core guardianStatus (same source as the Mozilla page)');
+}
+
+/* ================= W-9 — rail footer version line stays one line ================= */
+{
+  /* BUILD 2065 (C-1): at the sample's 1.5px tracking the line
+   * "RALYSND EMBER · BUILD 2065" measures ~181px against the
+   * footer card inner width of 177px (232 rail - 1 rail border - 24 margins - 28
+   * padding - 2 border) and wrapped the build number onto a
+   * second line. The fix is tracking-only (1px, ~168px) plus
+   * nowrap; font size / colour / card geometry stay the sample's.
+   * Stamp-agnostic: the coordinator bumps the build number. */
+  const aVer = rule(cssSrc, '.railfoot .ver');
+  ok(aVer.includes('white-space:nowrap'),
+    'W-9: rail footer .ver is nowrap (build number can never wrap)', aVer.trim());
+  ok(aVer.includes('letter-spacing:1px') && !aVer.includes('letter-spacing:1.5px'),
+    'W-9: rail footer .ver tracking is 1px (fits the 177px card at BUILD 2065)', aVer.trim());
+  ok(aVer.includes('font-size:10px') && aVer.includes('color:var(--faint)') && aVer.includes('margin-top:10px'),
+    'W-9: rail footer .ver size/colour/spacing stay the approved sample values', aVer.trim());
+  const aFoot = rule(cssSrc, '.railfoot');
+  ok(aFoot.includes('margin:0 12px') && aFoot.includes('padding:14px'),
+    'W-9: rail footer card geometry unchanged (no composition change)', aFoot.trim());
+  const verRe = /<div class="ver">RALYSND EMBER &middot; BUILD \d{4}<\/div>/g;
+  for (const [key, html] of Object.entries(tpl)) {
+    ok((html.match(verRe) || []).length === 1,
+      'W-9: template ' + key + ' carries exactly one rail .ver build line');
+  }
+  ok((appSrc.match(verRe) || []).length === 1,
+    'W-9: railHTML() carries exactly one .ver build line (JS-rendered pages)');
 }
 
 /* ================= gate ================= */
