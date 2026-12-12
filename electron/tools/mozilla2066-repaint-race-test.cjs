@@ -1006,7 +1006,10 @@ async function pingInFlight(src) {
     const toggleConnect = vm.runInContext(src + '\n;toggleConnect;', sandbox);
     return { toggleConnect, st, sandbox };
   }
-  const toggleSrc = extractFn('async function toggleConnect(engine)', '/* ---------- note/error bar');
+  /* BUILD 2067 ADV2-1: toggleConnect claims a funnel
+   * attempt token — prepend the real helpers. */
+  const toggleSrc = extractFn('let toggleAttemptSeq', '/* BUILD 2049 (Item 4, D-2)') +
+    extractFn('async function toggleConnect(engine)', '/* ---------- note/error bar');
   {
     const h = toggleHarness(toggleSrc);
     h.sandbox.mozillaSigningOut = true;

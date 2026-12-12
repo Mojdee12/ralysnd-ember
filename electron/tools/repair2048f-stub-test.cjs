@@ -186,7 +186,11 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
    * rule: the catch re-reads the engine's real state through
    * resolveFromRealState before painting anything; the
    * stillRunning flag read is gone. */
-  ok(/resolveFromRealState\(engine, togglePhase\)/.test(toggleSlice) && !/stillRunning/.test(toggleSlice),
+  /* BUILD 2067 ADV2-1 re-pin: the resolve is additionally
+   * attempt-token guarded (stale attempts paint nothing). */
+  ok(/resolveFromRealState\(engine, togglePhase,/.test(toggleSlice) &&
+     /toggleAttemptCurrent\(engine, attemptToken\)/.test(toggleSlice) &&
+     !/stillRunning/.test(toggleSlice),
     'F-17→2049-D2: the toggleConnect catch resolves via resolveFromRealState (re-read), never a local running flag');
 
   /* ================= F-10 — svc:install timeout (main.js source) ================= */

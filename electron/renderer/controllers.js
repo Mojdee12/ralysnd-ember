@@ -1723,10 +1723,10 @@ class LanternEngine {
    * svc invocation inside call()), so no cancel/reconnect
    * can slip between issue and tracking. The entry leaves
    * the set on every settle (ok, HTTP error, host cap);
-   * settledSeq orders settlements against each other (a
-   * connect that settled after our disconnect POST may
-   * have landed after it — see _disconnectImpl). Returns
-   * the entry; entry.promise is the call's own promise. */
+   * settledSeq records settlement order for diagnostics
+   * only — ADV2-3: it is NOT daemon apply order and no
+   * decision keys on it. Returns the entry; entry.promise
+   * is the call's own promise. */
   _trackedDaemonPost(kind, path, body) {
     const entry = { kind, seq: ++this._daemonPostSeq,
       settled: false, settledSeq: 0, promise: null, settledPromise: null };
@@ -1868,6 +1868,16 @@ class LanternEngine {
   }
   async servers() { await this.startDaemon(); return this.call('GET', '/servers'); }
   async selected() { return this.call('GET', '/server/selected'); }
+  /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
+   * ONE door for a server pick. Every mutating daemon POST
+   * is settlement-tracked (ADV-1) so a reconnect gates on
+   * it; the cycle row in app.js issued this POST directly,
+   * untracked, and a held pick landed under a newer
+   * session, switching its server. Both pick sites (the
+   * connect path and the cycle row) go through here. */
+  selectServer(id) {
+    return this._trackedDaemonPost('selected', '/server/selected', { id }).promise;
+  }
   /* D-8: single-flight connect/disconnect entries — any caller
    * (funnel or page) joins the in-flight attempt. */
   connect(serverId) {
@@ -1934,7 +1944,7 @@ class LanternEngine {
        * connect gates on its settlement like any other
        * daemon POST. (It does not gate disconnect's Idle:
        * it cannot re-up the tunnel.) */
-      if (serverId) await this._trackedDaemonPost('selected', '/server/selected', { id: serverId }).promise;
+      if (serverId) await this.selectServer(serverId);
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       /* BUILD 2049 WS-C (review M-3): the connect POST is
        * ISSUED, not awaited — main caps lantern.call at 90 s,
@@ -2419,6 +2429,13 @@ class LanternEngine {
      * cancelled attempt's promise. */
     this._connectFlight = null;
     engineState.set('lantern', 'Stopping');
+    /* ADV-2/ADV2-3: connect POSTs floating when this
+     * disconnect starts — the cancelled attempt's held
+     * connect call. Captured at disconnect start, before
+     * the stats await below, so the re-up rule keys on
+     * exactly the connects that were floating when the
+     * user asked for off. */
+    const floatingConnects = this._unsettledDaemonPosts('connect');
     const budget = this.disconnectBudgetMs || LANTERN_DISCONNECT_BUDGET_MS;
     const pause = this.pollPauseMs || 1500;
     const deadline = Date.now() + budget;
@@ -2445,13 +2462,6 @@ class LanternEngine {
       }
       this._statsBase = null;
     }
-    /* ADV-2: connect POSTs floating when this disconnect
-     * starts — the cancelled attempt's held connect call.
-     * Their entries stay readable after settlement, so the
-     * poll can tell a connect that settled AFTER our
-     * disconnect POST (its landing may postdate our
-     * disconnect's effect) from one that settled before. */
-    const floatingConnects = this._unsettledDaemonPosts('connect');
     let lastDisconnectPost = this._trackedDaemonPost('disconnect', '/vpn/disconnect');
     await lastDisconnectPost.promise.catch(e => { callErr = e; return null; });
     let sawDisconnected = false;
@@ -2481,18 +2491,25 @@ class LanternEngine {
       } else if (redisconnects < 3 &&
           (word === 'connected' || word === 'connecting' ||
            word === 'restarting') &&
-          (sawDisconnected || floatingConnects.some(e =>
-            e.settled && e.settledSeq > lastDisconnectPost.settledSeq))) {
-        /* Re-up: either observed after a disconnected read,
-         * or the floating connect settled after our
-         * disconnect POST while the daemon word is up (it
-         * landed after our disconnect took effect, before
-         * any disconnected read could observe the gap).
-         * Disconnect again rather than settling over it.
-         * A merely lagging 'connected' with no floating
-         * connect (normal disconnect failure) does NOT
-         * retry here — the budget-expiry Connected paint
-         * below remains its contract. */
+          (sawDisconnected || floatingConnects.length > 0)) {
+        /* Re-up: observed after a disconnected read, or ANY
+         * up word while a connect was floating at disconnect
+         * start. BUILD 2067 fix ADV2-3 (adversarial round-2
+         * Low): the old condition also required the floating
+         * connect to have SETTLED after our disconnect POST,
+         * but settlement order is not daemon apply order —
+         * a connect that settled first yet applied after our
+         * disconnect re-upped the tunnel with no disconnected
+         * read observed, no re-disconnect fired, and the
+         * cancel was defeated until a manual retry. The
+         * disconnect POST is awaited before polling, so an
+         * up word here with a connect floating at start is
+         * disconnected again (capped at 3; cap expiry keeps
+         * the honest Connected paint below) regardless of
+         * settlement order. A merely lagging 'connected'
+         * with NO floating connect (normal disconnect
+         * failure) does NOT retry here — the budget-expiry
+         * Connected paint below remains its contract. */
         redisconnects++;
         sawDisconnected = false;
         shellLogSvc('shell lantern disconnect: daemon re-upped to "' +
@@ -3471,7 +3488,15 @@ class MozillaController extends ProcEngine {
         try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
         this.tunRaised = false;
         try { await this._arman().disconnect().catch(() => {}); } catch {}
-        this.running = false; engineState.set(this.engine, 'Idle');
+        /* BUILD 2067 fix ADV2-1 (audit sibling): a stale
+         * Mozilla attempt painted Idle and cleared running
+         * unconditionally — over a reconnected session that
+         * is the funnel's false-Idle harm one layer down,
+         * and the funnel guard arrives too late to stop it.
+         * The newer start (or stop(), which paints
+         * Stopping -> Idle and clears running itself) owns
+         * both; this generation paints nothing, exactly the
+         * ProcEngine/Lantern stale-catch shape. */
         throw (e && e.cancelled) ? e : connectCancelledError(this.engine);
       }
       try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}

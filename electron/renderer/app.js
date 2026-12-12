@@ -3727,7 +3727,14 @@ async function cycleLanternServer(valEl) {
   const curId = sel && (sel.id || sel.serverId);
   const idx = list.findIndex(s => (s.id || s.serverId) === curId);
   const next = list[(idx + 1) % list.length];
-  await CTRLS.lantern.call('POST', '/server/selected', { id: next.id || next.serverId });
+  /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
+   * cycle pick is a mutating daemon POST and must be
+   * settlement-tracked like the connect-path pick — issued
+   * directly it landed under a newer session and switched
+   * its server. selectServer registers it, so a reconnect
+   * gates on its settlement. No state guard: tracking is
+   * the fix, and cycling while connected keeps working. */
+  await CTRLS.lantern.selectServer(next.id || next.serverId);
   if (valEl) valEl.innerHTML = esc(next.name || next.id || 'Selected') + ' <span class="chev">›</span>';
 }
 function wireChipbtns() {
@@ -8264,6 +8271,45 @@ function shellLog(line) {
 }
 
 /* ---------- connect orchestration ---------- */
+/* BUILD 2067 fix ADV2-1 (adversarial round-2 High): funnel
+ * attempt ownership. The controllers settle a superseded
+ * attempt as cancelled and paint nothing (Lantern/ProcEngine
+ * gen guards), but the funnel's cancelled catch painted Idle
+ * UNCONDITIONALLY: attempt A held at a stats/status read,
+ * user cancel settled Idle, reconnect B reached Connected,
+ * then A settled cancelled and the funnel painted Idle over
+ * the live tunnel (no periodic repaint corrects it; word
+ * observers fire on the false Idle). Every toggle attempt
+ * that PROCEEDS (the main connect/disconnect body, and the
+ * deliberate-cancel path) claims a per-engine token; refused
+ * taps (Stopping, Mozilla sign-out) claim nothing and so
+ * cannot invalidate a live attempt's paint. A settling
+ * attempt paints only while its token is still the engine's
+ * current one — a newer attempt (or the cancel that
+ * superseded it, which paints Idle itself) owns the word.
+ * Belt: the cancelled Idle paint additionally refuses over
+ * any settled word (Connected/Failed/…), so a non-funnel
+ * owner that painted Connected meanwhile is never
+ * flattened either;
+ * Idle/in-flight words still resolve to Idle, so a genuine
+ * cancel never sticks on Connecting. */
+let toggleAttemptSeq = {};
+function claimToggleAttempt(engine) {
+  const token = (toggleAttemptSeq[engine] || 0) + 1;
+  toggleAttemptSeq[engine] = token;
+  return token;
+}
+function toggleAttemptCurrent(engine, token) {
+  return toggleAttemptSeq[engine] === token;
+}
+function paintCancelledIdle(engine, token) {
+  if (!toggleAttemptCurrent(engine, token)) return false;
+  const word = engineState.get(engine);
+  const w = String(word || '').trim().toLowerCase();
+  if (w && w !== 'idle' && !isInFlightWord(word)) return false;
+  engineState.set(engine, 'Idle');
+  return true;
+}
 /* BUILD 2049 (Item 4, D-2): a timeout is NOT a verdict — after
  * any connect/disconnect rejection, the engine's REAL state is
  * re-read through the controllers' readRealState (the same
@@ -8273,11 +8319,19 @@ function shellLog(line) {
  * an unreachable re-read, and then the reason says the state
  * could not be confirmed — never the raw call error dressed as
  * a connect verdict). Returns the reading (or null). */
-async function resolveFromRealState(engine, phase) {
+async function resolveFromRealState(engine, phase, stillCurrent) {
   const read = window.EmberControllers.readRealState;
   if (typeof read !== 'function') return null;
   let rs = null;
   try { rs = await read(engine, { sessionEngine: engine }); } catch { rs = null; }
+  /* ADV2-1: the re-read is an await boundary too — a newer
+   * attempt may own the word by the time it answers, and
+   * painting this attempt's reading (or the unconfirmed
+   * Failed) over it is the same stale-paint class. */
+  if (typeof stillCurrent === 'function' && !stillCurrent()) {
+    return { word: engineState.get(engine), running: isConnectedWord(engineState.get(engine)),
+      staleAttempt: true };
+  }
   if (!rs) {
     engineState.set(engine, 'Failed');
     return { word: 'Failed', running: false, detail: 'state could not be confirmed', unconfirmed: true };
@@ -8300,6 +8354,10 @@ async function resolveFromRealState(engine, phase) {
  * settles as cancelled), the word resolves to Idle, and NO
  * dialog opens: a user cancel is not a failure. */
 async function cancelInFlightConnect(engine, c) {
+  /* ADV2-1: the cancel is the newest attempt — claiming the
+   * token invalidates the in-flight connect's funnel paint,
+   * and this path owns the Idle paint below. */
+  const attemptToken = claimToggleAttempt(engine);
   userStoppedEngine[engine] = true; // BUILD 2062 (appearance/H-4): a deliberate cancel is a user stop
   shellLog('shell toggleConnect engine=' + engine + ' second tap during Connecting = deliberate cancel');
   try {
@@ -8308,7 +8366,17 @@ async function cancelInFlightConnect(engine, c) {
   } catch (e) {
     // The cancel's teardown was refused — resolve from the
     // engine's real state instead of painting the refusal.
-    await resolveFromRealState(engine, 'cancel');
+    await resolveFromRealState(engine, 'cancel',
+      () => toggleAttemptCurrent(engine, attemptToken));
+    refreshRailStates(); refreshConnectBar();
+    return;
+  }
+  /* ADV2-1: a reconnect that started while the teardown (or
+   * the V2Ray session cleanup) was awaited owns the word,
+   * the hop and the traffic session now — this cancel must
+   * not paint Idle over it, end its session, or note a
+   * cancellation the user already superseded. */
+  if (!toggleAttemptCurrent(engine, attemptToken)) {
     refreshRailStates(); refreshConnectBar();
     return;
   }
@@ -8316,8 +8384,9 @@ async function cancelInFlightConnect(engine, c) {
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
     await endTrafficSession().catch(() => {});
   }
-  engineState.set(engine, 'Idle');
-  showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
+  if (paintCancelledIdle(engine, attemptToken)) {
+    showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
+  }
   refreshRailStates(); refreshConnectBar();
 }
 /* BUILD 2062 (appearance/H-4): auto-reconnect policy + notifications.
@@ -8674,6 +8743,12 @@ async function toggleConnect(engine) {
     }
   }
   const togglePhase = wasConnected ? 'disconnect' : 'connect';
+  /* ADV2-1: claim funnel ownership for this attempt (after
+   * every refusal above, so a refused tap never invalidates
+   * the live attempt). The catch and the early Mozilla
+   * Idle paints below settle only while this token is
+   * still current. */
+  const attemptToken = claimToggleAttempt(engine);
   engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
@@ -8785,7 +8860,10 @@ async function toggleConnect(engine) {
           throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
         }
         if (verdict && verdict.verdict === 'cancelled') {
-          engineState.set(engine, 'Idle');
+          /* ADV2-1 sibling: a prepare verdict settling after
+           * a cancel + reconnect must not paint Idle over
+           * the newer session either. */
+          paintCancelledIdle(engine, attemptToken);
           refreshRailStates(); refreshConnectBar();
           return;
         }
@@ -8795,8 +8873,9 @@ async function toggleConnect(engine) {
          * connect against an account being deleted, whatever
          * path set the flag. */
         if (mozillaSigningOut) {
-          engineState.set(engine, 'Idle');
-          showSvcNote('Mozilla sign-out is in progress — the connect was not started.');
+          if (paintCancelledIdle(engine, attemptToken)) {
+            showSvcNote('Mozilla sign-out is in progress — the connect was not started.');
+          }
           refreshRailStates(); refreshConnectBar();
           return;
         }
@@ -8823,10 +8902,24 @@ async function toggleConnect(engine) {
     // service.log too — "attempted and died in the shell" must be
     // provable from the log alone.
     shellLog('shell toggleConnect FAILED engine=' + engine + ' error=' + (e && e.message ? e.message : String(e)));
+    /* ADV2-1: a superseded attempt settles silently — the
+     * newer attempt (or the cancel) owns the word, the
+     * dialog and the notes. Painting Idle here is what put
+     * a false Idle over a reconnected live tunnel; the same
+     * guard covers a stale non-cancelled error, whose
+     * resolve/dialog would land over the newer session. */
+    if (!toggleAttemptCurrent(engine, attemptToken)) {
+      shellLog('shell toggleConnect engine=' + engine +
+        ' stale attempt settled — paints nothing, newer attempt owns the word');
+      refreshRailStates(); refreshConnectBar();
+      return;
+    }
     if (e && e.cancelled) {
       // BUILD 2049 (D-3/D-7): a superseded connect is a cancel,
       // not a failure — Idle, no dialog, no sticky error.
-      engineState.set(engine, 'Idle');
+      // ADV2-1: Idle only from an Idle/in-flight word, never
+      // over Connected/Failed (paintCancelledIdle).
+      paintCancelledIdle(engine, attemptToken);
       refreshRailStates(); refreshConnectBar();
       return;
     }
@@ -8840,7 +8933,9 @@ async function toggleConnect(engine) {
      * (no running property) and whose ProcEngine case painted
      * from a memory of the call instead of a reading of the
      * state. */
-    let rs = await resolveFromRealState(engine, togglePhase);
+    let rs = await resolveFromRealState(engine, togglePhase,
+      () => toggleAttemptCurrent(engine, attemptToken));
+    if (rs && rs.staleAttempt) { refreshRailStates(); refreshConnectBar(); return; }
     /* BUILD 2049 WS-C (review M-4): a re-read of 'Connecting'
      * is NOT a verdict either — the engine is still resolving,
      * so the "did not connect" dialog must not open over it.
@@ -8854,7 +8949,9 @@ async function toggleConnect(engine) {
       const rereadDeadline = Date.now() + 30000;
       while (rs && rs.word === 'Connecting' && Date.now() < rereadDeadline) {
         await new Promise(r => setTimeout(r, 1000));
-        rs = await resolveFromRealState(engine, togglePhase);
+        rs = await resolveFromRealState(engine, togglePhase,
+          () => toggleAttemptCurrent(engine, attemptToken));
+        if (rs && rs.staleAttempt) { refreshRailStates(); refreshConnectBar(); return; }
       }
       if (rs && rs.word === 'Connecting') {
         showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' is still connecting — its state has not resolved yet.');

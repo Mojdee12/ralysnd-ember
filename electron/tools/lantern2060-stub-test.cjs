@@ -20,6 +20,11 @@
  *   C. Source locks — the fetch/build recipes, the route table, the
  *      wiring, and SHA-256 hash locks on the four Lantern-owned
  *      files (byte-identical to v2059 fe6979e).
+ * BUILD 2067 fix ADV2-1/2/3 locks R40-R42: funnel cancelled
+ * paint ownership (exact held-stats shape + genuine-cancel
+ * negative + mutation), tracked cycle pick gating (+ direct
+ * -call mutation), re-up inversion re-disconnect (+ no
+ * -floating negative).
  * BUILD 2067 fix A2-H1 locks R22-R31: user cancel during
  * traffic proof (ok/inconclusive, proof read + adapterStats),
  * held terminal/non-terminal poll, budget expiry, start
@@ -320,7 +325,11 @@ async function svcImpl(method, params) {
           return { status: 200, body: JSON.stringify({ ok: true }) };
         }
         if (action === 'fail' || S.disconnectFail) return { status: 500, body: JSON.stringify('disconnect failed') };
-        if (S.disconnectFlips) S.vpnWord = 'disconnected';
+        /* ADV2-3 locks: per-POST apply control — 'flip' /
+         * 'noflip' override disconnectFlips for this POST
+         * (the held first POST must not flip, the
+         * re-disconnect must). */
+        if (action === 'flip' || (action !== 'noflip' && S.disconnectFlips)) S.vpnWord = 'disconnected';
         return { status: 200, body: JSON.stringify({ ok: true }) };
       }
       if (p === '/servers') return { status: 200, body: JSON.stringify([{ id: 'srv-a' }, { id: 'srv-b' }]) };
@@ -1562,6 +1571,294 @@ async function partB() {
       'L2067-R39 (ADV-1 sibling) held server-pick POST + cancel + reconnect: reconnect gates until the pick lands, then connects',
       'gated=' + gated39 + ' word=' + word('lantern') +
       ' selected=' + S.selected);
+    /* R40 — BUILD 2067 fix ADV2-3 (adversarial round-2 Low):
+     * re-up response-order INVERSION. A connect was floating
+     * at disconnect start; it SETTLES before our disconnect
+     * POST settles (settledSeq lower) but APPLIES after it
+     * in the daemon, so the poll reads 'connected' with no
+     * disconnected read ever observed. Pre-fix the
+     * settledSeq condition refused the re-disconnect and
+     * the cancel was defeated until manual retry. Now any
+     * up word with a connect floating at start
+     * re-disconnects (capped 3); this daemon never goes
+     * down, so the cap burns and expiry stays honest
+     * Connected + still-connected throw, never Idle. */
+    reset();
+    S.vpnWord = 'connected'; S.disconnectFlips = false;
+    lan._vpnWord = 'connected';
+    lan.disconnectBudgetMs = 600;
+    EC.engineState.set('lantern', 'Connected'); wordHistory = [];
+    const floating40 = { kind: 'connect', seq: 9001,
+      settled: false, settledSeq: 0, promise: null, settledPromise: null };
+    lan._daemonPosts.add(floating40);
+    S.disconnectScript = ['hold-ok'];
+    const d40P = lan.disconnect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    /* The floating connect settles FIRST (lower settledSeq
+     * than the disconnect POST will get) — the inversion. */
+    floating40.settled = true;
+    floating40.settledSeq = ++lan._daemonPostSettledSeq;
+    lan._daemonPosts.delete(floating40);
+    while (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const out40 = await d40P;
+    ok(!!out40.e && /still connected/.test(out40.e.message) &&
+       S.disconnectPosts === 4 && word('lantern') === 'Connected' &&
+       !wordHistory.includes('Idle') && lan.running === true,
+      'L2067-R40 (ADV2-3) inversion: connect settled before disconnect POST but applied after — re-disconnects to the cap, honest Connected, never Idle',
+      'posts=' + S.disconnectPosts + ' word=' + word('lantern'));
+    /* R40b — NEGATIVE control: same daemon-never-down shape
+     * with NO connect floating at disconnect start is the
+     * normal disconnect-failure contract — exactly one
+     * disconnect POST, no retry burn, Connected kept. */
+    reset();
+    S.vpnWord = 'connected'; S.disconnectFlips = false;
+    lan._vpnWord = 'connected';
+    lan.disconnectBudgetMs = 600;
+    EC.engineState.set('lantern', 'Connected'); wordHistory = [];
+    let err40b = '';
+    try { await lan.disconnect(); } catch (e) { err40b = e.message; }
+    ok(/still connected/.test(err40b) && S.disconnectPosts === 1 &&
+       word('lantern') === 'Connected' && !wordHistory.includes('Idle'),
+      'L2067-R40b (ADV2-3 NEG) no floating connect: normal disconnect failure does not retry, Connected kept',
+      'posts=' + S.disconnectPosts);
+    /* R40c — ADV2-3 positive settle: inversion shape, but
+     * the re-disconnect takes effect — final Idle matches
+     * the daemon (the cancel is honoured, not defeated). */
+    reset();
+    S.vpnWord = 'connected'; S.disconnectFlips = false;
+    lan._vpnWord = 'connected';
+    EC.engineState.set('lantern', 'Connected'); wordHistory = [];
+    const floating40c = { kind: 'connect', seq: 9002,
+      settled: false, settledSeq: 0, promise: null, settledPromise: null };
+    lan._daemonPosts.add(floating40c);
+    S.disconnectScript = ['hold-ok', 'flip'];
+    const d40cP = lan.disconnect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.disconnectPosts < 1; i++) await sleep(20);
+    floating40c.settled = true;
+    floating40c.settledSeq = ++lan._daemonPostSettledSeq;
+    lan._daemonPosts.delete(floating40c);
+    while (S.disconnectReleases.length) S.disconnectReleases.shift()();
+    const out40c = await d40cP;
+    ok(!!out40c.r && out40c.r.ok === true && S.disconnectPosts === 2 &&
+       word('lantern') === 'Idle' && S.vpnWord === 'disconnected' &&
+       lan.running === false,
+      'L2067-R40c (ADV2-3) inversion re-disconnect lands: cancel honoured, final Idle matches daemon',
+      'posts=' + S.disconnectPosts + ' word=' + word('lantern'));
+
+    /* R41 — BUILD 2067 fix ADV2-2 (adversarial round-2
+     * Medium): the cycle-row server pick goes through the
+     * tracked selectServer door. A held cycle pick gates a
+     * reconnect exactly like the connect-path pick (R39):
+     * Connecting, no connect POST, until the pick lands;
+     * the pick never switches the server under a live
+     * session. */
+    reset();
+    S.holdSelected = true;
+    const pick41 = lan.selectServer('srv-b').then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.selectedReleases.length < 1; i++) await sleep(20);
+    const tracked41 = lan._unsettledDaemonPosts('selected').length === 1;
+    const d41 = await lan.disconnect();
+    const reconnect41 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    await sleep(150);
+    const gated41 = word('lantern') === 'Connecting' && S.connectPosts === 0 &&
+      S.selected === null;
+    S.holdSelected = false;
+    while (S.selectedReleases.length) S.selectedReleases.shift()();
+    const out41 = await reconnect41;
+    const pickOut41 = await pick41;
+    ok(tracked41 && d41 && d41.ok === true && gated41 &&
+       !!pickOut41.r && !!out41.r && out41.r.ok === true &&
+       word('lantern') === 'Connected' && S.vpnWord === 'connected' &&
+       S.selected === 'srv-b',
+      'L2067-R41 (ADV2-2) held cycle pick is tracked: reconnect gates until it lands, then connects',
+      'tracked=' + tracked41 + ' gated=' + gated41 + ' selected=' + S.selected);
+    /* R41b — NEGATIVE control: an unheld cycle pick resolves
+     * normally and the next connect is ungated. */
+    reset();
+    await lan.selectServer('srv-b');
+    const r41b = await lan.connect();
+    ok(S.selected === 'srv-b' && r41b && r41b.ok === true &&
+       word('lantern') === 'Connected' && S.connectPosts === 1,
+      'L2067-R41b (ADV2-2 NEG) settled cycle pick: connect proceeds ungated');
+    /* R41c — MUTATION control (the pre-fix shape): the same
+     * held pick issued DIRECTLY via call('POST',...) is
+     * untracked — the reconnect reaches Connected while it
+     * floats and the pick then lands under the live
+     * session. This proves R41 can actually fail if the
+     * cycle row bypasses selectServer again. */
+    reset();
+    S.holdSelected = true;
+    const pick41c = lan.call('POST', '/server/selected', { id: 'srv-b' })
+      .then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.selectedReleases.length < 1; i++) await sleep(20);
+    const untracked41c = lan._unsettledDaemonPosts('selected').length === 0;
+    const d41c = await lan.disconnect();
+    const out41c = await lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    const liveUnderPick41c = word('lantern') === 'Connected' &&
+      S.selected === null;
+    S.holdSelected = false;
+    while (S.selectedReleases.length) S.selectedReleases.shift()();
+    await pick41c;
+    ok(untracked41c && d41c && d41c.ok === true && !!out41c.r &&
+       liveUnderPick41c && S.selected === 'srv-b' &&
+       word('lantern') === 'Connected',
+      'L2067-R41c (ADV2-2 MUTATION) direct untracked pick lands under the live session — the pre-fix bug, proving R41 bites',
+      'untracked=' + untracked41c + ' selected=' + S.selected);
+
+    /* R42 — BUILD 2067 fix ADV2-1 (adversarial round-2
+     * High): the REAL funnel (extracted from app.js) over
+     * the REAL Lantern controller. Exact probe shape:
+     * attempt A held at the proof-ok adapterStats read ->
+     * cancel tap settles Idle/disconnected -> reconnect B
+     * reaches Connected -> A's read released, A settles
+     * cancelled -> the funnel must paint NOTHING (pre-fix
+     * it painted Idle over the live tunnel). */
+    const appSrc42 = fs.readFileSync(path.join(rendererDir, 'app.js'), 'utf8')
+      .replace(/\r\n/g, '\n');
+    const funnelStart42 = appSrc42.indexOf('let toggleAttemptSeq');
+    const funnelEnd42 = appSrc42.indexOf('/* ---------- note/error bar', funnelStart42);
+    ok(funnelStart42 > 0 && funnelEnd42 > funnelStart42,
+      'L2067-R42 harness: real funnel region located in app.js');
+    const funnelRegion42 = appSrc42.slice(funnelStart42, funnelEnd42);
+    const makeFunnel42 = (region) => {
+      const notices = { notes: [], errors: [], dialogs: [] };
+      const CTRLS = { lantern: lan };
+      const engineState = EC.engineState;
+      const store = { profiles: [], lantern: {} };
+      const ENGINE_LABEL = { lantern: 'Lantern', mozilla: 'Mozilla', v2ray: 'V2Ray' };
+      const isConnectedWord = EC.isConnectedWord;
+      const isInFlightWord = (w) =>
+        ['starting', 'connecting', 'registering', 'reconnecting', 'stopping']
+          .includes(String(w || '').trim().toLowerCase());
+      const shellLog = () => {};
+      const showSvcNote = (t) => notices.notes.push(String(t));
+      const showSvcError = (e) => notices.errors.push(String((e && e.message) || e));
+      const showEmergencyAlternatives = (eng, err) =>
+        notices.dialogs.push(String((err && err.message) || err));
+      const refreshRailStates = () => {}; const refreshConnectBar = () => {};
+      const selectedProfileFor = () => null; const selectedProfile = () => null;
+      const settingGet = () => undefined;
+      const killSwitchUserDisconnected = async () => {};
+      const mozillaSigningOut = false;
+      const mozillaPrepareTracked = async () => ({ verdict: 'proceed' });
+      const userFacingFailureText = (eng, e) => String((e && e.message) || e);
+      let funnelToggle = null;
+      eval(region + '\n;funnelToggle = toggleConnect;'); // eslint-disable-line no-eval
+      return { toggle: funnelToggle, notices };
+    };
+    {
+      reset();
+      const F = makeFunnel42(funnelRegion42);
+      S.holdAdapterStatsAfter = 0;
+      S.statusScript = ['disconnected', 'connected'];
+      const a42 = F.toggle('lantern').then(() => ({ ok: true }), (e) => ({ e }));
+      for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+      await F.toggle('lantern'); // deliberate cancel tap
+      const idle42 = word('lantern') === 'Idle' && S.vpnWord === 'disconnected';
+      S.holdAdapterStatsAfter = -1;
+      S.statusScript = ['disconnected', 'connected'];
+      S.connectPosts = 0;
+      await F.toggle('lantern'); // reconnect B
+      const connected42 = word('lantern') === 'Connected' &&
+        S.vpnWord === 'connected' && lan.running === true;
+      const histBefore42 = wordHistory.length;
+      while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+      const outA42 = await a42;
+      await sleep(30);
+      ok(idle42 && connected42 && !!outA42.ok &&
+         word('lantern') === 'Connected' && S.vpnWord === 'connected' &&
+         lan.running === true &&
+         !wordHistory.slice(histBefore42).includes('Idle') &&
+         F.notices.dialogs.length === 0 && F.notices.errors.length === 0,
+        'L2067-R42 (ADV2-1) stale cancelled attempt settles after reconnect Connected: funnel paints nothing, word stays Connected',
+        'word=' + word('lantern') + ' hist=' + JSON.stringify(wordHistory));
+    }
+    /* R42b — NEGATIVE control: a genuine cancel (no
+     * reconnect) still resolves Idle with the cancelled
+     * note, no dialog, no stuck Connecting. */
+    {
+      reset();
+      const F = makeFunnel42(funnelRegion42);
+      S.holdAdapterStatsAfter = 0;
+      S.statusScript = ['disconnected', 'connected'];
+      const a42b = F.toggle('lantern').then(() => ({ ok: true }), (e) => ({ e }));
+      for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+      await F.toggle('lantern'); // deliberate cancel
+      S.holdAdapterStatsAfter = -1;
+      while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+      await a42b;
+      await sleep(30);
+      ok(word('lantern') === 'Idle' && S.vpnWord === 'disconnected' &&
+         lan.running === false &&
+         F.notices.notes.some((t) => /connect cancelled/.test(t)) &&
+         F.notices.dialogs.length === 0 && F.notices.errors.length === 0,
+        'L2067-R42b (ADV2-1 NEG) genuine cancel still resolves Idle with the cancelled note, never stuck Connecting',
+        'word=' + word('lantern') + ' notes=' + JSON.stringify(F.notices.notes));
+    }
+    /* R42c — stale A settles while B is still Connecting:
+     * no false Idle over B's in-flight word either; B then
+     * reaches Connected. */
+    {
+      reset();
+      const F = makeFunnel42(funnelRegion42);
+      S.holdAdapterStatsAfter = 0;
+      S.statusScript = ['disconnected', 'connected'];
+      const a42c = F.toggle('lantern').then(() => ({ ok: true }), (e) => ({ e }));
+      for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+      await F.toggle('lantern'); // cancel A
+      S.statusScript = ['disconnected', 'connected'];
+      S.connectPosts = 0;
+      const b42c = F.toggle('lantern').then(() => ({ ok: true }), (e) => ({ e }));
+      for (let i = 0; i < 100 && S.adapterStatsReleases.length < 2; i++) await sleep(20);
+      const connecting42c = word('lantern') === 'Connecting';
+      S.adapterStatsReleases.shift()(); // release A only
+      await a42c;
+      await sleep(30);
+      const stillConnecting42c = word('lantern') === 'Connecting';
+      S.holdAdapterStatsAfter = -1;
+      while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+      await b42c;
+      ok(connecting42c && stillConnecting42c &&
+         word('lantern') === 'Connected' && S.vpnWord === 'connected' &&
+         F.notices.dialogs.length === 0,
+        'L2067-R42c (ADV2-1) stale cancelled attempt settles during reconnect Connecting: no false Idle, B reaches Connected',
+        'word=' + word('lantern') + ' hist=' + JSON.stringify(wordHistory));
+    }
+    /* R42d — MUTATION control: the pre-fix funnel shape
+     * (cancelled catch paints Idle unconditionally — both
+     * ownership guards removed from the extracted region)
+     * resurrects the false Idle over the live tunnel,
+     * proving R42 bites. */
+    {
+      reset();
+      const mutated42 = funnelRegion42
+        .replace('if (!toggleAttemptCurrent(engine, token)) return false;',
+          'if (false) return false;')
+        .replaceAll('if (!toggleAttemptCurrent(engine, attemptToken)) {',
+          'if (false) {')
+        .replace("if (w && w !== 'idle' && !isInFlightWord(word)) return false;",
+          'if (false) return false;');
+      ok(mutated42 !== funnelRegion42,
+        'L2067-R42d harness: mutation applied to the funnel region');
+      const F = makeFunnel42(mutated42);
+      S.holdAdapterStatsAfter = 0;
+      S.statusScript = ['disconnected', 'connected'];
+      const a42d = F.toggle('lantern').then(() => ({ ok: true }), (e) => ({ e }));
+      for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+      await F.toggle('lantern'); // cancel
+      S.holdAdapterStatsAfter = -1;
+      S.statusScript = ['disconnected', 'connected'];
+      S.connectPosts = 0;
+      await F.toggle('lantern'); // reconnect B -> Connected
+      const connected42d = word('lantern') === 'Connected';
+      while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+      await a42d;
+      await sleep(30);
+      ok(connected42d && word('lantern') === 'Idle' &&
+         S.vpnWord === 'connected' && lan.running === true,
+        'L2067-R42d (ADV2-1 MUTATION) unguarded cancelled paint resurrects Idle over the live tunnel — proving R42 bites',
+        'word=' + word('lantern') + ' daemon=' + S.vpnWord);
+    }
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}
@@ -1616,6 +1913,20 @@ function partC() {
     'L2060-S6b connect resolves by 240 s polling, disconnect by 30 s polling (D-4/D-6)');
   ok(/Smart routing is not in the host Lantern API allow-list yet/.test(ctrlSrc),
     'L2060-S6c setSmartRouting refusal text is the allow-list reason');
+  /* BUILD 2067 fix ADV2-1/2/3 source locks. */
+  const appSrc = read('electron/renderer/app.js');
+  ok(!/\.call\('POST'/.test(appSrc) &&
+     /await CTRLS\.lantern\.selectServer\(next\.id \|\| next\.serverId\);/.test(appSrc),
+    'L2067-S11 (ADV2-2) app.js issues no direct mutating daemon POST; the cycle pick goes through selectServer');
+  ok(/selectServer\(id\) \{\s*\n\s*return this\._trackedDaemonPost\('selected', '\/server\/selected', \{ id \}\)\.promise;/.test(ctrlSrc),
+    'L2067-S11a (ADV2-2) selectServer is settlement-tracked via _trackedDaemonPost');
+  ok(/function paintCancelledIdle\(engine, token\)/.test(appSrc) &&
+     /if \(!toggleAttemptCurrent\(engine, attemptToken\)\) \{/.test(appSrc) &&
+     !/if \(e && e\.cancelled\) \{[\s\S]{0,200}engineState\.set\(engine, 'Idle'\);/.test(appSrc),
+    'L2067-S12 (ADV2-1) funnel cancelled paint is attempt-token owned; no unconditional Idle in the cancelled catch');
+  ok(/\(sawDisconnected \|\| floatingConnects\.length > 0\)/.test(ctrlSrc) &&
+     !/settledSeq > lastDisconnectPost\.settledSeq/.test(ctrlSrc),
+    'L2067-S13 (ADV2-3) re-disconnect keys on a connect floating at disconnect start, never on settlement order');
   /* The dead Q7 control is gone in the v2059 template: no
    * lantern:// chip, no private-server row on the Lantern page. */
   const tpl = JSON.parse(read('electron/renderer/templates.json'));

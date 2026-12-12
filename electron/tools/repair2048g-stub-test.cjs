@@ -297,8 +297,13 @@ async function startHost() {
   ok(!!lanErr && /allow-list/.test(lanErr.message),
     'G-LANTERN-ALLOWLIST: addPrivateServer refuses with the allow-list reason its disabled rows state', lanErr && lanErr.message);
   const lanCyc = sliceOf(appSrc, 'async function cycleLanternServer', 'function wireChipbtns()');
-  ok(/CTRLS\.lantern\.servers\(\)/.test(lanCyc) && /CTRLS\.lantern\.call\('POST', '\/server\/selected'/.test(lanCyc),
-    'G-LANTERN-CYCLE-WIRING: cycleLanternServer (page krow + Settings row) cycles the daemon list and posts the pick');
+  /* BUILD 2067 ADV2-2 re-pin (stronger): the pick posts
+   * through the settlement-tracked selectServer door,
+   * never a direct untracked call('POST', ...). */
+  ok(/CTRLS\.lantern\.servers\(\)/.test(lanCyc) &&
+     /CTRLS\.lantern\.selectServer\(next\.id \|\| next\.serverId\)/.test(lanCyc) &&
+     !/\.call\('POST'/.test(lanCyc),
+    'G-LANTERN-CYCLE-WIRING: cycleLanternServer (page krow + Settings row) cycles the daemon list and posts the pick via tracked selectServer');
 
   /* ================= Engine-page wiring locks (chipbtns / krows / faces) ================= */
   ok(/currentScreen === 'v2ray' && \/subscriptions\/i\.test\(nm\)\) go\(\(\) => \{ location\.hash = '#\/servers'; \}\)/.test(krowSlice) &&
