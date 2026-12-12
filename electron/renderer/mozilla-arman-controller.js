@@ -187,6 +187,8 @@ class MozillaArmanController {
     this._promptedSteps = new Map(); // step instance key -> prompt count
     // Bootstrap state (delta2049 §1.7, mobile mozilla_bootstrap.dart).
     this._bootstrapGen = 0;
+    this._bootstrapCancelEpoch = 0; // bumped ONLY by explicit cancel (Moz-2)
+    this._prepareFlight = null; // single-flight join handle {force, promise}
     this._startingDonor = null;
     this._activeDonorFace = null;
     // Connection-test retest backoff (arman: core_controller _retest*).
@@ -445,10 +447,35 @@ class MozillaArmanController {
   }
 
   // prepareIfNeeded({force}) — the port of mobile mozilla_bootstrap.dart:210.
-  // Exactly three call sites: connect tap (gated), "Prepare now" (force),
-  // Settings "Guardian pass" row (force). Never at core start, app launch,
-  // or before/during sign-in (prepare needs a candidate account).
+  // Call sites: connect tap (gated), "Prepare now" (force), Settings
+  // "Guardian pass" row (force), manual ping gate. Never at core start,
+  // app launch, page-open auto-ping (Moz-2: opening the page must not
+  // start a donor), or before/during sign-in.
+  // BUILD 2065 F2c (Moz-2): concurrent prepares JOIN one flight instead
+  // of each bumping _bootstrapGen and cancelling the other (manual ping
+  // vs connect tap silently aborting each other). A force caller joining
+  // a non-force flight waits for it to settle, re-checks the cancel
+  // epoch AFTER the wait, then re-runs forced — two queued forces
+  // collapse (the second joins the first's forced flight). Explicit
+  // cancel still wins: it bumps the epoch, so a queued force never
+  // starts a donor after the user stopped.
   async prepareIfNeeded({ force = false } = {}) {
+    const flight = this._prepareFlight;
+    if (flight) {
+      if (!force || flight.force) return flight.promise;
+      const epoch = this._bootstrapCancelEpoch;
+      await flight.promise.catch(() => {});
+      if (epoch !== this._bootstrapCancelEpoch) return { status: 'cancelled' };
+      return this.prepareIfNeeded({ force: true });
+    }
+    const promise = this._prepareIfNeededInner({ force });
+    const mine = { force: !!force, promise };
+    this._prepareFlight = mine;
+    try { return await promise; }
+    finally { if (this._prepareFlight === mine) this._prepareFlight = null; }
+  }
+
+  async _prepareIfNeededInner({ force = false } = {}) {
     const gen = ++this._bootstrapGen;
     const cancelled = () => gen !== this._bootstrapGen;
     try {
@@ -602,11 +629,11 @@ class MozillaArmanController {
   // Cancellation (delta2049 D9): generation bump; every await re-checks.
   // cancelFromCascade: a cascade from the donor engine itself during its own
   // start must NOT abort the prepare (2098 V-1); any other cascade cancels.
-  cancelPrepare() { this._bootstrapGen += 1; }
+  cancelPrepare() { this._bootstrapGen += 1; this._bootstrapCancelEpoch += 1; }
 
   cancelPrepareFromCascade(fromEngine) {
     if (fromEngine && fromEngine === this._startingDonor) return;
-    this._bootstrapGen += 1;
+    this._bootstrapGen += 1; this._bootstrapCancelEpoch += 1;
   }
 
   // -- sign-in flow (arman: signin_dialog.dart; frozen PKCE contract) -------
@@ -984,10 +1011,11 @@ class MozillaArmanController {
 }
 
 function withTimeoutMs(promise, ms) {
+  let timer = null;
   return Promise.race([
     promise,
-    sleep(ms).then(() => { throw new Error('timeout'); }),
-  ]);
+    new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('timeout')), ms); }),
+  ]).finally(() => { if (timer !== null) clearTimeout(timer); });
 }
 
 if (typeof module !== 'undefined' && module.exports) {

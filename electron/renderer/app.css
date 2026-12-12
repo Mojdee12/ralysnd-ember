@@ -246,6 +246,14 @@ input,select,textarea{background:var(--panel2);border:1px solid var(--line);bord
 .mozilla-locations-head .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
 .mozilla-location-rows{display:block;width:100%;}
 .mozilla-ping-error{color:var(--red);font-size:12.5px;line-height:1.45;padding:6px 0 2px;}
+/* BUILD 2065 F2c (A2-1/A2-4): the progress/summary line and the
+ * empty-list message are direct panel children, outside the
+ * .krow/head scopes that style .nm/.ds — without these rules
+ * they rendered at inherited 16px. Mirror the head note. */
+.mozilla-ping-progress{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
+.mozilla-locations-panel > .t .nm{font-size:14.5px;font-weight:600;color:var(--text);}
+.mozilla-locations-panel > .t .ds{margin-top:3px;font-size:12.5px;color:var(--dim);line-height:1.45;}
+.mozilla-choose-busy{opacity:.55;cursor:wait !important;}
 .mozilla-ping-busy{opacity:.55;cursor:wait;}
 .mozilla-location-row .val{max-width:none;overflow:visible;}
 .mozilla-ping-one{cursor:pointer;font-size:10.5px;font-weight:700;letter-spacing:1.2px;

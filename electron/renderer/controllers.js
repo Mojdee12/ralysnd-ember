@@ -149,14 +149,24 @@ async function openExternalUrl(url) {
  * callers treat it as the refusal it is, never as a stream),
  * instead of reading it as SSE and returning a fake-success
  * {status:200, streamed:true} with zero locations painted. */
-async function apiDashboardStream(method, path, body, timeoutMs, onLine) {
+async function apiDashboardStream(method, path, body, timeoutMs, onLine, opts) {
+  /* BUILD 2065 F2c (Moz-4): opts.signal is the caller's Stop —
+   * combined with the timeout so aborting closes the host
+   * request, the host cancels the driver, and the core ctx
+   * ends the measurement (Stop used to only bump a run-id
+   * while the core kept measuring under pingMu). */
+  const callerSignal = opts && opts.signal ? opts.signal : null;
   let res;
   try {
     res = await fetch('/api/mozilla/dashboard-stream', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-ember-api-token': emberApiToken() },
       body: JSON.stringify({ method, path, body: body === undefined ? {} : body, timeoutMs }),
-      signal: emberApiTimeoutSignal(timeoutMs),
+      signal: callerSignal
+        ? (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([callerSignal, emberApiTimeoutSignal(timeoutMs)].filter(Boolean))
+          : callerSignal)
+        : emberApiTimeoutSignal(timeoutMs),
     });
   } catch (e) {
     const err = new Error('Ember host unreachable for /api/mozilla/dashboard-stream: ' + (e && e.message ? e.message : String(e)));
@@ -2935,13 +2945,17 @@ class MozillaController extends ProcEngine {
    * the core settings (proxy.country: '' recommended, 'fastest', or
    * a code). The host route returns ONLY that field — the raw
    * config can carry relay secrets and never reaches the renderer
-   * (privacy law). Unknown/unreadable → '' (arman's default). */
+   * (privacy law). BUILD 2065 F2c (Moz-3): unreadable/malformed →
+   * null (UNKNOWN), never '' — '' is the real Recommended choice,
+   * and faking it marked Recommended chosen and made it
+   * unchoosable (same-country no-op) when the core held another
+   * country. The panel paints no marker for null. */
   async settingsCountry() {
     try {
       const s = await this._apiBridgeSettings();
-      const c = s && s.proxy && typeof s.proxy.country === 'string' ? s.proxy.country : '';
-      return c;
-    } catch { return ''; }
+      if (!s || !s.proxy || typeof s.proxy.country !== 'string') return null;
+      return s.proxy.country;
+    } catch { return null; }
   }
   async _apiBridgeSettings() {
     if (!this._api) this._arman();
@@ -2969,6 +2983,7 @@ class MozillaController extends ProcEngine {
      * Default stays fresh:true (the explicit-ping shape T9 pins).
      * The batch fallback is the non-streaming shape, same fresh. */
     const fresh = !opts || opts.fresh !== false;
+    const stopSignal = opts && opts.signal ? opts.signal : null;
     const body = { codes: codes || [], fresh, stream: true };
     const batchBody = { codes: codes || [], fresh };
     let done = null;
@@ -2984,13 +2999,21 @@ class MozillaController extends ProcEngine {
         measured++;
         if (typeof onPing === 'function') onPing(rec);
       }
-      });
+      }, { signal: stopSignal });
     } catch (e) {
       /* The stream failed before delivering any line: fall back
        * to the batch POST (R-HTTP P-2), feeding its locations
        * through onPing in order, exactly as the old fallback
        * did. A failure AFTER lines landed rethrows — the batch
        * would double-deliver the rows already painted. */
+      /* Moz-4: a user Stop is NOT a stream failure — never fall
+       * back to the batch POST (that would restart the very
+       * measurement Stop cancelled, behind pingMu). */
+      if (stopSignal && stopSignal.aborted) {
+        const stopped = new Error('Ping stopped.');
+        stopped.code = 'PING_STOPPED';
+        throw stopped;
+      }
       if (measured > 0 || done) throw e;
       const res = await this.api('POST', '/api/locations/ping', batchBody, MOZILLA_PING_TIMEOUT_MS, 'Ping');
       if (typeof onPing === 'function') {

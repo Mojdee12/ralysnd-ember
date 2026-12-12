@@ -671,7 +671,7 @@ function createHttpApi(deps) {
    * as exactly ONE final event with its status + json.error;
    * a dead core as {status:0, error}, which is what the
    * renderer's batch fallback keys on. */
-  async function mozillaPingStreamRoute(ctx, res) {
+  async function mozillaPingStreamRoute(ctx, req, res) {
     res.writeHead(200, {
       'content-type': 'text/event-stream',
       'cache-control': 'no-cache',
@@ -687,13 +687,32 @@ function createHttpApi(deps) {
     const body = (ctx.body && ctx.body.body && typeof ctx.body.body === 'object') ? ctx.body.body : {};
     const codes = Array.isArray(body.codes) ? body.codes : [];
     const fresh = body.fresh === true;
+    let cancelPing = null;
+    let clientGone = false;
+    /* BUILD 2065 F2c (Moz-4): renderer Stop aborts its fetch;
+     * the request/response close here must cancel the driver
+     * fetch to the core, whose ctx then ends the measurement
+     * and frees pingMu. Before, only the promise was kept and
+     * the core measured on behind a UI that said Stop. */
+    const onClientClose = () => {
+      clientGone = true;
+      if (cancelPing) { try { cancelPing(); } catch {} }
+    };
+    /* res 'close' only: req 'close' also fires when the request
+     * body merely completed, which would cancel every ping. */
+    if (res && typeof res.on === 'function') res.on('close', onClientClose);
     try {
       const api = await needFn('mozillaDriverApi')();
-      const { promise } = api.pingLocationsLive(codes, { fresh, onEvent: (loc) => sendLine(loc) });
-      const done = await promise;
+      const live = api.pingLocationsLive(codes, { fresh, onEvent: (loc) => { if (!clientGone) sendLine(loc); } });
+      cancelPing = live.cancel;
+      if (clientGone) onClientClose();
+      const done = await live.promise;
+      cancelPing = null; // settled: the res 'close' after end() must not cancel a finished ping
+      if (clientGone) return;
       sendLine({ done: true, pinged_at: (done && done.pingedAt) || null, measured: (done && done.measured) || 0 });
       sendFinal({ status: 200, streamed: true });
     } catch (e) {
+      if (clientGone) return; // Stop: client already gone, no final to send
       if (e && typeof e.statusCode === 'number') {
         sendFinal({ status: e.statusCode, json: { error: e.message || ('HTTP ' + e.statusCode) } });
       } else {
@@ -715,7 +734,7 @@ function createHttpApi(deps) {
      * loopback stream. The validation above still guards
      * both (H1 refusals are whole answers, unchanged). */
     if (ctx.body && ctx.body.path === '/api/locations/ping') {
-      return mozillaPingStreamRoute(ctx, res);
+      return mozillaPingStreamRoute(ctx, req, res);
     }
     res.writeHead(200, {
       'content-type': 'text/event-stream',
