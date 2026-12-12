@@ -25,6 +25,10 @@
  * negative + mutation), tracked cycle pick gating (+ direct
  * -call mutation), re-up inversion re-disconnect (+ no
  * -floating negative).
+ * BUILD 2067 fix ADV3-4 locks R43: funnel disconnect/cancel
+ * cleanup token recheck after the hop-stop await + session
+ * identity end (stale disconnect/cancel after reconnect,
+ * genuine negatives, failed-reconnect no-leak, mutation).
  * BUILD 2067 fix A2-H1 locks R22-R31: user cancel during
  * traffic proof (ok/inconclusive, proof read + adapterStats),
  * held terminal/non-terminal poll, budget expiry, start
@@ -1859,6 +1863,247 @@ async function partB() {
         'L2067-R42d (ADV2-1 MUTATION) unguarded cancelled paint resurrects Idle over the live tunnel — proving R42 bites',
         'word=' + word('lantern') + ' daemon=' + S.vpnWord);
     }
+
+    /* R43 — BUILD 2067 fix ADV3-4 (adversarial round-3 Low):
+     * funnel disconnect/cancel cleanup had no token recheck
+     * after the hop-stop await, so a stale cleanup nulled the
+     * reconnect's traffic session under its Connected word.
+     * The REAL funnel region + the REAL endTrafficSession +
+     * the REAL killSwitchUserDisconnected (extracted from
+     * app.js) over a stub V2Ray controller/BYE-DPI hop whose
+     * stop can be held; reconnect B goes through the real
+     * funnel connect branch. */
+    const extractFn43 = (src, sig) => {
+      const i = src.indexOf(sig);
+      if (i < 0) return '';
+      const j = src.indexOf('\n}\n', i);
+      return j < 0 ? '' : src.slice(i, j + 3);
+    };
+    const endFn43 = extractFn43(appSrc42, 'async function endTrafficSession');
+    const ksFn43 = extractFn43(appSrc42, 'async function killSwitchUserDisconnected');
+    ok(endFn43.includes('expectedSession') && ksFn43.includes('killSwitchAnyCoveredLive()'),
+      'L2067-R43 harness: real endTrafficSession + killSwitchUserDisconnected extracted from app.js');
+    const makeFunnel43 = (region, endFn) => {
+      const notices = { notes: [], errors: [], dialogs: [] };
+      const profile = { id: 'p1', engine: 'v2ray', protocol: 'vless', name: 'P1' };
+      const engineState = EC.engineState;
+      const v2 = {
+        running: false, cfg: { socksPort: 10808 }, failStart: false,
+        async stop() { this.running = false; engineState.set('v2ray', 'Idle'); },
+        async start() {
+          if (this.failStart) throw new Error('stub start refused');
+          this.running = true; engineState.set('v2ray', 'Connected');
+        },
+      };
+      const CTRLS = { v2ray: v2, singbox: { running: false } };
+      const BYEDPI = {
+        socksPort: 20864, startCalls: 0, stopCalls: 0,
+        holdStop: false, stopReleases: [],
+        async startForHop() { this.startCalls++; },
+        async stopForHop() {
+          this.stopCalls++;
+          if (this.holdStop) await new Promise((r) => this.stopReleases.push(r));
+        },
+      };
+      const store = { profiles: [profile], lantern: {} };
+      const ENGINE_LABEL = { lantern: 'Lantern', mozilla: 'Mozilla', v2ray: 'V2Ray' };
+      const isConnectedWord = EC.isConnectedWord;
+      const isInFlightWord = (w) =>
+        ['starting', 'connecting', 'registering', 'reconnecting', 'stopping']
+          .includes(String(w || '').trim().toLowerCase());
+      const shellLog = () => {};
+      const showSvcNote = (t) => notices.notes.push(String(t));
+      const showSvcError = (e) => notices.errors.push(String((e && e.message) || e));
+      const showEmergencyAlternatives = (eng, err) =>
+        notices.dialogs.push(String((err && err.message) || err));
+      const refreshRailStates = () => {}; const refreshConnectBar = () => {};
+      const selectedProfileFor = () => null;
+      const selectedProfile = () => profile;
+      const selectedProfileFromPicker = () => profile;
+      const settings43 = { tunMode: true, byedpiHop: true, killSwitch: true,
+        socksPort: 10808, tunnelMtu: 0, lanSharing: false };
+      const settingGet = (k) => settings43[k];
+      const KILLSWITCH_ENGINES = ['v2ray', 'mozilla', 'lantern'];
+      const killSwitchCovered = (e) => KILLSWITCH_ENGINES.includes(e);
+      const killSwitchAnyCoveredLive = () =>
+        KILLSWITCH_ENGINES.some((e) => isConnectedWord(engineState.get(e)));
+      let disarmCalls = 0;
+      const killSwitchDisarm = async () => { disarmCalls++; };
+      const persistProfiles = async () => {};
+      const mozillaSigningOut = false;
+      const mozillaPrepareTracked = async () => ({ verdict: 'proceed' });
+      const userFacingFailureText = (eng, e) => String((e && e.message) || e);
+      const EP = { CUSTOM_PROTOCOL: 'custom', CUSTOM_OUTBOUND_PROTOCOL: 'custom-outbound',
+        isCustomProfile: () => false, buildXrayConfig: () => ({}),
+        buildSingboxConfig: () => ({}) };
+      const xrayConnectOpts = () => ({ metricsPort: 0, trafficAccounting: false });
+      const noteMetricsPortConnected = () => {};
+      const noteCustomConnected = () => {};
+      const customConnectPlan = () => null;
+      const perAppOpts = () => null;
+      const v2rayProofOpts = () => ({});
+      const newClashSecret = () => 'stub-secret';
+      const secretsGet = async () => null;
+      let trafficSession = null;
+      let v2rayHopActive = false;
+      let funnelApi = null;
+      eval(endFn + '\n' + ksFn43 + '\n' + region + // eslint-disable-line no-eval
+        '\n;funnelApi = { toggle: toggleConnect,' +
+        ' setSession: (s) => { trafficSession = s; },' +
+        ' getSession: () => trafficSession,' +
+        ' setHop: (v) => { v2rayHopActive = v; },' +
+        ' getHop: () => v2rayHopActive };');
+      return { ...funnelApi, notices, v2, BYEDPI,
+        disarms: () => disarmCalls };
+    };
+    const presetConnected43 = (F) => {
+      const sessionA = { engine: 'v2ray', profileId: 'p1', bytes: 0, down: 0 };
+      F.setSession(sessionA); F.setHop(true);
+      F.v2.running = true; EC.engineState.set('v2ray', 'Connected');
+      return sessionA;
+    };
+    const waitHeldHop43 = async (F) => {
+      for (let i = 0; i < 100 && F.BYEDPI.stopReleases.length < 1; i++) await sleep(10);
+      return F.BYEDPI.stopReleases.length >= 1;
+    };
+    /* R43 exact probe: disconnect A held at hop stop ->
+     * reconnect B Connected with its session -> A resumes:
+     * B's session, hop flag and kill switch all survive. */
+    {
+      const F = makeFunnel43(funnelRegion42, endFn43);
+      const sessionA = presetConnected43(F);
+      F.BYEDPI.holdStop = true;
+      const a43 = F.toggle('v2ray').then(() => ({ ok: true }), (e) => ({ e }));
+      const held43 = await waitHeldHop43(F);
+      const idle43 = word('v2ray') === 'Idle';
+      F.BYEDPI.holdStop = false;
+      await F.toggle('v2ray'); // reconnect B through the real funnel
+      const sessionB = F.getSession();
+      const connected43 = word('v2ray') === 'Connected' && F.v2.running === true &&
+        sessionB && sessionB !== sessionA && F.getHop() === true;
+      while (F.BYEDPI.stopReleases.length) F.BYEDPI.stopReleases.shift()();
+      const outA43 = await a43;
+      await sleep(20);
+      ok(held43 && idle43 && connected43 && !!outA43.ok &&
+         word('v2ray') === 'Connected' && F.getSession() === sessionB &&
+         F.getHop() === true && F.disarms() === 0 &&
+         F.notices.errors.length === 0 && F.notices.dialogs.length === 0,
+        'L2067-R43 (ADV3-4) stale disconnect cleanup after reconnect: B session/hop/kill-switch survive under Connected',
+        'word=' + word('v2ray') + ' sessionKept=' + (F.getSession() === sessionB) +
+        ' hop=' + F.getHop() + ' disarms=' + F.disarms());
+    }
+    /* R43b — NEGATIVE control: a genuine disconnect (no
+     * reconnect) still ends the session, stops the hop and
+     * disarms the kill switch exactly once. */
+    {
+      const F = makeFunnel43(funnelRegion42, endFn43);
+      presetConnected43(F);
+      await F.toggle('v2ray');
+      ok(word('v2ray') === 'Idle' && F.getSession() === null &&
+         F.getHop() === false && F.BYEDPI.stopCalls === 1 && F.disarms() === 1 &&
+         F.notices.errors.length === 0 && F.notices.dialogs.length === 0,
+        'L2067-R43b (ADV3-4 NEG) genuine disconnect ends session, stops hop, disarms once',
+        'word=' + word('v2ray') + ' disarms=' + F.disarms());
+    }
+    /* R43c — stale cancel: cancel A held at hop stop ->
+     * reconnect B Connected -> A resumes: B's session
+     * survives, no Idle paint, no cancelled note. */
+    {
+      const F = makeFunnel43(funnelRegion42, endFn43);
+      const sessionA = { engine: 'v2ray', profileId: 'p1', bytes: 0, down: 0 };
+      F.setSession(sessionA); F.setHop(true);
+      F.v2.running = false; EC.engineState.set('v2ray', 'Connecting');
+      F.BYEDPI.holdStop = true;
+      const a43c = F.toggle('v2ray').then(() => ({ ok: true }), (e) => ({ e }));
+      const held43c = await waitHeldHop43(F);
+      F.BYEDPI.holdStop = false;
+      await F.toggle('v2ray'); // reconnect B
+      const sessionB = F.getSession();
+      const connected43c = word('v2ray') === 'Connected' &&
+        sessionB && sessionB !== sessionA && F.getHop() === true;
+      while (F.BYEDPI.stopReleases.length) F.BYEDPI.stopReleases.shift()();
+      const outA43c = await a43c;
+      await sleep(20);
+      ok(held43c && connected43c && !!outA43c.ok &&
+         word('v2ray') === 'Connected' && F.getSession() === sessionB &&
+         F.getHop() === true &&
+         !F.notices.notes.some((t) => /connect cancelled/.test(t)) &&
+         F.notices.errors.length === 0 && F.notices.dialogs.length === 0,
+        'L2067-R43c (ADV3-4) stale cancel cleanup after reconnect: B session survives, no Idle, no cancelled note',
+        'word=' + word('v2ray') + ' sessionKept=' + (F.getSession() === sessionB));
+    }
+    /* R43d — NEGATIVE control: a genuine cancel still ends
+     * the session, stops the hop, paints Idle with the note. */
+    {
+      const F = makeFunnel43(funnelRegion42, endFn43);
+      F.setSession({ engine: 'v2ray', profileId: 'p1', bytes: 0, down: 0 });
+      F.setHop(true);
+      F.v2.running = false; EC.engineState.set('v2ray', 'Connecting');
+      await F.toggle('v2ray'); // deliberate cancel
+      ok(word('v2ray') === 'Idle' && F.getSession() === null &&
+         F.getHop() === false && F.BYEDPI.stopCalls === 1 &&
+         F.notices.notes.some((t) => /connect cancelled/.test(t)) &&
+         F.notices.dialogs.length === 0,
+        'L2067-R43d (ADV3-4 NEG) genuine cancel ends session, stops hop, Idle + cancelled note',
+        'word=' + word('v2ray'));
+    }
+    /* R43e — stale disconnect, reconnect B FAILS: nothing
+     * leaks — A's unreplaced session is still ended by A's
+     * identity cleanup, B's failure stops the hop, and the
+     * kill-switch call disarms (no covered word live). */
+    {
+      const F = makeFunnel43(funnelRegion42, endFn43);
+      presetConnected43(F);
+      F.BYEDPI.holdStop = true;
+      const a43e = F.toggle('v2ray').then(() => ({ ok: true }), (e) => ({ e }));
+      const held43e = await waitHeldHop43(F);
+      F.BYEDPI.holdStop = false;
+      F.v2.failStart = true;
+      const origRead43e = EC.readRealState;
+      EC.readRealState = async () => ({ word: 'Failed', running: false, detail: 'stub' });
+      try { await F.toggle('v2ray'); } finally { EC.readRealState = origRead43e; }
+      const failed43e = word('v2ray') === 'Failed' && F.getHop() === false;
+      while (F.BYEDPI.stopReleases.length) F.BYEDPI.stopReleases.shift()();
+      const outA43e = await a43e;
+      await sleep(20);
+      ok(held43e && failed43e && !!outA43e.ok &&
+         word('v2ray') === 'Failed' && F.getSession() === null &&
+         F.getHop() === false && F.disarms() === 1,
+        'L2067-R43e (ADV3-4) stale disconnect + failed reconnect: old session ended, hop stopped, kill switch released — no leak',
+        'word=' + word('v2ray') + ' session=' + JSON.stringify(F.getSession()) +
+        ' disarms=' + F.disarms());
+    }
+    /* R43f — MUTATION control: both belts removed (token
+     * rechecks in the cleanup paths + the session identity
+     * guard — the pre-fix shape) resurrects the nulling of
+     * B's session under its Connected word. */
+    {
+      const mutatedRegion43 = funnelRegion42
+        .replaceAll('if (!toggleAttemptCurrent(engine, attemptToken)) {',
+          'if (false) {');
+      const mutatedEnd43 = endFn43.replace(
+        'if (expectedSession !== undefined && trafficSession !== expectedSession) return;',
+        'if (false) return;');
+      ok(mutatedRegion43 !== funnelRegion42 && mutatedEnd43 !== endFn43,
+        'L2067-R43f harness: mutation applied to funnel region + endTrafficSession');
+      const F = makeFunnel43(mutatedRegion43, mutatedEnd43);
+      const sessionA = presetConnected43(F);
+      F.BYEDPI.holdStop = true;
+      const a43f = F.toggle('v2ray').then(() => ({ ok: true }), (e) => ({ e }));
+      const held43f = await waitHeldHop43(F);
+      F.BYEDPI.holdStop = false;
+      await F.toggle('v2ray'); // reconnect B -> Connected, session B
+      const sessionB = F.getSession();
+      const connected43f = word('v2ray') === 'Connected' &&
+        sessionB && sessionB !== sessionA;
+      while (F.BYEDPI.stopReleases.length) F.BYEDPI.stopReleases.shift()();
+      await a43f;
+      await sleep(20);
+      ok(held43f && connected43f && word('v2ray') === 'Connected' &&
+         F.getSession() === null,
+        'L2067-R43f (ADV3-4 MUTATION) unguarded stale cleanup nulls B session under Connected — proving R43 bites',
+        'word=' + word('v2ray') + ' session=' + JSON.stringify(F.getSession()));
+    }
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}
@@ -1927,6 +2172,19 @@ function partC() {
   ok(/\(sawDisconnected \|\| floatingConnects\.length > 0\)/.test(ctrlSrc) &&
      !/settledSeq > lastDisconnectPost\.settledSeq/.test(ctrlSrc),
     'L2067-S13 (ADV2-3) re-disconnect keys on a connect floating at disconnect start, never on settlement order');
+  /* BUILD 2067 fix ADV3-4 source lock: disconnect/cancel
+   * cleanup captures its session, rechecks the attempt token
+   * after the hop-stop await, ends the session by identity,
+   * and the kill-switch disarm still re-reads live covered
+   * words (never token-skipped into a stranded arm). */
+  ok(/const sessionAtDisconnect = trafficSession;/.test(appSrc) &&
+     /const sessionAtCancel = trafficSession;/.test(appSrc) &&
+     /async function endTrafficSession\(expectedSession\)/.test(appSrc) &&
+     /if \(expectedSession !== undefined && trafficSession !== expectedSession\) return;/.test(appSrc) &&
+     /await endTrafficSession\(sessionAtDisconnect\);/.test(appSrc) &&
+     /await endTrafficSession\(sessionAtCancel\)/.test(appSrc) &&
+     /async function killSwitchUserDisconnected\(engine\) \{[\s\S]{0,600}if \(killSwitchAnyCoveredLive\(\)\) return;/.test(appSrc),
+    'L2067-S14 (ADV3-4) funnel cleanup token-rechecks after hop await, ends session by identity, kill-switch re-reads live words');
   /* The dead Q7 control is gone in the v2059 template: no
    * lantern:// chip, no private-server row on the Lantern page. */
   const tpl = JSON.parse(read('electron/renderer/templates.json'));
