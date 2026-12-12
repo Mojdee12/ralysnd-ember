@@ -44,8 +44,8 @@ ok(/paintMozillaLocations\(\{ freshTest: true \}\)/.test(app), 'header refresh-p
 // L-2065-4 Recommended/Fastest + chosen country + choose no-op
 ok(/choiceRow\('', 'Recommended'/.test(panel) && /choiceRow\('fastest', 'Fastest'/.test(panel), 'Recommended/Fastest choice rows');
 ok(/settingsCountry\(\)/.test(panel), 'chosen country read on load (arman settings proxy.country)');
-ok(/mozillaChooseBusy !== null\) return;/.test(panel), 'choose no-op while busy');
-ok(/toLowerCase\(\) === String\(country\)\.toLowerCase\(\)\) return;/.test(panel), 'choose no-op when already chosen');
+ok(/mozillaChooseBusy !== null\) return Promise\.resolve\(\);/.test(panel), 'choose no-op while busy');
+ok(/toLowerCase\(\) === String\(country\)\.toLowerCase\(\)\) return Promise\.resolve\(\);/.test(panel), 'choose no-op when already chosen');
 
 // L-2065-5 single-flight supersede by run-id (negative: refusal note gone)
 ok(/const runId = \+\+mozillaPingRunId;/.test(panel), 'run-id supersede');

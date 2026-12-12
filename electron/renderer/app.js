@@ -3967,6 +3967,11 @@ function mozillaAction(fn) {
 let mozillaSignInFlight = null;
 async function mozillaSignIn() {
   if (mozillaSignInFlight) return mozillaSignInFlight;
+  /* BUILD 2066 FB (M-1): a sign-in must not race the account
+   * delete either — refuse honestly until sign-out settles. */
+  if (mozillaSigningOut) {
+    throw new Error('Sign-out is still in progress — wait for it to finish, then sign in.');
+  }
   const p = (async () => {
     const st = await CTRLS.mozilla.mozillaSignInFlow({
       /* BUILD 2060: the adapter opens its own app-controlled
@@ -4091,7 +4096,59 @@ function supersedeMozillaPing() {
   if (mozillaPingAbort) { try { mozillaPingAbort.abort(); } catch {} mozillaPingAbort = null; }
   mozillaPingInFlight = false;
 }
+/* BUILD 2066 FB (adversarial M-1/L-2/L-3): sign-out is a
+ * guarded window, not just a ping supersede. While the account
+ * delete round-trip runs, the paint epoch is bumped (old closure
+ * stale), the panel is visibly disabled, every panel handler and
+ * any new paint refuse, a second sign-out joins the flight, and
+ * an already-issued choose save is awaited BEFORE the delete so
+ * setLocation can never race it. A stale handler during a repaint
+ * fetch records its intent against the in-flight paint generation
+ * instead of plain-repainting: Test keeps freshTest, a row tap
+ * keeps its choice, per-row Ping keeps its code, and Stop records
+ * a stop the in-flight paint honours at its ping decision — a
+ * stale Stop must never resurrect an auto-ping. The newest ready
+ * paint's paintRows is registered so a choose save landing after
+ * a repaint can refresh the ● marker in place without superseding
+ * (downgrading) a newer fresh ping; the chosen-write generation
+ * stops a settings read that started before the save from
+ * overwriting the saved country when it lands after it. */
+let mozillaSigningOut = false;
+let mozillaSignOutFlight = null;
+let mozillaChooseFlight = null;
+let mozillaPendingIntent = null; // {gen, freshTest, pingCodes, chooseCountry, stop}
+let mozillaLatestPaintRows = null;
+let mozillaChosenWriteGen = 0;
+function mozillaIntentForCurrentPaint() {
+  if (!mozillaPendingIntent || mozillaPendingIntent.gen !== mozillaLocationsPaintGen) {
+    mozillaPendingIntent = {
+      gen: mozillaLocationsPaintGen, freshTest: false,
+      pingCodes: null, chooseCountry: undefined, stop: false,
+    };
+  }
+  return mozillaPendingIntent;
+}
+function takeMozillaIntent(paintGen) {
+  if (!mozillaPendingIntent || mozillaPendingIntent.gen !== paintGen) return null;
+  const intent = mozillaPendingIntent;
+  mozillaPendingIntent = null;
+  return intent;
+}
+function setMozillaPanelSigningOut(panel, disabled) {
+  if (!panel) return;
+  if (panel.classList) panel.classList.toggle('dis', !!disabled);
+  if (typeof panel.setAttribute === 'function') {
+    if (disabled) panel.setAttribute('aria-disabled', 'true');
+    else if (typeof panel.removeAttribute === 'function') panel.removeAttribute('aria-disabled');
+  }
+  if (panel.style) panel.style.pointerEvents = disabled ? 'none' : '';
+}
 async function paintMozillaLocations(opts) {
+  /* BUILD 2066 FB (M-1): no paint (header Refresh, render,
+   * status poll) may fetch/start a ping over the panel while
+   * the account delete is in flight; sign-out's own repaint
+   * runs after the flag clears. */
+  if (mozillaSigningOut) return;
   if (currentScreen !== 'mozilla') return;
   const rowsHost = document.querySelector('#mozilla-servers-live') || document.querySelector('#app .rows') || document.querySelector('#app .cards');
   if (!rowsHost) return;
@@ -4115,6 +4172,16 @@ async function paintMozillaLocations(opts) {
   const paintGen = ++mozillaLocationsPaintGen;
   supersedeMozillaPing();
   const paintCurrent = () => paintGen === mozillaLocationsPaintGen;
+  /* BUILD 2066 FB (M-1/L-2/L-3): this paint is the live one —
+   * clear any sign-out disable, drop a pending intent keyed to
+   * a superseded paint (or adopt the one retry this paint was
+   * started to carry), and remember the chosen-write generation
+   * so a save landing during the fetch is not overwritten by
+   * this paint's older settings read. */
+  setMozillaPanelSigningOut(panel, false);
+  mozillaPendingIntent = (opts && opts.intent)
+    ? { ...opts.intent, gen: paintGen } : null;
+  const chosenWriteGenAtStart = mozillaChosenWriteGen;
   let pingErrorText = '';
   let fetchErrorText = '';
   let summaryText = '';
@@ -4221,12 +4288,25 @@ async function paintMozillaLocations(opts) {
     }
   };
   const runPing = async (codes, fresh, auto) => {
-    /* BUILD 2066 (A-M2): a handler from a superseded paint
-     * closure (visible only while the repaint fetch is in
-     * flight) must not start a zombie run painting over the
-     * new state — it re-runs the repaint instead, a real
-     * effect, never a dead button. */
-    if (!paintCurrent()) { paintMozillaLocations().catch(() => {}); return; }
+    /* BUILD 2066 FB (M-1): no ping may start while the account
+     * delete is in flight, from any closure. */
+    if (mozillaSigningOut) return;
+    /* BUILD 2066 FB (L-2): a manual handler from a superseded
+     * paint closure (visible only while the repaint fetch is in
+     * flight) must not start a zombie run, but its intent is
+     * preserved for the in-flight paint: Test delay keeps
+     * freshTest, per-row Ping keeps its single code. A stale
+     * AUTO run is dropped outright — it was never user intent
+     * and must not become a fresh measurement. */
+    if (!paintCurrent()) {
+      if (fresh && !auto) {
+        const intent = mozillaIntentForCurrentPaint();
+        intent.stop = false;
+        if (codes && codes.length === 1) { intent.pingCodes = [...codes]; intent.freshTest = false; }
+        else { intent.freshTest = true; intent.pingCodes = null; }
+      }
+      return;
+    }
     /* Moz-4: a superseding run (per-row Ping during an all-run)
      * aborts the previous stream for real, freeing core pingMu
      * instead of queueing behind a run nobody wants. */
@@ -4277,9 +4357,16 @@ async function paintMozillaLocations(opts) {
        * this run actually tested — a per-row Ping no longer
        * reports answered/total over every location. */
       const tested = new Set((codes || []).map(c => String(c).toUpperCase()).filter(c => c !== 'REC'));
-      const answered = current.filter(l => !isRec(l) && tested.has(String(l.code || '').toUpperCase()) &&
-        window.EmberControllers.mozillaLocationPing(l).ms > 0).length;
-      summaryText = answered + ' of ' + tested.size + ' locations answered.';
+      /* BUILD 2066 FB (L-4): the fresh list can carry duplicate
+       * codes — count answered CODES, not rows, so the summary
+       * can never read "3 of 1 locations answered". */
+      const answeredCodes = new Set();
+      for (const l of current) {
+        const code = String((l && l.code) || '').toUpperCase();
+        if (!isRec(l) && tested.has(code) &&
+            window.EmberControllers.mozillaLocationPing(l).ms > 0) answeredCodes.add(code);
+      }
+      summaryText = answeredCodes.size + ' of ' + tested.size + ' locations answered.';
     } catch (e) {
       if (!runCurrent()) return;
       /* BUILD 2066 (A-M3): an AUTO run whose gate read failed
@@ -4301,10 +4388,23 @@ async function paintMozillaLocations(opts) {
     }
   };
   const stopPing = () => {
-    /* BUILD 2066 (A-M2): stale-closure Stop — the run was
-     * already superseded by the repaint; re-run the repaint
-     * so the tap has a real, honest effect. */
-    if (!paintCurrent()) { paintMozillaLocations().catch(() => {}); return; }
+    if (mozillaSigningOut) return;
+    /* BUILD 2066 FB (L-2): stale-closure Stop — the old run was
+     * already superseded by the repaint, and a plain repaint
+     * here would auto-ping again when figures are stale (Stop
+     * starting a measurement). Record a stop intent the
+     * in-flight paint honours at its ping decision instead,
+     * and supersede any run already live. A later stale Test
+     * tap is newer user intent and clears the stop. */
+    if (!paintCurrent()) {
+      const intent = mozillaIntentForCurrentPaint();
+      intent.stop = true;
+      intent.freshTest = false;
+      intent.pingCodes = null;
+      supersedeMozillaPing();
+      if (mozillaLatestPaintRows) mozillaLatestPaintRows();
+      return;
+    }
     /* Moz-4: Stop aborts the stream (renderer → host close →
      * driver cancel → core ctx), it does not merely hide the
      * run while the core measures on. A donor prepare already
@@ -4317,38 +4417,74 @@ async function paintMozillaLocations(opts) {
     summaryText = 'Stopped — partial results shown.';
     paintRows();
   };
-  const choose = async country => {
-    /* BUILD 2066 (A-M2): never choose from a superseded
-     * paint's rows — repaint from the core's current state. */
-    if (!paintCurrent()) { paintMozillaLocations().catch(() => {}); return; }
-    if (mozillaChooseBusy !== null) return;
+  const choose = country => {
+    /* BUILD 2066 FB (M-1): a row tap during the account delete
+     * must never issue setLocation racing it. */
+    if (mozillaSigningOut) return Promise.resolve();
+    /* BUILD 2066 FB (L-2): never choose directly from a
+     * superseded paint's rows, but preserve the choice as an
+     * intent for the in-flight paint — it applies the choice
+     * only if that row still exists in the fresh list. */
+    if (!paintCurrent()) {
+      mozillaIntentForCurrentPaint().chooseCountry = country;
+      return Promise.resolve();
+    }
+    if (mozillaChooseBusy !== null) return Promise.resolve();
     if (mozillaChosenCountry !== null && mozillaChosenCountry !== undefined &&
-        String(mozillaChosenCountry).toLowerCase() === String(country).toLowerCase()) return;
+        String(mozillaChosenCountry).toLowerCase() === String(country).toLowerCase()) return Promise.resolve();
     mozillaChooseBusy = country;
     paintRows(); // Moz-4: Saving… busy state, second taps are not dead-looking
-    try {
-      const wasConnected = isConnectedWord(engineState.get('mozilla'));
-      await CTRLS.mozilla.setLocation(country);
-      mozillaChosenCountry = country;
-      showSvcNote(wasConnected
-        ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
-        : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
-    } catch (e) { paintMozillaError(e); showSvcError(e); }
-    finally {
-      mozillaChooseBusy = null;
-      if (currentScreen === 'mozilla' && document.getElementById('mozilla-locations') === panel) {
-        /* BUILD 2066 (A-M2): a repaint during the save read the
-         * chosen country before this save landed — repaint so
-         * the ● marker reflects the core, not the stale read. */
-        if (paintCurrent()) paintRows();
-        else paintMozillaLocations().catch(() => {});
+    /* BUILD 2066 FB (M-1): the flight settles only when the
+     * setLocation response returns (choose awaits it), and it
+     * is registered synchronously in this same tick — sign-out
+     * either sees the flight and awaits it before deleting, or
+     * its flag was set first and this choose never issued. */
+    const flight = (async () => {
+      try {
+        const wasConnected = isConnectedWord(engineState.get('mozilla'));
+        await CTRLS.mozilla.setLocation(country);
+        mozillaChosenCountry = country;
+        mozillaChosenWriteGen++;
+        showSvcNote(wasConnected
+          ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
+          : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
+      } catch (e) { paintMozillaError(e); showSvcError(e); }
+      finally {
+        mozillaChooseBusy = null;
+        if (!mozillaSigningOut && currentScreen === 'mozilla' &&
+            document.getElementById('mozilla-locations') === panel) {
+          /* BUILD 2066 FB (L-3): a repaint during the save read
+           * the chosen country before this save landed — refresh
+           * the ● marker in place through the newest ready
+           * paint's paintRows, NEVER a plain repaint: that would
+           * supersede a manual fresh ping the repaint started
+           * and silently downgrade it to an auto run. If the
+           * newest paint is still fetching, its chosen-write
+           * guard keeps the saved country and its first paint
+           * shows the truth; a superseded registered paintRows
+           * no-ops on its own epoch check. */
+          if (paintCurrent()) paintRows();
+          else if (mozillaLatestPaintRows) mozillaLatestPaintRows();
+        }
       }
-    }
+    })();
+    mozillaChooseFlight = flight;
+    flight.finally(() => {
+      if (mozillaChooseFlight === flight) mozillaChooseFlight = null;
+    }).catch(() => {});
+    return flight;
   };
   function wirePanel() {
     const testBtn = panel.querySelector('.mozilla-test-delay');
+    /* BUILD 2066 FB (L-2): capture what this button SAID when it
+     * was wired. A repaint superseding the run clears the global
+     * in-flight flag while the old Stop button is still visible;
+     * keying the tap on the flag would turn that Stop into a
+     * fresh Test — the exact resurrection L-2 forbids. */
+    const buttonWasStop = mozillaPingInFlight;
     if (testBtn) testBtn.onclick = () => {
-      if (mozillaPingInFlight) { stopPing(); return; }
+      if (mozillaSigningOut) return;
+      if (buttonWasStop) { stopPing(); return; }
       runPing(current.map(l => l.code).filter(Boolean), true)
         .catch(e => { paintMozillaError(e); showSvcError(e); });
     };
@@ -4379,7 +4515,12 @@ async function paintMozillaLocations(opts) {
     pingedAtMs = list && list.pinged_at ? Date.parse(list.pinged_at) || null : null;
     const chosenCountry = await CTRLS.mozilla.settingsCountry();
     if (!paintCurrent()) return;
-    mozillaChosenCountry = chosenCountry;
+    /* BUILD 2066 FB (L-3): a choose save that landed while this
+     * paint was fetching is newer than this settings read —
+     * never overwrite the saved country with the stale read. */
+    if (mozillaChosenWriteGen === chosenWriteGenAtStart) {
+      mozillaChosenCountry = chosenCountry;
+    }
     if (!current.length) {
       /* BUILD 2065 F2c (Moz-1): an empty list must not swallow
        * fetch_error or tell a signed-in user to sign in. The
@@ -4401,8 +4542,29 @@ async function paintMozillaLocations(opts) {
       panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
         '<div class="ds">' + esc(emptyMsg) + '</div></div>' +
         (fetchErrorText ? '<div class="mozilla-ping-error">' + esc(fetchErrorText) + '</div>' : '');
+      /* BUILD 2066 FB (L-2): a stale-handler intent recorded
+       * during this fetch gets ONE retry paint carrying it —
+       * the list may have been transiently empty. A stop intent
+       * needs no retry (nothing is measuring), and a retried
+       * intent that lands empty again is dropped, never looped. */
+      const emptyIntent = takeMozillaIntent(paintGen);
+      if (emptyIntent && !emptyIntent.stop && !emptyIntent.retried &&
+          (emptyIntent.freshTest || emptyIntent.pingCodes ||
+           emptyIntent.chooseCountry !== undefined)) {
+        paintMozillaLocations({
+          freshTest: !!emptyIntent.freshTest,
+          intent: { ...emptyIntent, retried: true },
+        }).catch(() => {});
+      }
       return;
     }
+    /* BUILD 2066 FB (L-3): register this paint's in-place row
+     * repaint only once a non-empty list is loaded and this
+     * paint is still the live one — a choose save landing later
+     * refreshes the marker through it without superseding a
+     * ping, and it can never paint empty rows over an
+     * empty/error/signed-out state. */
+    if (paintCurrent() && !mozillaSigningOut) mozillaLatestPaintRows = paintRows;
     paintRows();
     /* Arman _load auto-test: signed in and the figures are
      * missing or stale → measure at once, fresh:false. A header
@@ -4424,12 +4586,62 @@ async function paintMozillaLocations(opts) {
     } catch { noAccounts = false; accountKnown = false; }
     if (!paintCurrent()) return;
     const stale = !pingedAtMs || (Date.now() - pingedAtMs) > MOZILLA_PING_STALE_MS;
-    if (!noAccounts && ((opts && opts.freshTest) || (accountKnown && stale))) {
+    /* BUILD 2066 FB (L-2): consume a stale-handler intent
+     * recorded during this paint's fetch, exactly once. Stop
+     * wins over every measurement (including a freshTest this
+     * paint was started with — the Stop tap is newer intent)
+     * and never resurrects an auto-ping. Test/per-row Ping run
+     * fresh and manual through the gate, which reports
+     * sign-in/core errors honestly. A preserved choice applies
+     * only if its row still exists in the fresh list. */
+    const intent = takeMozillaIntent(paintGen);
+    if (intent && intent.stop) {
+      summaryText = 'Stopped — no new measurement was started.';
+      paintRows();
+    } else if (intent && intent.pingCodes) {
+      const present = intent.pingCodes.filter(code =>
+        current.some(l => String((l && l.code) || '').toUpperCase() ===
+          String(code).toUpperCase()));
+      if (present.length) {
+        runPing(present, true).catch(e => { paintMozillaError(e); showSvcError(e); });
+      }
+    } else if (intent && intent.freshTest) {
+      runPing(current.map(l => l.code).filter(Boolean), true)
+        .catch(e => { paintMozillaError(e); showSvcError(e); });
+    } else if (!noAccounts && ((opts && opts.freshTest) || (accountKnown && stale))) {
       runPing(current.map(l => l.code).filter(Boolean), !!(opts && opts.freshTest), !(opts && opts.freshTest))
         .catch(e => { paintMozillaError(e); });
     }
+    if (intent && intent.chooseCountry !== undefined && paintCurrent() && !mozillaSigningOut) {
+      const country = intent.chooseCountry;
+      const rowExists = country === '' || String(country).toLowerCase() === 'fastest' ||
+        current.some(l => String((l && l.code) || '').toLowerCase() ===
+          String(country).toLowerCase());
+      if (rowExists && mozillaChooseBusy !== null && mozillaChooseFlight) {
+        /* A save issued before the stale tap is still landing:
+         * apply the preserved choice after it settles, only if
+         * this paint is still live and no sign-out began. */
+        mozillaChooseFlight.catch(() => {}).then(() => {
+          if (paintCurrent() && !mozillaSigningOut) choose(country);
+        });
+      } else if (rowExists) choose(country);
+    }
   } catch (e) {
     if (!paintCurrent()) return;
+    /* BUILD 2066 FB (L-2): same one-retry rule as the empty
+     * branch — a stale-handler intent recorded during a fetch
+     * that then failed is carried into one retry paint instead
+     * of being silently dropped with the error. */
+    const errorIntent = takeMozillaIntent(paintGen);
+    if (errorIntent && !errorIntent.stop && !errorIntent.retried &&
+        (errorIntent.freshTest || errorIntent.pingCodes ||
+         errorIntent.chooseCountry !== undefined)) {
+      paintMozillaLocations({
+        freshTest: !!errorIntent.freshTest,
+        intent: { ...errorIntent, retried: true },
+      }).catch(() => {});
+      return;
+    }
     panel.innerHTML = '<div class="t"><div class="nm">Mozilla Locations</div>' +
       '<div class="ds">The core did not answer: ' + esc(e.message || String(e)) + '</div></div>';
   }
@@ -4453,26 +4665,58 @@ async function mozillaDashboardLink() {
  * signed-in account from the core, then the account card and
  * locations repaint from the core's new state. */
 async function mozillaSignOut() {
-  /* BUILD 2066 (A-M2): supersede any in-flight ping BEFORE the
-   * sign-out round-trip — its late records must not paint rows
-   * + summary over the signed-out panel (the repaint below
-   * starts no run when signed out, so nothing else would stop
-   * it). Also covers sign-out from the Account page, where the
-   * locations repaint is a no-op until the page is opened. */
-  supersedeMozillaPing();
-  let removed;
-  try {
-    removed = await CTRLS.mozilla.signOut();
-  } catch (e) {
-    /* The ping was cancelled for a sign-out that did not
-     * happen — repaint so the panel (Test delay label,
-     * progress) tells the truth again, then surface the error. */
-    await paintMozillaLocations().catch(() => {});
-    throw e;
+  /* BUILD 2066 FB (M-1): single-flight — a second Sign out tap
+   * joins this flight instead of double-firing the delete. */
+  if (mozillaSignOutFlight) return mozillaSignOutFlight;
+  const flight = (async () => {
+    /* Guard the whole round-trip BEFORE anything async: bump
+     * the paint epoch so the old closure is stale, drop any
+     * pending stale-handler intent, supersede the ping (A-M2:
+     * late records must not paint over the signed-out panel),
+     * and visibly disable the panel. Handlers and new paints
+     * refuse while mozillaSigningOut, so Test/Ping/choose
+     * cannot start — and setLocation cannot race the delete.
+     * Also covers sign-out from the Account page, where the
+     * locations repaint is a no-op until the page is opened. */
+    mozillaSigningOut = true;
+    mozillaLocationsPaintGen++;
+    mozillaPendingIntent = null;
+    supersedeMozillaPing();
+    setMozillaPanelSigningOut(document.getElementById('mozilla-locations'), true);
+    let removed;
+    try {
+    try {
+      /* A choose save issued before this tap settles first —
+       * its flight resolves on the setLocation response, and
+       * no new choose can issue behind the flag. */
+      if (mozillaChooseFlight) await mozillaChooseFlight.catch(() => {});
+      removed = await CTRLS.mozilla.signOut();
+    } catch (e) {
+      /* The ping was cancelled for a sign-out that did not
+       * happen — repaint so the panel (Test delay label,
+       * progress, enabled state) tells the truth again, then
+       * surface the error. The flag clears only immediately
+       * before that repaint, never earlier. */
+      mozillaSigningOut = false;
+      await paintMozillaLocations().catch(() => {});
+      throw e;
+    }
+    showSvcNote('Mozilla sign-out complete — ' + removed + ' account(s) removed from the core.');
+    await paintMozillaAccount();
+    mozillaSigningOut = false;
+    await paintMozillaLocations();
+    return removed;
+    } finally {
+      /* Never leave the panel guarded forever if a post-delete
+       * repaint itself throws. */
+      mozillaSigningOut = false;
+    }
+  })();
+  mozillaSignOutFlight = flight;
+  try { return await flight; }
+  finally {
+    if (mozillaSignOutFlight === flight) mozillaSignOutFlight = null;
   }
-  showSvcNote('Mozilla sign-out complete — ' + removed + ' account(s) removed from the core.');
-  await paintMozillaAccount();
-  await paintMozillaLocations();
 }
 async function mozillaPrepare() {
   /* BUILD 2049 (Item 1, D2/D4): "Prepare now" is the force:true
@@ -4480,6 +4724,9 @@ async function mozillaPrepare() {
    * the chosen donor is started, waited on, prepared through,
    * and stopped by the controller. The old hardcoded
    * 127.0.0.1:10808 borrow-a-live-V2Ray shape is deleted. */
+  if (mozillaSigningOut) {
+    throw new Error('Sign-out is still in progress — wait for it to finish, then prepare.');
+  }
   const verdict = await CTRLS.mozilla.prepareIfNeeded({ force: true });
   if (verdict && verdict.verdict === 'failed') {
     throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');

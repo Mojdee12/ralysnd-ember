@@ -26,6 +26,12 @@
  * proof-fail disconnect failure is surfaced truthfully,
  * never claimed disconnected; fieldless adapter stats are
  * counter-unavailable/inconclusive, never bypass evidence.
+ * BUILD 2066 fix LM-1 (adversarial): proof-fail teardown
+ * polls the daemon word in BOTH branches (success POST
+ * resolve alone never claims disconnected), floating
+ * connect re-up is re-disconnected, gen guard both
+ * branches, unknown paints may-live — locks here +
+ * lantern2060 R14-R19.
  * Run: node electron/tools/build2065-lan-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
@@ -275,9 +281,49 @@ check('A-L2 disconnect failure captured + status re-read; swallowed-disconnect s
   ctrl.includes('.catch(e => { disconnectErr = e; });') &&
   ctrl.includes('let afterWord = \'\';') &&
   ctrl.includes("if (afterWord === 'connected') {") &&
-  ctrl.includes('the session is still up and its traffic ') &&
-  ctrl.includes("'confirmed disconnected.');") &&
+  ctrl.includes('the session is still up and its traffic is NOT ') &&
+  ctrl.includes("'confirmed disconnected. Disconnect it before relying on it.');") &&
   !ctrl.includes("await this.call('POST', '/vpn/disconnect', {}).catch(() => null);"));
+/* BUILD 2066 fix LM-1 (adversarial): the proof-fail SUCCESS
+ * branch claimed disconnected on POST resolve with no
+ * re-read; the floating connect POST could re-up under
+ * Failed; only the failure branch gen-checked; the unknown
+ * branch painted Failed-over-may-live. Controller-level
+ * locks are lantern2060 R14-R19 (+R12c re-pin); these are
+ * the wiring tripwires. */
+check('LM-1 both branches poll the daemon word; disconnected claimed only on observed read after connect settled',
+  (() => {
+    const i = ctrl.indexOf('const teardownDeadline = Date.now() +');
+    const j = ctrl.indexOf('const settledAtReadStart = connectSettled;', i);
+    const k = ctrl.indexOf('afterWord = await this._statusWord();', j);
+    const m = ctrl.indexOf('if (settledAtReadStart) { confirmedDown = true; break; }', k);
+    const n = ctrl.indexOf('if (confirmedDown) {', m);
+    const claim = ctrl.indexOf('The session was disconnected instead of showing Connected.', n);
+    return i >= 0 && j > i && k > j && m > k && n > m && claim > n &&
+      ctrl.includes('(this.disconnectBudgetMs || LANTERN_DISCONNECT_BUDGET_MS)') &&
+      !ctrl.includes('if (!disconnectErr) {');
+  })());
+check('LM-1 floating-connect re-up is re-disconnected (capped), never Failed-over-re-up',
+  ctrl.includes('sawDisconnected && redisconnects < 3') &&
+  ctrl.includes('re-upped to "') &&
+  ctrl.includes('if (!disconnectErr) disconnectErr = reErr;'));
+check('LM-1 gen guard after every teardown await + final check; catch respects stale/keepLanternWord',
+  (() => {
+    const i = ctrl.indexOf('const teardownDeadline = Date.now() +');
+    const j = ctrl.indexOf('unconfirmed.keepLanternWord = true;', i);
+    const block = ctrl.slice(i, j);
+    const guards = (block.match(/this\._gen\.stale\(gen\)/g) || []).length;
+    return guards >= 5 &&
+      ctrl.includes('if (!this._gen.stale(gen)) engineState.set(\'lantern\', \'Idle\');') &&
+      ctrl.includes('if (!(e && e.keepLanternWord) &&');
+  })());
+check('LM-1 unknown/unreadable paints may-live Connected, connecting paints Connecting, only daemon error paints Failed',
+  ctrl.includes("paint = 'Connecting';") &&
+  ctrl.includes('paint = lanternPaintWord(afterWord);') &&
+  ctrl.includes("} else if (afterWord === 'error') {") &&
+  ctrl.includes("paint = 'Connected';") &&
+  ctrl.includes('the session may still come back up') &&
+  !ctrl.includes("engineState.set('lantern', 'Failed');\n              throw new Error('Lantern reported connected"));
 check('A-L3 counter lane validates both stats answers + same interface + monotonic',
   ctrl.includes('if (!lanternAdapterStatsUsable(statsBefore)) {') &&
   ctrl.includes('if (!lanternAdapterStatsUsable(statsAfter) ||') &&
