@@ -1920,38 +1920,129 @@ function ipTokenInterval(tok) {
  * space/zero-width, the hyphen in ext-domain/ext-site/
  * ext-ip may be a variant or absent, and repeated colon
  * separators (': :', '::', '：:') are consumed whole.
- * A narrow token in the same spelling still builds. */
-const GUARD_GAP = '[\\s\\u200b-\\u200d\\ufeff\\u2060\\u00ad]*';
+ * A narrow token in the same spelling still builds.
+ * BUILD 2066 GB (round-2 L-1R): the FA invisible set was
+ * finite — 'reg\u2063exp:…', 'geo\u180esite:…',
+ * 'r\u0435gexp:…' (Cyrillic е), 'regexp\ufe55…' /
+ * 'regexp\u02f8…' (small/raised colon) and
+ * 'ext\u2212domain:…' (minus sign) still built
+ * sole-direct. The gap is now the whole invisible class:
+ * whitespace, every Unicode format char (Cf — U+2063,
+ * U+180E, bidi controls, tags, soft hyphen…), every
+ * nonspacing/enclosing combining mark (Mn/Me — U+034F
+ * grapheme joiner, U+FE0F variation selector, accents
+ * splitting a kind letter…), and the explicit blank
+ * fillers (Hangul U+115F/U+1160/U+3164/U+FFA0, braille
+ * blank U+2800, Mongolian/Khmer marks). Kind letters
+ * also fold their Cyrillic/Greek homoglyphs (е->e,
+ * о->o, р->p, с->c, х->x, у->y, і->i, ѕ->s, к->k,
+ * м->m, н->h, т->t, в->b, ј->j, һ->h, ԁ->d, ш->w,
+ * г->r; α ε ι κ ν ο ρ τ υ χ ω δ ς ϝ likewise) — in
+ * the kind and literal rests, never the regexp rest,
+ * where folding a negated class would narrow a live
+ * pattern. Colon
+ * lookalikes widen to the two-dot set (U+FE55, U+02F8,
+ * U+0589, U+0703/U+0704, U+1804, U+205A, U+2982 beside
+ * FA's U+02D0/U+2236/U+A789/U+FE30), the small bang
+ * U+FE57 / U+01C3 and small at-sign U+FE6B fold like
+ * their fullwidth forms, and the ext-* hyphen slot
+ * takes every minus/hyphen lookalike (U+2212, U+FE63,
+ * U+2043, U+02D7, U+2796, U+058A, U+1806, U+2E17
+ * beside U+2010-2015). Residual bound, precisely:
+ * spacing marks (Mc), unassigned/reserved codepoints,
+ * and letters of other scripts (Armenian/Cherokee/
+ * mathematical alphanumerics…) are not folded; a
+ * catch-all spelled only with those stays fail-safe
+ * dead in the core, like the enumeration residuals. */
+const GUARD_GAP_CLASS = '[\\s\\p{Cf}\\p{Mn}\\p{Me}' +
+  '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180e' +
+  '\\u2800\\u3164\\uffa0\\ufe00-\\ufe0f\\u{e0100}-\\u{e01ef}]';
+/* A gap char may carry a regexp quantifier as padding
+ * ('reg\u2063+exp:', 'keyword:.\u2063+') — judged as
+ * the pad it is, quantifier included. */
+const GUARD_GAP = '(?:' + GUARD_GAP_CLASS +
+  '(?:[+*?]|\\{\\d+(?:,\\d*)?\\})?)*';
+const GUARD_KIND_HOMOGLYPHS = {
+  a: '\u0430\u03b1', b: '\u0432', c: '\u0441\u03c2',
+  d: '\u0501\u03b4', e: '\u0435\u03b5', f: '\u03dd',
+  h: '\u043d\u04bb', i: '\u0456\u03b9\u0131', j: '\u0458',
+  k: '\u043a\u03ba', l: '\u0456', m: '\u043c',
+  n: '\u03bd', o: '\u043e\u03bf', p: '\u0440\u03c1',
+  r: '\u0433\u03b3', s: '\u0455\u03c2', t: '\u0442\u03c4',
+  u: '\u0443\u03c5', v: '\u03bd', w: '\u0448\u03c9',
+  x: '\u0445\u03c7', y: '\u0443\u03c5\u03b3',
+};
 function guardFoldFullwidth(s) {
-  return String(s).replace(/[\uff01-\uff5e\u3000\u02d0\u2236\ua789\ufe30]/g,
+  return String(s).replace(
+    /[\uff01-\uff5e\u3000\u02d0\u02f8\u0589\u0703\u0704\u1804\u205a\u2236\u2982\ua789\ufe30\ufe55\u01c3\ufe57\ufe6b]/g,
     ch => {
       const cp = ch.codePointAt(0);
       if (cp >= 0xff01 && cp <= 0xff5e) {
         return String.fromCodePoint(cp - 0xfee0);
       }
       if (cp === 0x3000) return ' ';
+      if (cp === 0x01c3 || cp === 0xfe57) return '!';
+      if (cp === 0xfe6b) return '@';
       return ':';
     });
 }
 function guardKindPattern(kind) {
-  return [...kind].map(ch => ch === '-'
-    ? GUARD_GAP + '[-_\\u2010-\\u2015]?' + GUARD_GAP
-    : ch).join(GUARD_GAP);
+  return [...kind].map(ch => {
+    if (ch === '-') {
+      return GUARD_GAP +
+        '[-_\\u02d7\\u058a\\u1806\\u2010-\\u2015\\u2043\\u2212\\u2796\\u2e17\\ufe63]?' +
+        GUARD_GAP;
+    }
+    const homo = GUARD_KIND_HOMOGLYPHS[ch];
+    return homo ? '[' + ch + homo + ']' : ch;
+  }).join(GUARD_GAP);
 }
 /* Match a named prefix kind at the start of an already
  * fullwidth-folded token. kinds are tried in order
- * (longest first at the call site). Returns
- * {kind, rest} with rest's leading gap stripped, or null. */
+ * (longest first at the call site). Returns {kind, rest}
+ * or null. BUILD 2066 GB: the gap after the FINAL colon
+ * is not consumed here — it belongs to the rest, where
+ * each caller judges it (literal rests strip it, a
+ * regexp rest widens it as a dead atom, quantifier
+ * included: 'regexp:\u2063*example\.com$' is the
+ * narrow optional-atom rule it spells). Repeated
+ * separators still
+ * consume whole (': :', '::', '：:'). */
 function matchGuardKind(s, kinds) {
   for (const kind of kinds) {
     const m = new RegExp('^' + GUARD_GAP + guardKindPattern(kind) +
-      GUARD_GAP + '(?::' + GUARD_GAP + ')+([\\s\\S]*)$', 'i').exec(s);
+      GUARD_GAP + '(?::' + GUARD_GAP + ')*:([\\s\\S]*)$', 'iu').exec(s);
     if (m) return { kind, rest: m[1] };
   }
   return null;
 }
 function guardStripGap(s) {
-  return String(s).replace(/[\s\u200b-\u200d\ufeff\u2060\u00ad]+/g, '');
+  return String(s).replace(new RegExp(
+    '(?:' + GUARD_GAP_CLASS + '(?:[+*?]|\\{\\d+(?:,\\d*)?\\})?)+',
+    'gu'), '');
+}
+/* BUILD 2066 GB (L-1R): homoglyph fold for a domain/
+ * full/keyword rest or a bare suffix token, where the
+ * rest is a literal host/substring — 'domain:d\u0435'
+ * pooled twelve-deep is the ccTLD enumeration spelled
+ * with a Cyrillic е, 'keyword:\u0435xample' is the
+ * narrow keyword example. First mapping wins for the
+ * ambiguous letters (і->i, ν->n, υ/у->u, γ->r, ς->c);
+ * a two-letter label counts as TLD-like under either
+ * reading. Never applied to a regexp rest (above). */
+const GUARD_HOMOGLYPH_FOLD = (() => {
+  const map = new Map();
+  for (const [latin, homos] of Object.entries(GUARD_KIND_HOMOGLYPHS)) {
+    for (const h of homos) {
+      if (!map.has(h)) map.set(h, latin);
+      const up = h.toUpperCase();
+      if (up.length === 1 && !map.has(up)) map.set(up, latin.toUpperCase());
+    }
+  }
+  return map;
+})();
+function guardFoldHomoglyphs(s) {
+  return [...String(s)].map(ch => GUARD_HOMOGLYPH_FOLD.get(ch) || ch).join('');
 }
 /* BUILD 2066 FA (adversarial H-2): one IP token judged by
  * core semantics (rule_parser.go ParseIPRules):
@@ -1971,7 +2062,7 @@ function parseIpTokenForGuard(tok) {
   let s = guardFoldFullwidth(String(tok));
   let reverse = false;
   for (;;) {
-    const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP).exec(s);
+    const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP, 'u').exec(s);
     if (!m) break;
     reverse = !reverse;
     s = s.slice(m[0].length);
@@ -1989,7 +2080,7 @@ function parseIpTokenForGuard(tok) {
     let codeReverse = false;
     let code = codeRaw;
     for (;;) {
-      const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP).exec(code);
+      const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP, 'u').exec(code);
       if (!m) break;
       codeReverse = !codeReverse;
       code = code.slice(m[0].length);
@@ -2354,17 +2445,41 @@ const RE2_MATCH_CACHE = new Map();
  * empty). All widen/strip identically, pooled halves
  * included. A group of only dead atoms ((?:\t), (\t|\n))
  * widens whole. [^\s] / [^ ] stay live and untouched:
- * they match hostname characters and face the probes. */
+ * they match hostname characters and face the probes.
+ * BUILD 2066 GB (round-2 L-1R): a mandatory INVISIBLE
+ * atom is the same dead atom — '\u180e\.[a-z]{2}$',
+ * '\u2063…', '\u034f…', '\ufe0f…' built sole-direct on
+ * the editor path because deadCp knew only FA's finite
+ * zero-width set. deadCp now takes the whole invisible
+ * class the kind gap takes (Cf format chars, Mn/Me
+ * combining marks incl. variation selectors, blank
+ * fillers), so literal, class ([<U+2063><U+180E>],
+ * [<U+FE00>-<U+FE0F>] ranges), group/alternation,
+ * quantified, hex-escape (\x{2063} renders literal in
+ * the translator), pooled-half and enumeration-strip
+ * spellings all widen/strip exactly like whitespace.
+ * A narrow pattern carrying one (example<U+2063>\.com$,
+ * cafe<U+0301>\.example\.com$) stays narrow, a mixed
+ * class ([a<U+2063>]\.…) and a negated class
+ * ([^<U+2063>]\.…) stay live and face the probes, and
+ * \p{Cf} / \p{Mn} class spellings stay untranslatable
+ * in the translator, failing closed as before. */
 function widenDeadWhitespaceAtoms(source, strip) {
   const src = String(source);
   const quantifierAt = (s, j) => {
     const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})\??/.exec(s.slice(j));
     return m ? m[0].length : 0;
   };
-  const deadCp = cp => cp <= 0x20 || cp === 0x7f ||
-    (cp >= 0x200b && cp <= 0x200d) || cp === 0xfeff ||
-    cp === 0x2060 || cp === 0x00ad ||
-    /\s/.test(String.fromCodePoint(cp));
+  const DEAD_INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}]/u;
+  const deadCp = cp => {
+    if (cp <= 0x20 || cp === 0x7f || cp === 0x115f ||
+        cp === 0x1160 || cp === 0x2800 || cp === 0x3164 ||
+        cp === 0xffa0 || (cp >= 0x180b && cp <= 0x180e)) {
+      return true;
+    }
+    const ch = String.fromCodePoint(cp);
+    return /\s/.test(ch) || DEAD_INVISIBLE_RE.test(ch);
+  };
   const ESC_CP = { a: 7, t: 9, n: 10, v: 11, f: 12, r: 13 };
   /* Index of the ']' closing the class at s[i] === '[',
    * respecting escapes and a class-fresh literal ']'
@@ -3522,7 +3637,17 @@ const DOMAIN_SLD_CORE_TEMPLATES =
  * BUILD 2066 FA extends the same judging to the ext
  * geosite family (live in the core, H-1) and to
  * zero-width/space inside the kind word, fullwidth
- * colon/letters and double colon (L-1). */
+ * colon/letters and double colon (L-1).
+ * BUILD 2066 GB (round-2 L-1R) widens the invisible/
+ * homoglyph set (at GUARD_GAP) and strips/folds the
+ * same padding in a literal rest: 'keyword:.\u2063',
+ * 'keyword:\u2063a', pooled 'domain:d\u0435' x12 and
+ * bare 'de\u2063' x12 judge as keyword:. / keyword:a /
+ * the ccTLD enumeration, while 'keyword:exam\u2063ple',
+ * 'domain:example\u2063.com' and 'domain:d\u0435' alone
+ * stay narrow. A regexp/dotless rest is never stripped
+ * or folded here — its invisible atoms widen in
+ * widenDeadWhitespaceAtoms instead. */
 function normalizeDomainTokenForGuard(tok) {
   /* BUILD 2066 FA (adversarial H-1/L-1): ext:/ext-domain:/
    * ext-site: are the core's geosite prefixes
@@ -3538,7 +3663,7 @@ function normalizeDomainTokenForGuard(tok) {
   const m = matchGuardKind(folded,
     ['ext-domain', 'ext-site', 'regexp', 'keyword', 'geosite',
      'dotless', 'domain', 'full', 'ext']);
-  if (!m) return folded;
+  if (!m) return guardFoldHomoglyphs(guardStripGap(folded));
   const rest = m.rest;
   if (m.kind === 'dotless') {
     return 'regexp:' + (rest ? '^[^.]*' + rest + '[^.]*$' : '^[^.]*$');
@@ -3556,6 +3681,9 @@ function normalizeDomainTokenForGuard(tok) {
       if (cut >= 0) codeAttrs = rest.slice(cut + 1);
     }
     return 'geosite:' + guardStripGap(codeAttrs);
+  }
+  if (m.kind === 'keyword' || m.kind === 'domain' || m.kind === 'full') {
+    return m.kind + ':' + guardFoldHomoglyphs(guardStripGap(rest));
   }
   return m.kind + ':' + rest;
 }
