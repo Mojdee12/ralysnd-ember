@@ -2193,9 +2193,13 @@ function domainTokenMatchesHost(tok, host) {
  * enumeration, and no longer refuse. The list is the
  * major delegated gTLDs; enumerating >=12 obscure gTLDs
  * outside it stays a documented residual (it directs
- * obscure-TLD traffic only), while every ccTLD spelling
- * and every major gTLD counts. Reserved/intranet labels
- * (local, internal, corp, home, lan, example, test,
+ * obscure-TLD traffic only). ccTLD and major-gTLD labels
+ * count under the alternation spellings normalised in
+ * regexpEnumerationLabels below (F1 + F2a H-1); branch
+ * cores obscured beyond that grammar stay a residual
+ * (precise bound at domainTokensCoverAll). Reserved/
+ * intranet labels (local, internal, corp, home, lan,
+ * example, test,
  * invalid) are deliberately absent. */
 const COMMON_GTLDS = new Set(('com net org io co me tv cc biz info xyz top ' +
   'site online store shop app dev page blog news tech pro mobi name asia tel ' +
@@ -2239,22 +2243,38 @@ const COMMON_GTLDS = new Set(('com net org io co me tv cc biz info xyz top ' +
 function isTldLikeLabel(label) {
   return /^[a-z]{2}$/.test(label) || COMMON_GTLDS.has(label);
 }
-/* BUILD 2065 F1 (H-1): TLD-enumeration labels inside a
- * regexp, under every alternation spelling the review
+/* BUILD 2065 F1+F2a (H-1): TLD-enumeration labels inside
+ * a regexp, under the alternation spellings the reviews
  * proved: [.](de|fr|…)$, \.(de|fr|…)\.?$, \.(de|fr|…)(?:$),
  * per-TLD alternatives \.de$|\.fr$|…, nested groups
  * \.((de)|(fr)|…)$, dot-inside branches (\.de|\.fr)$,
  * bare alternation (de|fr|…)$, \b endings, optional
- * second-level suffixes, [d][e] single-char classes and
- * RE2 spellings of the dot/labels (the pattern is read
- * through the translator first, so \Q.\E / \x{2e} / \144
- * spellings normalise). A trailing alternation group only
- * counts when what precedes it is generic (empty, ^, .*,
- * [^.]+, \.co — no literal label of 3+ letters): a
- * specific-SLD enumeration ^example\.(de|uk|…12)$ and a
- * subdomain alternation (www|mail|…)\.example\.com stay
- * narrow and accepted. Only TLD-like branch labels count
- * (M-2 above). */
+ * second-level suffixes, [d][e] single-char classes,
+ * trailing end-anchor alternation groups
+ * \.(de|…)(\.|$) / ($|\.) / (\b|$) (any trailing group
+ * with a bare-end branch — $, \b, empty, trailing dot —
+ * comes off, since the enumeration then matches the bare
+ * host), an OPTIONAL named prefix before a generic SLD
+ * ^(www\.)?[^.]+\.(de|…)$ (optional groups are absent
+ * for prefix genericity; a mandatory www\./mail\. stays
+ * specific), and branch cores spelled per-char groups
+ * ((d)(e)|(f)(r)|…), internal optional dot (d\.?e|…),
+ * or degenerate single-char ranges (d[e-e]|…).
+ * RE2 spellings of the dot/labels normalise too (the
+ * pattern is read through the translator first, so
+ * \Q.\E / \x{2e} / \144 spellings normalise, and the
+ * source is lowercased, so case variants count once).
+ * A trailing alternation group only counts when what
+ * precedes it is generic (empty, ^, .*, [^.]+, \.co —
+ * no literal label of 3+ letters outside optional
+ * groups): a specific-SLD enumeration
+ * ^example\.(de|uk|…12)$ (also with a trailing
+ * (\.|$)), ^(www\.)?example\.(de|…)$, and a subdomain
+ * alternation (www|mail|…)\.example\.com stay narrow
+ * and accepted. Only TLD-like branch labels count
+ * (M-2 above). Branch cores obscured beyond this
+ * grammar are a residual, bounded at
+ * domainTokensCoverAll — not "every spelling counts". */
 function splitTopLevelAlternation(s) {
   const parts = [];
   let depth = 0, inClass = false, start = 0;
@@ -2294,27 +2314,121 @@ function unwrapRegexpGroup(s) {
     t = t.slice(m[0].length, -1).trim();
   }
 }
+/* F2a H-1: a branch that matches the bare end of the
+ * host — $, \b, empty, or an optional/mandatory trailing
+ * dot (FQDN spelling). A trailing group carrying such a
+ * branch lets whatever precedes it match the bare host,
+ * so stripEnd removes the whole group whatever its other
+ * branches are ((\.|$), ($|\.), (\b|$), ($|\..+), …). */
+function regexpBranchIsBareEnd(branch) {
+  const t = unwrapRegexpGroup(branch.trim());
+  return /^(\$|\\b|\\z)?$/.test(t) ||
+    /^(?:\\\.|\[\.\])\??\$?$/.test(t) ||
+    /^(?:\\\.|\[\.\])\$?$/.test(t);
+}
+function regexpGroupHasBareEndBranch(inner) {
+  return splitTopLevelAlternation(inner)
+    .some(b => regexpBranchIsBareEnd(b));
+}
 function regexpBranchLabel(branch) {
   let t = unwrapRegexpGroup(branch);
+  /* Trailing end-anchor alternation group on the branch
+   * itself: \.de(\.|$) as a per-TLD alternative. */
+  for (;;) {
+    const qm = /([+*?]\??|\{\d+(?:,\d*)?\}\??)$/.exec(t);
+    const core = qm ? t.slice(0, -qm[0].length) : t;
+    if (!core.endsWith(')')) break;
+    const open = matchingParenOpen(core, core.length - 1);
+    if (open <= 0) break;
+    const inner = unwrapRegexpGroup(core.slice(open));
+    if (!regexpGroupHasBareEndBranch(inner)) break;
+    t = core.slice(0, open);
+  }
   t = t.replace(/\$$/, '').replace(/\\b$/, '')
     .replace(/(?:\\\.|\[\.\])\?$/, '').replace(/(?:\\\.|\[\.\])$/, '');
   t = unwrapRegexpGroup(t);
   t = t.replace(/^\^/, '')
     .replace(/^(?:\\\.|\[\.\]|\.)/, '');
-  t = t.replace(/\(\?:([a-z])\)/g, '$1')
-    .replace(/\[([a-z0-9])\]/g, '$1')
-    .replace(/([a-z])\{1(?:,1)?\}/g, '$1')
-    .replace(/([a-z])[+*?]/g, '$1');
+  /* F2a H-1 branch-core normalisation, to a fixed point:
+   * per-char groups (d)(e) / (?:d)(?:e), degenerate
+   * single-char ranges d[e-e] / [d-d]e, single-char
+   * classes [d][e], {1} and +*? quantifiers, and an
+   * internal OPTIONAL dot d\.?e / d[.]?e / d(?:\.)?e
+   * (a mandatory d\.e is a second-level label and does
+   * NOT collapse). Only a final all-letter TLD-like
+   * label counts, so (www)/(example) branches stay
+   * narrow. */
+  for (;;) {
+    const before = t;
+    t = unwrapRegexpGroup(t)
+      .replace(/\(\?:([a-z])\)(?:[+*?]|\{1(?:,1)?\})?\??/g, '$1')
+      .replace(/\(([a-z])\)(?:[+*?]|\{1(?:,1)?\})?\??/g, '$1')
+      .replace(/\[([a-z0-9])-\1\]/g, '$1')
+      .replace(/\[([a-z0-9])\]/g, '$1')
+      .replace(/([a-z])\{1(?:,1)?\}\??/g, '$1')
+      .replace(/([a-z])[+*?]\??/g, '$1')
+      .replace(/([a-z])(?:\(\?:(?:\\\.|\[\.\])\)|\((?:\\\.|\[\.\])\)|\\\.|\[\.\])\?\??([a-z])/g,
+        '$1$2')
+      .replace(/([a-z])\(\?:(?:\\\.|\[\.\])\?\)\??([a-z])/g, '$1$2')
+      .replace(/([a-z])\((?:\\\.|\[\.\])\?\)\??([a-z])/g, '$1$2')
+      .replace(/([a-z])(?:\\\.|\[\.\])\{0,1\}\??([a-z])/g, '$1$2');
+    if (t === before) break;
+  }
   return /^[a-z]{2,}$/.test(t) && isTldLikeLabel(t) ? t : null;
 }
+function matchingParenClose(s, openIdx) {
+  let depth = 0, inClass = false;
+  for (let i = openIdx; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') { i++; continue; }
+    if (inClass) { if (c === ']') inClass = false; continue; }
+    if (c === '[') inClass = true;
+    else if (c === '(') depth++;
+    else if (c === ')') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+function stripOptionalRegexpGroups(s) {
+  /* F2a H-1: an optional group may be absent, so it
+   * cannot make a prefix specific: ^(www\.)?[^.]+ is
+   * generic (it matches bare sld.<cc>), while mandatory
+   * ^www\.[^.]+ and ^(www\.)?example\. stay specific. */
+  let t = s;
+  for (;;) {
+    let changed = false;
+    for (let i = 0; i < t.length; i++) {
+      const c = t[i];
+      if (c === '\\') { i++; continue; }
+      if (c === '[') {
+        const end = t.indexOf(']', i);
+        if (end < 0) return t;
+        i = end; continue;
+      }
+      if (c !== '(') continue;
+      const close = matchingParenClose(t, i);
+      if (close < 0) return t;
+      const rest = t.slice(close + 1);
+      const qm = /^([?*]\??|\{0(?:,\d*)?\}\??)/.exec(rest);
+      if (qm) {
+        t = t.slice(0, i) + rest.slice(qm[0].length);
+        changed = true;
+        break;
+      }
+      i = close;
+    }
+    if (!changed) return t;
+  }
+}
 function regexpPrefixIsGeneric(prefix) {
-  /* Literal letter runs outside classes/escapes: a run of
-   * 3+ letters is a named label (example, www, mail) and
-   * makes the rule specific; 2-letter runs (co, xn) and
-   * class/escape machinery stay generic. */
+  /* Literal letter runs outside classes/escapes and
+   * outside optional groups: a run of 3+ letters is a
+   * named label (example, www, mail) and makes the rule
+   * specific; 2-letter runs (co, xn) and class/escape
+   * machinery stay generic. */
+  const p = stripOptionalRegexpGroups(prefix);
   let run = 0, inClass = false;
-  for (let i = 0; i < prefix.length; i++) {
-    const c = prefix[i];
+  for (let i = 0; i < p.length; i++) {
+    const c = p[i];
     if (c === '\\') { run = 0; i++; continue; }
     if (inClass) { if (c === ']') inClass = false; continue; }
     if (c === '[') { inClass = true; run = 0; continue; }
@@ -2336,14 +2450,28 @@ function regexpEnumerationLabels(pat) {
       t = t.replace(/\$$/, '').replace(/\\b$/, '');
       /* Trailing group: end-anchor / optional-dot /
        * optional second-level suffix groups come off;
-       * a quantifier on the final group comes off. */
-      const qm = /([+*?]|\{\d+(?:,\d*)?\})$/.exec(t);
+       * a quantifier on the final group comes off.
+       * F2a H-1: so does a trailing alternation group
+       * with a bare-end branch — (\.|$), ($|\.),
+       * (\b|$), ($|\..+) — because the enumeration
+       * before it then matches the bare host. A group
+       * with no bare-end branch (mandatory second-level
+       * suffix (\.uk|\.de)) stays. */
+      const qm = /([+*?]\??|\{\d+(?:,\d*)?\}\??)$/.exec(t);
       const core = qm ? t.slice(0, -qm[0].length) : t;
       if (core.endsWith(')')) {
         const open = matchingParenOpen(core, core.length - 1);
         if (open >= 0) {
           const inner = unwrapRegexpGroup(core.slice(open));
           if (/^(\$|\\b|(\\\.|\[\.\])\??\$?)$/.test(inner) ||
+              /* Bare-end alternation suffix comes off
+               * here only when it carries no TLD label
+               * of its own; \.($|de|fr|…) is the
+               * enumeration itself and process() below
+               * counts both sides instead. */
+              (regexpGroupHasBareEndBranch(inner) &&
+                !splitTopLevelAlternation(inner)
+                  .some(b => regexpBranchLabel(b))) ||
               (qm && /^(\\\.|\[\.\])/.test(inner))) {
             t = core.slice(0, open);
           } else if (qm) t = core;
@@ -2375,6 +2503,15 @@ function regexpEnumerationLabels(pat) {
       const prefix = s.slice(0, open);
       const inner = unwrapRegexpGroup(s.slice(open));
       const innerBranches = splitTopLevelAlternation(inner);
+      /* F2a H-1: trailing bare-end alternation group
+       * that carries labels — \.(de|…)($|uk),
+       * \.($|de|fr|…) — count the enumeration before
+       * it (under its own prefix) as well as its own
+       * label branches below. */
+      if (innerBranches.length > 1 &&
+          regexpGroupHasBareEndBranch(inner) && prefix) {
+        process(prefix, depth + 1);
+      }
       if (innerBranches.length > 1) {
         const prefixCore = prefix
           .replace(/(?:\\\.|\[\.\]|\.|\?)$/, '')
@@ -2459,9 +2596,14 @@ function domainTokensCoverAll(tokens) {
    *  (c) TLD enumeration: >= 12 distinct TLD-like
    *      single-label suffixes (domain:<tld>, keyword:.<tld>
    *      / keyword:<tld>, bare <tld> on the raw custom
-   *      path, or regexp alternation branches under every
-   *      spelling in regexpEnumerationLabels). Arbitrary
-   *      keywords/intranet labels do not count (M-2).
+   *      path, or regexp alternation branches under the
+   *      spellings normalised in regexpEnumerationLabels:
+   *      F1 alternation shapes plus F2a trailing bare-end
+   *      alternation groups (\.|$)/($|\.)/(\b|$), optional
+   *      named prefix ^(www\.)?[^.]+, and per-char-group /
+   *      internal-optional-dot / degenerate-range branch
+   *      cores). Arbitrary keywords/intranet labels do
+   *      not count (M-2).
    * What remains inherent, precisely: enumerations below
    * 12 TLD-like labels; >=12 obscure gTLDs outside the
    * common list; 12 two-letter intranet labels (spelled
@@ -2470,9 +2612,15 @@ function domainTokensCoverAll(tokens) {
    * length (e.g. \.[a-m]{2}$ — half of ccTLD space, and
    * vowel-start shapes); a single TLD length > 24;
    * second-level enumerations (domain:co.uk + …); regexp
-   * shapes anchored on SLD forms no template carries
-   * (alpha SLD > 32 chars, a named subdomain word like
-   * ^mail\..*\.[a-z]{2}$, second levels other than co).
+   * branch cores obscured beyond the normalised grammar
+   * above (multi-letter classes inside a branch such as
+   * d[a-z] spelled per ccTLD, mandatory-dot branch cores
+   * d\.e, branch interiors with anchors/quantified
+   * multi-char groups); regexp shapes anchored on SLD
+   * forms no template carries (alpha SLD > 32 chars, a
+   * mandatory named subdomain word like
+   * ^mail\..*\.[a-z]{2}$ or ^www\.[^.]+\.(de|…)$,
+   * second levels other than co).
    * They are editor-visible, plain restore resets
    * customRules wholesale, and the legit direct-all
    * preset sits beside them, so none is a silent crafted-

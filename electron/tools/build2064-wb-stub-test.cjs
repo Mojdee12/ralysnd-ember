@@ -554,6 +554,99 @@ const echDialer = (cfg, tag) => {
       .split(' ').map(x => 'domain:' + x)) &&
     editorOk(Array.from({ length: 12 },
       (_, i) => 'full:host' + i + '.example.com')));
+
+  /* BUILD 2065 F2a (H-1 round 2): enumeration spellings
+   * that still evaded the >=12 count — trailing bare-end
+   * alternation groups, optional named prefix + generic
+   * SLD, per-char-group / internal-optional-dot /
+   * degenerate-range branch cores. Per-row locks on
+   * editor + raw + custom, legit narrow / subdomain /
+   * specific negative controls beside them. */
+  const perChar = cc58.map(c => '(' + c[0] + ')(' + c[1] + ')').join('|');
+  const optDot = cc58.map(c => c[0] + '\\.?' + c[1]).join('|');
+  const rangeCls = cc58.map(c => c[0] + '[' + c[1] + '-' + c[1] + ']').join('|');
+  for (const [name, rx] of [
+      ['trailing (\\.|$)', '\\.(' + alt + ')(\\.|$)'],
+      ['trailing ($|\\.)', '\\.(' + alt + ')($|\\.)'],
+      ['trailing (\\b|$)', '\\.(' + alt + ')(\\b|$)'],
+      ['trailing (?:\\.|$)', '\\.(' + alt + ')(?:\\.|$)'],
+      ['trailing (\\.|$)?', '\\.(' + alt + ')(\\.|$)?'],
+      ['trailing ($|\\..+)', '\\.(' + alt + ')($|\\..+)'],
+      ['enumeration with bare branch', '\\.(' + alt + '|$)$'],
+      ['bare branch before enumeration', '\\.($|' + alt + ')$'],
+      ['per-TLD trailing alternation',
+        '\\.' + cc58.join('(\\.|$)|\\.') + '(\\.|$)'],
+      ['optional www prefix generic SLD',
+        '^(www\\.)?[^.]+\\.(' + alt + ')$'],
+      ['optional mail prefix generic SLD',
+        '^(mail\\.)?[^.]+\\.(' + alt + ')$'],
+      ['optional www|mail prefix generic SLD',
+        '^((www|mail)\\.)?[^.]+\\.(' + alt + ')$'],
+      ['per-char groups', '\\.(' + perChar + ')$'],
+      ['per-char non-capturing groups',
+        '\\.(' + cc58.map(c => '(?:' + c[0] + ')(?:' + c[1] + ')').join('|') + ')$'],
+      ['internal optional dot', '\\.(' + optDot + ')$'],
+      ['internal optional dot class',
+        '\\.(' + cc58.map(c => c[0] + '[.]?' + c[1]).join('|') + ')$'],
+      ['degenerate range class', '\\.(' + rangeCls + ')$'],
+      ['degenerate range both chars',
+        '\\.(' + cc58.map(c => '[' + c[0] + '-' + c[0] + '][' +
+          c[1] + '-' + c[1] + ']').join('|') + ')$'],
+      ['mixed optional-prefix per-char trailing',
+        '^(www\\.)?[^.]+\\.(' + perChar + ')(\\.|$)'],
+      ['12-branch trailing alternation at bar',
+        '\\.(' + cc58.slice(0, 12).join('|') + ')(\\.|$)']]) {
+    check('F2a H-1 enumeration spelling refused editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: ['regexp:' + rx], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  /* F2a negative controls: legit narrow / subdomain /
+   * specific rules in the same spellings stay accepted
+   * editor+raw+custom. */
+  for (const [name, rx] of [
+      ['specific SLD 58cc trailing alternation',
+        '^example\\.(' + alt + ')(\\.|$)$'],
+      ['optional www specific SLD',
+        '^(www\\.)?example\\.(' + alt + ')$'],
+      ['optional www generic SLD specific TLD label',
+        '^(www\\.)?[^.]+\\.example\\.(' + alt + ')$'],
+      ['mandatory www generic SLD (named subdomain)',
+        '^www\\.[^.]+\\.(' + alt + ')$'],
+      ['mandatory mail generic SLD (named subdomain)',
+        '^mail\\.[^.]+\\.(' + alt + ')$'],
+      ['subdomain alternation trailing',
+        '^(www|mail|api|cdn|ftp|ssh|vpn|dev|test|stage|prod|admin)' +
+        '\\.example\\.com(\\.|$)$'],
+      ['specific SLD per-char 12',
+        '^example\\.(' + cc58.slice(0, 12)
+          .map(c => '(' + c[0] + ')(' + c[1] + ')').join('|') + ')$'],
+      ['11-branch trailing alternation below bar',
+        '\\.(' + cc58.slice(0, 11).join('|') + ')(\\.|$)'],
+      ['11-branch per-char below bar',
+        '\\.(' + cc58.slice(0, 11)
+          .map(c => '(' + c[0] + ')(' + c[1] + ')').join('|') + ')$'],
+      ['11-branch optional-dot below bar',
+        '\\.(' + cc58.slice(0, 11)
+          .map(c => c[0] + '\\.?' + c[1]).join('|') + ')$'],
+      ['11-branch range class below bar',
+        '\\.(' + cc58.slice(0, 11)
+          .map(c => c[0] + '[' + c[1] + '-' + c[1] + ']').join('|') + ')$'],
+      ['mandatory-dot branch cores (second-level)',
+        '\\.(' + cc58.slice(0, 12)
+          .map(c => c[0] + '\\.' + c[1]).join('|') + ')$'],
+      ['narrow gTLD trailing alternation',
+        '\\.(com|org|net|io)(\\.|$)'],
+      ['narrow specific host', '^.*\\.example\\.com$']]) {
+    check('F2a H-1 legit narrow still accepted editor+raw+custom: ' + name,
+      editorOk(['regexp:' + rx]) &&
+      P.compileRoutingRules([{ type: 'field',
+        domain: ['regexp:' + rx], outboundTag: 'direct' }]).rules.length === 1 &&
+      buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
+  }
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
