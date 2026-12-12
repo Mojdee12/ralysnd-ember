@@ -2394,9 +2394,31 @@ async function paintV2raySubs() {
    * live row carries no id to claim). */
   const rawGroups = S.subscriptionGroups() || [];
   const paintClaimedIds = new Set(), paintClaimedRefs = new Set();
-  rawGroups.forEach((g) => (g.profiles || []).forEach((r) => {
-    if (r && r.id) paintClaimedIds.add(r.id);
-  }));
+  rawGroups.forEach((g) => {
+    (g.profiles || []).forEach((r) => {
+      if (r && r.id) paintClaimedIds.add(r.id);
+    });
+    /* ADV18-1: live ROWS are plain objects with no
+     * ref to claim, so an id-less profile held as a
+     * live member of a non-first group (clone adopted
+     * it while the builtin was live; builtin then
+     * emptied) was claimed by neither set and the
+     * first-name fallback painted it on the empty
+     * first card too, while that card's Ping measured
+     * zero members. Seed claimed refs (and ids) from
+     * the live members themselves, per group — the
+     * same seeding hydrateFromStore does from its
+     * member lists. */
+    if (typeof S.profilesOf === 'function') {
+      try {
+        (S.profilesOf(g.id) || []).forEach((p) => {
+          if (!p) return;
+          paintClaimedRefs.add(p);
+          if (p.id) paintClaimedIds.add(p.id);
+        });
+      } catch (e) { /* paint must not die on claiming */ }
+    }
+  });
   const firstGroupIdByName = new Map();
   rawGroups.forEach((g) => {
     if (!firstGroupIdByName.has(g.name)) firstGroupIdByName.set(g.name, g.id);
@@ -4366,11 +4388,33 @@ function openProfileEditor(original) {
           store.selectedProfileId = edited.id;
           await storeSet('selectedProfileId', edited.id);
         } else {
-          store.profiles = (store.profiles || []).map(p => p.id === edited.id ? edited : p);
+          /* ADV18-2: replace the exact original, plus
+           * every same-id copy (duplicate-id legacy
+           * store) — but a falsy edited id must never
+           * match every id-less profile. Duplicate
+           * copies then collapse to the one edited
+           * profile (scoped: unrelated duplicate-id
+           * copies are untouched). */
+          let editedKept = false;
+          store.profiles = (store.profiles || [])
+            .map(p => (p === original ||
+              (edited.id && p && p.id === edited.id)) ? edited : p)
+            .filter(p => {
+              if (p !== edited) return true;
+              if (editedKept) return false;
+              editedKept = true;
+              return true;
+            });
           /* ADV17-1 sibling: member entries referencing
            * the pre-edit object swap to the edited copy,
            * so paint/ping see current fields instead of
-           * the deleted-from-store original's stale ones. */
+           * the deleted-from-store original's stale ones.
+           * ADV18-2: swapProfileRef also swaps same-id
+           * member entries, mirroring the store map
+           * above — editing the non-member duplicate
+           * copy used to leave the member stale, and a
+           * failed Update-all sync pushed it back over
+           * the edit. */
           const subsMod = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
           if (subsMod && typeof subsMod.swapProfileRef === 'function') {
             try { subsMod.swapProfileRef(original, edited); } catch {}
