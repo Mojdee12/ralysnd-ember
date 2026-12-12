@@ -1895,7 +1895,13 @@ async function partB() {
           this.running = true; engineState.set('v2ray', 'Connected');
         },
       };
-      const CTRLS = { v2ray: v2, singbox: { running: false } };
+      /* BUILD 2067 IA: cancel/disconnect stop every active
+       * V2Ray face — stub carries both faces with flights/ops. */
+      v2._connectFlight = null; v2._unsettledOps = new Set();
+      const sb43 = { running: false, _connectFlight: null, _unsettledOps: new Set(),
+        async stop() { this.running = false; },
+        async startWithConfig() { this.running = true; engineState.set('v2ray', 'Connected'); } };
+      const CTRLS = { v2ray: v2, singbox: sb43 };
       const BYEDPI = {
         socksPort: 20864, startCalls: 0, stopCalls: 0,
         holdStop: false, stopReleases: [],
