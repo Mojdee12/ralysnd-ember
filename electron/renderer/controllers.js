@@ -886,7 +886,10 @@ async function waitTunUp(timeoutMs) {
  * settles cancelled and paints nothing; stop() never waits
  * on the gate, so there is no circular wait). */
 function registerUnsettledOp(set, kind) {
-  const entry = { kind, settled: false, settledPromise: null, _resolve: null };
+  /* ADV4-1/ADV4-2 FIFO seq (on the function object so
+   * slice-extracting harnesses carry it with the helper). */
+  registerUnsettledOp.seq = (registerUnsettledOp.seq || 0) + 1;
+  const entry = { kind, seq: registerUnsettledOp.seq, settled: false, settledPromise: null, _resolve: null };
   entry.settledPromise = new Promise((resolve) => { entry._resolve = resolve; });
   entry.settle = () => {
     if (entry.settled) return;
@@ -904,17 +907,29 @@ async function awaitPriorUnsettledOps(set, exclude, gate) {
   let logged = false;
   for (;;) {
     if (gate.stale()) throw connectCancelledError(gate.label);
-    const pending = [...set].filter(e => !exclude.includes(e));
+    /* BUILD 2067 fix ADV4-1/ADV4-2 (round 4): the gate waits
+     * only on operations registered BEFORE this attempt
+     * (gate.beforeSeq). Re-reading the whole live set let a
+     * later operation block an earlier one that was itself
+     * waiting on the later one's settlement — double
+     * startWithConfig (A in super.start's gate, B gating on
+     * A) and pick-vs-connect deadlocked until gate expiry.
+     * FIFO settlement: later attempts gate on earlier ones,
+     * never the reverse. gate.kinds optionally narrows the
+     * waited kinds (Mozilla pick serialization). */
+    const pending = [...set].filter(e => !exclude.includes(e) &&
+      (gate.beforeSeq === undefined || e.seq < gate.beforeSeq) &&
+      (!gate.kinds || gate.kinds.includes(e.kind)));
     if (!pending.length) return;
     if (!logged) {
       logged = true;
-      shellLogSvc('shell ' + gate.logLabel + ' connect waiting for ' +
+      shellLogSvc('shell ' + gate.logLabel + ' ' + (gate.action || 'connect') + ' waiting for ' +
         pending.length + ' earlier operation(s) (' +
         pending.map(e => e.kind).join('/') +
-        ') to settle before connecting');
+        ') to settle before ' + (gate.action ? 'proceeding' : 'connecting'));
     }
     if (Date.now() >= deadline) {
-      throw new Error(gate.label + ' did not start connecting: an earlier ' +
+      throw new Error(gate.label + ' did not start ' + (gate.action || 'connecting') + ': an earlier ' +
         pending.map(e => e.kind).join('/') +
         ' operation is still in flight after ' +
         Math.round(budget / 1000) +
@@ -948,11 +963,16 @@ class ProcEngine {
     this._gatePollMs = 0;
   }
   _registerOp(kind) { return registerUnsettledOp(this._unsettledOps, kind); }
-  async _awaitPriorOps(gen, exclude) {
+  async _awaitPriorOps(gen, exclude, extra) {
     return awaitPriorUnsettledOps(this._unsettledOps, exclude, {
       stale: () => this._gen.stale(gen),
       label: this.engine, logLabel: this.engine,
       budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
+      /* ADV4-2 FIFO gate: this attempt's own op is the newest
+       * excluded entry (ancestors excluded via _gateExclude
+       * are older), so its seq is the wait horizon. */
+      beforeSeq: Math.max(...exclude.map(e => e.seq || 0)),
+      ...(extra || {}),
     });
   }
   /* D-8: single-flight wrapper around start(). The flight is
@@ -976,7 +996,20 @@ class ProcEngine {
    * is earned by proc.state running plus, when verifySocks, the
    * SOCKS proof alone. The TUN path below is otherwise unchanged. */
   async _startImpl(extraArgs, configText, opts) {
-    const gen = this._gen.bump();
+    /* BUILD 2067 fix ADV4-2: sing-box startWithConfig passes
+     * the generation it bumped before its config write
+     * (_adoptGen) instead of this start bumping a fresh one
+     * — a stop during the write bumped past it, and the
+     * fresh bump overrode that stop, spawning and painting
+     * Connected after the user's cancel. An adopted stale
+     * generation settles cancelled painting NOTHING (the
+     * stop already painted Idle; a Starting paint here
+     * would strand the word). */
+    const adoptGen = (opts && Number.isInteger(opts._adoptGen)) ? opts._adoptGen : null;
+    if (adoptGen !== null && this._gen.stale(adoptGen)) {
+      throw connectCancelledError(this.engine);
+    }
+    const gen = adoptGen !== null ? adoptGen : this._gen.bump();
     engineState.set(this.engine, 'Starting');
     /* ADV3-2: register this attempt and gate on every prior
      * unsettled operation (a superseded attempt incl. its
@@ -1258,17 +1291,27 @@ class SingboxEngine extends ProcEngine {
         engineState.set(this.engine, 'Failed');
         throw e;
       }
-      return await this._startWithConfigBody(configText, opts, op);
+      return await this._startWithConfigBody(configText, opts, op, gen);
     } finally { op.settle(); }
   }
-  async _startWithConfigBody(configText, opts, op) {
+  async _startWithConfigBody(configText, opts, op, gen) {
     const written = await apiPost('/api/engine-configs', { name: 'singbox-config.json', text: String(configText) });
     const configPath = typeof written === 'string' ? written : (written && written.path);
     if (!configPath) throw new Error('The sing-box config file was not written.');
+    /* ADV4-2: a stop (funnel cancel/disconnect routing to
+     * this face) during the config write superseded this
+     * attempt — settle cancelled, spawn nothing, and let
+     * the catch below delete the credential config the
+     * write just landed (the stop's own delete may have run
+     * before the file existed). A newer startWithConfig
+     * gates on this whole op, so the delete cannot land
+     * under its write; an Xray-face reconnect is a separate
+     * controller and is untouched. */
     // Forward the caller's opts (proxyMode included) alongside the
     // config path ProcEngine's argsFn needs (FIX-ROUND4).
     try {
-      return await super.start([], null, { ...(opts || {}), configPath, _gateExclude: [op] });
+      if (this._gen.stale(gen)) throw connectCancelledError(this.engine);
+      return await super.start([], null, { ...(opts || {}), configPath, _gateExclude: [op], _adoptGen: gen });
     } catch (e) {
       /* BUILD 2063 (NEW-6 sibling): a FAILED connect tears the proc
        * down inside ProcEngine.start, bypassing stop() — without
@@ -1277,7 +1320,12 @@ class SingboxEngine extends ProcEngine {
        * proc is already down here, so delete now; a delete failure
        * is logged and named in the thrown error, never swallowed,
        * and never masks the original connect failure. */
-      this.clashSecret = null;
+      /* ADV4-2: a superseded attempt must not null a newer
+       * attempt's clash secret (the funnel stamps it before
+       * startWithConfig gates) — only the current attempt
+       * owns the field. The config delete stays: a newer
+       * write is gated on this op. */
+      if (!this._gen.stale(gen)) this.clashSecret = null;
       try { await apiDelete('/api/engine-configs/singbox-config.json'); }
       catch (delErr) {
         shellLogSvc('shell singbox config DELETE FAILED after failed start: ' + String((delErr && delErr.message) || delErr));
@@ -2926,6 +2974,7 @@ class ByeDpiController {
       try {
         await awaitPriorUnsettledOps(this._unsettledOps, [op], {
           stale: () => this._gen.stale(gen),
+          beforeSeq: op.seq,
           label: this.engine, logLabel: this.engine,
           budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
         });
@@ -4186,32 +4235,123 @@ class MozillaController extends ProcEngine {
      * superseded by stop/start paints nothing, re-proves
      * nothing, disconnects the proxy its restart may have
      * raised (the newer attempt is still gated, so the
-     * disconnect cannot kill it), and settles cancelled. */
+     * disconnect cannot kill it), and settles cancelled.
+     * BUILD 2067 fix ADV4-1 (round 4 High): that was not
+     * enough for a pick issued DURING an in-flight stop —
+     * the stop bumps the generation at its start, so the
+     * pick captured the post-bump generation, landed
+     * "current", and either re-proved into Connected with
+     * running=false/TUN down or left the restarted proxy
+     * on under Idle. The pick now also carries a
+     * word/state guard at issue and a truly-live
+     * settlement check (see _setLocationImpl). */
     const op = this._registerOp('location');
-    try { return await this._setLocationImpl(country); }
+    try { return await this._setLocationImpl(country, op); }
     finally { op.settle(); }
   }
-  async _setLocationImpl(country) {
+  async _setLocationImpl(country, op) {
+    /* ADV4-1 pick serialization: controller-level double
+     * picks (the locations choose-busy guard covers the UI
+     * path) must not issue concurrent POSTs whose landing
+     * order inverts the user's choice — queue behind the
+     * prior pick only. A stop/start during the queue wait
+     * supersedes this pick before it issues anything. */
+    const queueGen = this._gen.capture();
+    await this._awaitPriorOps(queueGen, [op],
+      { kinds: ['location'], action: 'location pick' });
     const gen = this._gen.capture();
     const wordAtPick = engineState.get(this.engine);
     const wasConnected = isConnectedWord(wordAtPick);
-    /* A pick during Stopping still targets a live session
-     * being torn down: if it lands after the stop's
-     * disconnect, its proxy restart must not survive under
-     * Idle — the stale path below disconnects it. */
-    const pickWasLive = wasConnected || wordAtPick === 'Stopping';
+    /* ADV4-1 word/state guard at issue: a pick during
+     * Connecting/Stopping (or with a stop op unsettled —
+     * the abandon-sign-in window still paints Connected)
+     * must not issue the POST at all: the core restarts
+     * its proxy on a pick, and that restart must never
+     * land under a session being torn down or still being
+     * earned. Settle cancelled; the locations choose()
+     * guard refuses the same words with a note, this is
+     * the controller-level defence for every caller.
+     * Connected (live pick, re-proved below) and
+     * Idle/Failed (choose-before-Connect, settled below)
+     * proceed. */
+    const stopUnsettledAtPick =
+      [...this._unsettledOps].some(e => e.kind === 'stop');
+    const inFlightAtPick = ['starting', 'connecting', 'registering',
+      'reconnecting', 'stopping']
+      .includes(String(wordAtPick || '').trim().toLowerCase());
+    if (stopUnsettledAtPick || inFlightAtPick) {
+      throw connectCancelledError(this.engine);
+    }
     const r = await this._arman().setLocation(country);
-    if (this._gen.stale(gen)) {
-      if (pickWasLive) {
-        try { await this._arman().disconnect().catch(() => {}); } catch {}
+    /* ADV4-1 settlement: wait (bounded, gate budget) for
+     * the operations this pick must not race — any stop
+     * (issued before the pick: the session it targeted is
+     * being torn down; issued after: its disconnect must
+     * land before ours so the final proxy state is off)
+     * and any connect registered before the pick (the
+     * session's own start settling). A connect registered
+     * AFTER the pick gates on this pick op, so waiting on
+     * it would deadlock — it is excluded by seq. Stop
+     * never waits on the pick, so there is no cycle;
+     * expiry falls through to the disconnect below. */
+    {
+      const deadline = Date.now() + (this._gateBudgetMs || 240000);
+      for (;;) {
+        const pending = [...this._unsettledOps].filter(e => e !== op &&
+          (e.kind === 'stop' || (e.kind === 'connect' && e.seq < op.seq)));
+        if (!pending.length || Date.now() >= deadline) break;
+        await Promise.race([
+          ...pending.map(e => e.settledPromise),
+          sleep(Math.min(this._gatePollMs || 250,
+            Math.max(0, deadline - Date.now()))),
+        ]);
+      }
+    }
+    /* Truly live at settle is the ONLY road to the
+     * re-proof and a Connected paint: generation current,
+     * word exactly Connected, the session actually running
+     * (a Connected word with running=false is the ADV4-1
+     * false state, never re-earned by a pick), and no stop
+     * still in flight. */
+    const wordAtSettle = engineState.get(this.engine);
+    const trulyLive = !this._gen.stale(gen) &&
+      isConnectedWord(wordAtSettle) && this.running === true &&
+      ![...this._unsettledOps].some(e => e.kind === 'stop');
+    if (!trulyLive) {
+      /* The pick's proxy restart may have raised the proxy
+       * under a session that is not live (Idle/Stopping/
+       * Connecting/Failed, or superseded) — disconnect it.
+       * A newer start is still gated on this pick op, so
+       * the disconnect cannot kill it; a stop that was in
+       * flight has settled above (or the budget expired
+       * and off is still the honest direction). */
+      let disconnectError = null;
+      try { await this._arman().disconnect(); }
+      catch (e) { disconnectError = e; }
+      if (!disconnectError) this.running = false;
+      /* Demote a false Connected (word Connected, session
+       * not running, no newer attempt owning the word —
+       * a gating reconnect paints Starting, a stop paints
+       * Stopping/Idle, so an exact Connected here is the
+       * stale paint itself). */
+      if (isConnectedWord(engineState.get(this.engine)) && !this.running) {
+        engineState.set(this.engine, 'Idle');
+      }
+      /* A genuine Idle/Failed pick (choose before Connect)
+       * saved the location and the proxy is restored off:
+       * return ok. Anything else — was Connected, or
+       * superseded by a stop/start — settles cancelled
+       * and paints nothing further. */
+      if (!wasConnected && !this._gen.stale(gen) &&
+          !isConnectedWord(engineState.get(this.engine))) {
+        if (disconnectError) throw disconnectError;
+        return r;
       }
       throw connectCancelledError(this.engine);
     }
-    /* A pick issued while Connecting that lands after that
-     * attempt earned Connected is a live-session pick too:
-     * Connected was earned by the OLD location's proof, so
-     * it must be re-earned exactly as a Connected pick. */
-    if (!wasConnected && !isConnectedWord(engineState.get(this.engine))) return r;
+    /* Live pick: Connected was earned by the OLD
+     * location's proof, so it drops to Connecting and must
+     * be re-earned exactly as before. */
     engineState.set(this.engine, 'Connecting');
     try {
       const status = await this._statusNow();
@@ -4231,22 +4371,48 @@ class MozillaController extends ProcEngine {
        * on the new location before Connected stands again. */
       await this.mozillaTrafficProof();
     } catch (e) {
-      /* ADV3-3: superseded during the re-proof — paint
-       * nothing (no Failed/Idle over the newer attempt,
-       * which is still gated on this flight), disconnect
+      /* Superseded during the re-proof (stop/start bumped
+       * the generation, a stop is in flight, or the session
+       * stopped running): paint nothing over the newer
+       * attempt (still gated on this flight), disconnect
        * the restarted proxy, settle cancelled. */
-      if (this._gen.stale(gen)) {
+      if (this._gen.stale(gen) || !this.running ||
+          [...this._unsettledOps].some(x => x.kind === 'stop')) {
         try { await this._arman().disconnect().catch(() => {}); } catch {}
         throw connectCancelledError(this.engine);
       }
       if (e && e.cancelled) {
-        if (!this.running) engineState.set(this.engine, 'Idle');
+        try { await this._arman().disconnect().catch(() => {}); } catch {}
+        try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+        this.tunRaised = false;
+        this.running = false;
+        engineState.set(this.engine, 'Idle');
         throw e;
       }
+      /* ADV4-1: a failed re-proof means the restarted
+       * proxy is not carrying traffic — disconnect it
+       * rather than leaving it on under Failed (the
+       * genuine-failure teardown shape). If the disconnect
+       * itself is refused, running stays true under Failed
+       * so the funnel disconnect branch can still stop it. */
+      let disconnectOk = true;
+      try { await this._arman().disconnect(); }
+      catch { disconnectOk = false; }
+      /* The TUN bridge this session raised comes down too
+       * (the genuine-failure shape) — never leave it
+       * routing into a disconnected proxy under Failed. */
+      try { if (this.tunRaised) await svc('tun.stop', { name: this.cfg.proc }); } catch {}
+      this.tunRaised = false;
+      if (disconnectOk) this.running = false;
       engineState.set(this.engine, 'Failed');
       throw e;
     }
-    if (this._gen.stale(gen)) {
+    /* Final paint guard: superseded or demoted during the
+     * proof — never stamp Connected over it. */
+    if (this._gen.stale(gen) || !this.running ||
+        [...this._unsettledOps].some(x => x.kind === 'stop') ||
+        !['connecting', 'connected']
+          .includes(String(engineState.get(this.engine) || '').trim().toLowerCase())) {
       try { await this._arman().disconnect().catch(() => {}); } catch {}
       throw connectCancelledError(this.engine);
     }

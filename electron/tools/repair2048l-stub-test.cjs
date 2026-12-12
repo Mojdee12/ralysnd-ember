@@ -435,6 +435,7 @@ async function startHost() {
   /* ---------- M5+: the re-proof reads connect_failure / wake_error ---------- */
   resetCore(); resetMoz();
   EC.engineState.set('mozilla', 'Connected');
+  moz.running = true; // BUILD 2067 IA: truly-live session (ADV4-1 settlement)
   S.statusConnectFailure = 'connect-gave-up: no route';
   let cfErr = null;
   try { await moz.setLocation('DE'); } catch (e) { cfErr = e; }
@@ -443,6 +444,7 @@ async function startHost() {
     (cfErr && cfErr.message) + ' word=' + EC.engineState.get('mozilla'));
   resetCore(); resetMoz();
   EC.engineState.set('mozilla', 'Connected');
+  moz.running = true; // BUILD 2067 IA: truly-live session
   S.statusWakeError = 'wake boom';
   let weErr = null;
   try { await moz.setLocation('NL'); } catch (e) { weErr = e; }

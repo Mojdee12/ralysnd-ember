@@ -2452,10 +2452,12 @@ async function startV2rayDonorFace() {
  * disconnect performs — the face's stop, the ByeDPI hop
  * teardown, and the traffic session's end. */
 async function stopV2rayDonorFace(face) {
-  const sb = CTRLS.singbox;
   if (face && typeof face.stop === 'function') await face.stop();
-  else if (sb && sb.running) await sb.stop();
-  else await CTRLS.v2ray.stop();
+  /* ADV4-2 audit: no face handed back — stop the ACTIVE
+   * face(s) (a sing-box donor still connecting has
+   * running=false; keying on running stopped Xray and
+   * left sing-box to resurrect). */
+  else await stopV2rayFaces();
   if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
   await endTrafficSession();
 }
@@ -4633,6 +4635,24 @@ async function paintMozillaLocations(opts) {
      * invalidates nothing pending. */
     mozillaIntentEpoch++;
     if (mozillaChooseBusy !== null) return Promise.resolve();
+    /* BUILD 2067 fix ADV4-1 (round 4 High): word guard —
+     * a location pick during Connecting/Stopping (the
+     * in-flight words) must not issue setLocation: the
+     * core restarts its proxy on a pick, and a pick issued
+     * during an in-flight stop landed "current" and
+     * painted Connected over a torn-down session or left
+     * the proxy on under Idle. Refuse honestly with a
+     * note and record no carried intent (a stale-paint
+     * intent applied later re-enters choose() and is
+     * refused here too). Connected (live pick, re-proved)
+     * and Idle/Failed (choose before Connect) proceed;
+     * the controller re-checks at issue and at settle. */
+    if (isInFlightWord(engineState.get('mozilla'))) {
+      showSvcNote('Mozilla is ' +
+        String(engineState.get('mozilla')).toLowerCase() +
+        ' — wait for it to finish, then pick a location.');
+      return Promise.resolve();
+    }
     if (mozillaChosenCountry !== null && mozillaChosenCountry !== undefined &&
         String(mozillaChosenCountry).toLowerCase() === String(country).toLowerCase()) return Promise.resolve();
     mozillaChooseBusy = country;
@@ -4648,7 +4668,11 @@ async function paintMozillaLocations(opts) {
         await CTRLS.mozilla.setLocation(country);
         mozillaChosenCountry = country;
         mozillaChosenWriteGen++;
-        showSvcNote(wasConnected
+        /* ADV4-1: the re-verified note only when the word
+         * is still Connected at settle — a pick that saved
+         * the location under a demoted/failed session must
+         * not claim a re-verified connection. */
+        showSvcNote(wasConnected && isConnectedWord(engineState.get('mozilla'))
           ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
           : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
       } catch (e) {
@@ -8374,6 +8398,43 @@ async function resolveFromRealState(engine, phase, stillCurrent) {
     ' word=' + rs.word + (rs.detail ? ' detail=' + rs.detail : ''));
   return rs;
 }
+/* BUILD 2067 fix ADV4-2 (round 4 High): the V2Ray engine
+ * has two faces — Xray (CTRLS.v2ray) and sing-box
+ * (CTRLS.singbox, word 'v2ray'). Cancel/disconnect used to
+ * stop CTRLS[engine] (Xray) or key on sb.running, so a
+ * sing-box connect (running=false until Connected) was
+ * never stopped by a cancel and resurrected Connected
+ * after the cancel's Idle paint. A face is ACTIVE when it
+ * is running, has a connect flight, or has an unsettled
+ * connect/stop operation (sing-box config-write phase has
+ * the op but no flight yet). stopV2rayFaces stops every
+ * active face — both when both are active, and both when
+ * neither is (a stale Connected word / pre-controller
+ * attempt cleanup: each idle stop is a gen bump + its own
+ * proc-name stop, sing-box also deletes its credential
+ * config). All stop() calls are INVOKED synchronously
+ * before any await, so every face's generation bumps in
+ * the same tick and no face can paint Connected while
+ * the other face's stop is awaited. Errors: every face
+ * is stopped even if one refuses; the first refusal
+ * rethrows to the caller's real-state resolution. */
+function v2rayFaceActive(face) {
+  return !!(face && (face.running || face._connectFlight ||
+    (face._unsettledOps && [...face._unsettledOps]
+      .some(op => op.kind === 'connect' || op.kind === 'stop'))));
+}
+async function stopV2rayFaces() {
+  const faces = [CTRLS.v2ray, CTRLS.singbox].filter(Boolean);
+  const active = faces.filter(v2rayFaceActive);
+  const targets = active.length ? active : faces;
+  const pending = targets.map(face => {
+    try { return Promise.resolve(face.stop()); }
+    catch (e) { return Promise.reject(e); }
+  });
+  const results = await Promise.allSettled(pending);
+  const bad = results.find(r => r.status === 'rejected');
+  if (bad) throw bad.reason;
+}
 /* BUILD 2049 (Item 4, D-3): the deliberate cancel — a second
  * tap during Connecting. The engine's own stop path runs (its
  * generation bump invalidates the in-flight connect, which
@@ -8388,6 +8449,9 @@ async function cancelInFlightConnect(engine, c) {
   shellLog('shell toggleConnect engine=' + engine + ' second tap during Connecting = deliberate cancel');
   try {
     if (engine === 'lantern') await c.disconnect();
+    /* ADV4-2: cancel stops the ACTIVE V2Ray face(s) —
+     * sing-box included — never only CTRLS[engine]. */
+    else if (engine === 'v2ray') await stopV2rayFaces();
     else if (typeof c.stop === 'function') await c.stop();
   } catch (e) {
     // The cancel's teardown was refused — resolve from the
@@ -8803,7 +8867,14 @@ async function toggleConnect(engine) {
       } else await c.connect(store.lantern && store.lantern.selectedServer);
     } else if (engine === 'v2ray') {
       const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
-      if (c.running || (sb && sb.running)) {
+      /* ADV4-2 audit: disconnect when the word was
+       * Connected (a stale Connected with neither face
+       * running must clean up, not fall into the connect
+       * branch and spawn a duplicate), a face is running,
+       * or a face is active (sing-box connecting under an
+       * Xray session, or vice versa). */
+      if (wasConnected || c.running || (sb && sb.running) ||
+          v2rayFaceActive(c) || v2rayFaceActive(sb)) {
         /* ADV3-4: capture what THIS disconnect may clean up
          * before the first await. The stop and hop-stop awaits
          * are boundaries: a reconnect during either claims the
@@ -8822,7 +8893,7 @@ async function toggleConnect(engine) {
          * still releases after a failed reconnect. */
         const sessionAtDisconnect = trafficSession;
         const hopAtDisconnect = v2rayHopActive;
-        if (sb && sb.running) await sb.stop(); else await c.stop();
+        await stopV2rayFaces(); // ADV4-2: active face(s), both if both/neither
         if (toggleAttemptCurrent(engine, attemptToken) &&
             hopAtDisconnect && v2rayHopActive) {
           v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {});
@@ -8869,6 +8940,17 @@ async function toggleConnect(engine) {
         // LAN auth password comes from the vault, never the store.
         const lanPass = settingGet('lanSharing')
           ? await secretsGet('lanAuthPass').catch(() => null) : null;
+        /* ADV4-2 audit (hop/pre-controller variant): a
+         * cancel during this await stopped the faces, but
+         * this attempt had not issued its face start yet —
+         * without a token recheck it would start the core
+         * after the cancel's Idle paint and resurrect
+         * Connected. Superseded attempts settle cancelled. */
+        if (!toggleAttemptCurrent(engine, attemptToken)) {
+          const e = new Error('V2Ray connect cancelled (a newer start or a stop superseded it).');
+          e.cancelled = true;
+          throw e;
+        }
         const toggleSocksPort = (c.cfg && c.cfg.socksPort) || settingGet('socksPort');
         /* BUILD 2064 (M-1): custom profiles build verbatim
          * through the shared plan — named refusals land
@@ -8886,6 +8968,19 @@ async function toggleConnect(engine) {
           await BYEDPI.startForHop();
           v2rayHopActive = true;
           hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
+          /* ADV4-2 audit (hop variant): a cancel during the
+           * hop start could not stop the hop (the flag was
+           * not set yet) and stopped the faces before this
+           * attempt issued its start — recheck the token,
+           * tear the hop this attempt raised back down, and
+           * settle cancelled instead of resurrecting. */
+          if (!toggleAttemptCurrent(engine, attemptToken)) {
+            v2rayHopActive = false;
+            await BYEDPI.stopForHop().catch(() => {});
+            const e = new Error('V2Ray connect cancelled (a newer start or a stop superseded it).');
+            e.cancelled = true;
+            throw e;
+          }
         }
         try {
           if (customBuilt) {

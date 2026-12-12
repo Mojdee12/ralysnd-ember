@@ -153,6 +153,12 @@ async function httpLocalImpl(method, p, body, timeoutMs) {
     ], pinged_at: '2026-11-30T00:00:00Z', target: 'www.google.com:443' });
   }
   if (method === 'POST' && p === '/api/location') return j(200, {});
+  /* BUILD 2067 IA (ADV4-1): an Idle pick disconnects the
+   * proxy its restart may have raised — power-off route. */
+  if (method === 'POST' && p === '/api/power') {
+    if (body && body.on === false) S.statusLive = false;
+    return j(200, {});
+  }
   if (method === 'GET' && p === '/api/status') {
     if (S.statusLive) return j(200, {
       accounts: { total: 1 }, active_account: { id: 'a1' },
