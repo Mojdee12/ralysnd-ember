@@ -48,7 +48,7 @@
 # the pipeline so a CI runner death preserves the completed steps'
 # logs + timings and pinpoints the death section. Full runs every
 # section in the original order (the local full-run behaviour).
-param([string]$AppVersion, [int]$BuildNumber = 2065, # BUILD 2065 bump (scan M-1 rule): keep in sync with .github/workflows/windows.yml (every stage passes it explicitly).
+param([string]$AppVersion, [int]$BuildNumber = 2066, # BUILD 2066 bump (scan M-1 rule): keep in sync with .github/workflows/windows.yml (every stage passes it explicitly).
     [ValidateSet('Full', 'Locks', 'Build', 'ContractSuite', 'TierB', 'Package', 'Smoke')][string]$Stage = 'Full')
 $ErrorActionPreference = 'Stop'
 
@@ -391,7 +391,9 @@ $stubSuites = @(
     # BUILD 2065 (Lantern owner-PC regression): proof
     # false-fail modes A/B/C + counter-lane honesty locks.
     'build2065-lan-stub-test.cjs',
-    'mozilla2065-pingflow-test.cjs'
+    'mozilla2065-pingflow-test.cjs',
+    # BUILD 2066: Mozilla repaint/sign-out supersede race locks.
+    'mozilla2066-repaint-race-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
