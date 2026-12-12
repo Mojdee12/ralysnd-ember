@@ -1969,6 +1969,191 @@ const echDialer = (cfg, tag) => {
     throws(() => buildCustomRules([{ type: 'field',
       ip: ['geoip:'], port: '443', outboundTag: 'direct' }]),
       EMPTY_NAMED));
+
+  /* BUILD 2068 (2067 strict High B2067-1): pooled
+   * leading/trailing-dot TLD enumeration. The core
+   * strips a single leading dot (domain:.de / full:.de
+   * route www.example.de + example.de direct, rig-proven
+   * Xray 26.12.8), so every dotted spelling of the
+   * refused plain enumeration must refuse named in the
+   * custom path; editor/raw already refuse the dotted
+   * rest as bad domain. Narrow dotted rules keep
+   * building, tokens verbatim. */
+  const cc12 = 'de uk nl cn ru br au fr it ca jp es'.split(' ');
+  const gt12 = 'com net org io co me tv cc biz info xyz top'
+    .split(' ');
+  for (const [name, dom] of [
+      ['leading-dot domain:', cc12.map(x => 'domain:.' + x)],
+      ['bare leading-dot', cc12.map(x => '.' + x)],
+      ['leading-dot full:', cc12.map(x => 'full:.' + x)],
+      ['plain full: pools with dotted',
+        cc12.map(x => 'full:' + x)],
+      ['mixed plain+leading 6+6',
+        cc12.slice(0, 6).map(x => 'domain:' + x).concat(
+          cc12.slice(6).map(x => 'domain:.' + x))],
+      ['mixed full: dotted+plain 6+6',
+        cc12.slice(0, 6).map(x => 'full:.' + x).concat(
+          cc12.slice(6).map(x => 'full:' + x))],
+      ['mixed kinds domain/bare/full/keyword 3x4',
+        cc12.slice(0, 3).map(x => 'domain:.' + x).concat(
+          cc12.slice(3, 6).map(x => '.' + x),
+          cc12.slice(6, 9).map(x => 'full:.' + x),
+          cc12.slice(9).map(x => 'keyword:.' + x))],
+      ['leading-dot gTLD', gt12.map(x => 'domain:.' + x)],
+      ['trailing-dot domain:', cc12.map(x => 'domain:' + x + '.')],
+      ['both-dots domain:', cc12.map(x => 'domain:.' + x + '.')],
+      ['uppercase leading-dot',
+        cc12.map(x => 'domain:.' + x.toUpperCase())],
+      ['keyword trailing-dot', cc12.map(x => 'keyword:' + x + '.')],
+      ['keyword both-dots',
+        cc12.map(x => 'keyword:.' + x + '.')],
+      ['fullwidth-dot domain:',
+        cc12.map(x => 'domain:\uff0e' + x)],
+      ['gap-padded leading-dot',
+        cc12.map(x => 'domain: .\u200b' + x)],
+      ['homoglyph leading-dot', cc12.map(x =>
+        'domain:.' + x.replace('e', '\u0435'))]]) {
+    check('2068 B2067-1 dotted enumeration refused named ' +
+      'custom: ' + name,
+      throws(() => buildCustom(dom), CUSTOM_NAMED));
+  }
+  check('2068 B2067-1 cross-rule union 6+6 leading-dot ' +
+    'refused named custom',
+    throws(() => buildCustomRules([
+      { type: 'field',
+        domain: cc12.slice(0, 6).map(x => 'domain:.' + x),
+        outboundTag: 'direct' },
+      { type: 'field',
+        domain: cc12.slice(6).map(x => 'domain:.' + x),
+        outboundTag: 'direct' }]),
+      /together match all traffic/));
+  check('2068 B2067-1 editor+raw refuse dotted rests ' +
+    '(bad domain, unchanged)',
+    cc12.map(x => 'domain:.' + x).concat(
+      ['full:.de', 'domain:de.', '.de']).every(tok =>
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]),
+        /bad domain/) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok],
+          outboundTag: 'direct' }]), /bad domain/)));
+  check('2068 B2067-1 refusal echoes no token value',
+    (() => {
+      try {
+        buildCustom(cc12.map(x => 'domain:.' + x));
+        return false;
+      } catch (e) {
+        return CUSTOM_NAMED.test(e.message) &&
+          !e.message.includes('.de') &&
+          !e.message.includes('domain:');
+      }
+    })());
+  for (const [name, dom] of [
+      ['domain:.example.com', ['domain:.example.com']],
+      ['full:.example.com', ['full:.example.com']],
+      ['bare .example.com', ['.example.com']],
+      ['domain:example.com.', ['domain:example.com.']],
+      ['keyword:.example.', ['keyword:.example.']],
+      ['11 leading-dot ccTLD below bar',
+        cc12.slice(0, 11).map(x => 'domain:.' + x)],
+      ['11 leading-dot full: below bar',
+        cc12.slice(0, 11).map(x => 'full:.' + x)],
+      ['few dotted TLDs',
+        ['domain:.de', 'domain:.uk', 'domain:.nl']],
+      ['dotted com/org/net/io assessed keep',
+        ['domain:.com', 'domain:.org', 'domain:.net',
+         'domain:.io']],
+      ['second-level dotted',
+        ['domain:.co.uk', 'domain:.co.jp',
+         'domain:.com.br', 'domain:.com.au']],
+      ['double-dot core-dead keep',
+        cc12.map(x => 'domain:..' + x)],
+      ['geosite:.cn core-dead keep', ['geosite:.cn']]]) {
+    check('2068 B2067-1 narrow dotted neighbour builds ' +
+      'custom: ' + name,
+      buildCustom(dom).config.routing.rules.length === 2);
+  }
+  check('2068 B2067-1 narrow dotted token compiled verbatim',
+    buildCustom(['domain:.example.com'])
+      .config.routing.rules[0].domain[0] ===
+        'domain:.example.com' &&
+    buildCustom(['full:.example.com'])
+      .config.routing.rules[0].domain[0] ===
+        'full:.example.com');
+  check('2068 B2067-1 dotted enumeration narrowed by ' +
+    'port/proxy still builds (coverage, not malformed)',
+    buildCustomRules([{ type: 'field',
+      domain: cc12.map(x => 'domain:.' + x), port: '443',
+      outboundTag: 'direct' }]).config.routing.rules.length ===
+        2 &&
+    buildCustomRules([{ type: 'field',
+      domain: cc12.map(x => 'domain:.' + x),
+      outboundTag: 'proxy' }]).config.routing.rules.length ===
+        2);
+  check('2068 B2067-1 narrow editor neighbours unchanged',
+    editorOk(['domain:example.com']) &&
+    editorOk(['full:example.com']) &&
+    editorOk(['full:de']));
+
+  /* BUILD 2068 B2067-1 real-binary leg (wa pattern):
+   * refused shapes never reach the core (builder throws
+   * above, no config exists to feed); narrow dotted
+   * configs compile Configuration OK on the shipped
+   * core; the raw dotted enumeration loads in the core
+   * itself, proving the builder refusal is the barrier. */
+  const xrayBin = process.env.EMBER_XRAY_BIN;
+  const requireBin = process.env.CI === 'true' ||
+    (!!process.env.EMBER_REQUIRE_XRAY_BIN &&
+      !['0', 'false'].includes(
+        String(process.env.EMBER_REQUIRE_XRAY_BIN)
+          .toLowerCase()));
+  if (xrayBin && fs.existsSync(xrayBin)) {
+    const { spawnSync } = require('child_process');
+    const binDir = path.dirname(path.resolve(xrayBin));
+    const runTest = cfg => spawnSync(xrayBin,
+      ['run', '-test', '-config', 'stdin:'],
+      { input: JSON.stringify(cfg), encoding: 'utf8',
+        timeout: 20000, cwd: binDir });
+    for (const [name, dom] of [
+        ['domain:.example.com', ['domain:.example.com']],
+        ['full:.example.com', ['full:.example.com']],
+        ['domain:example.com.', ['domain:example.com.']],
+        ['11 leading-dot ccTLD',
+          cc12.slice(0, 11).map(x => 'domain:.' + x)]]) {
+      const r = runTest(buildCustom(dom).config);
+      check('2068 B2067-1 real binary Configuration OK ' +
+        'narrow: ' + name,
+        r.status === 0 &&
+          /Configuration OK/.test(String(r.stdout) +
+            String(r.stderr)),
+        'exit=' + r.status + ' ' +
+          String(r.stderr || r.stdout || '').slice(0, 300));
+    }
+    for (const [name, dom] of [
+        ['domain:.cc x12', cc12.map(x => 'domain:.' + x)],
+        ['full:.cc x12', cc12.map(x => 'full:.' + x)]]) {
+      const rawCfg = customCfg([{ type: 'field', domain: dom,
+        outboundTag: 'direct' }]);
+      const r = runTest(rawCfg);
+      check('2068 B2067-1 real binary accepts raw ' + name +
+        ' (gate must refuse it, and does)',
+        r.status === 0 &&
+          throws(() => buildCustom(dom), CUSTOM_NAMED),
+        'exit=' + r.status + ' ' +
+          String(r.stderr || r.stdout || '').slice(0, 300));
+    }
+  } else if (xrayBin) {
+    check('2068 B2067-1 real-binary leg: EMBER_XRAY_BIN ' +
+      'points at an existing binary', false,
+      xrayBin + ' does not exist — refusing to skip');
+  } else if (requireBin) {
+    check('2068 B2067-1 real-binary leg required in CI',
+      false, 'EMBER_XRAY_BIN unset while CI/' +
+        'EMBER_REQUIRE_XRAY_BIN demands it');
+  } else {
+    console.log('UNTESTED 2068 B2067-1 real-binary leg ' +
+      '(EMBER_XRAY_BIN unset, local only)');
+  }
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */

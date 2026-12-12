@@ -3985,7 +3985,30 @@ const DOMAIN_SLD_CORE_TEMPLATES =
  * 'domain:example\u2063.com' and 'domain:d\u0435' alone
  * stay narrow. A regexp/dotless rest is never stripped
  * or folded here — its invisible atoms widen in
- * widenDeadWhitespaceAtoms instead. */
+ * widenDeadWhitespaceAtoms instead.
+ * BUILD 2068 (2067 strict High B2067-1): the core strips
+ * a single leading dot from a domain/full/bare rest
+ * (domain:.de routes www.example.de AND example.de
+ * direct, rig-proven on Xray 26.12.8), so pooled
+ * domain:.de x12 was the refused ccTLD enumeration
+ * spelled with dots and built sole-direct in the custom
+ * path (editor/raw refuse the dotted rest as bad domain
+ * in validateDomainToken). Judging strips one leading
+ * and one trailing dot from those rests, so .de / de. /
+ * .de. count and probe exactly like de; a narrow
+ * domain:.example.com judges as domain:example.com and
+ * keeps building, token compiled verbatim. A double dot
+ * (domain:..de) strips once to .de — core-dead, still
+ * not counted. keyword: rests keep their dots here
+ * (substring semantics; the enumeration counter strips
+ * keyword edge dots), geosite/ext codes are not host
+ * rests (geosite:.cn is core-dead, never counted). */
+function guardStripEdgeDots(rest) {
+  let s = rest;
+  if (s.startsWith('.')) s = s.slice(1);
+  if (s.endsWith('.')) s = s.slice(0, -1);
+  return s;
+}
 function normalizeDomainTokenForGuard(tok) {
   /* BUILD 2066 FA (adversarial H-1/L-1): ext:/ext-domain:/
    * ext-site: are the core's geosite prefixes
@@ -4001,7 +4024,7 @@ function normalizeDomainTokenForGuard(tok) {
   const m = matchGuardKind(folded,
     ['ext-domain', 'ext-site', 'regexp', 'keyword', 'geosite',
      'dotless', 'domain', 'full', 'ext']);
-  if (!m) return guardFoldStripGap(folded);
+  if (!m) return guardStripEdgeDots(guardFoldStripGap(folded));
   const rest = m.rest;
   if (m.kind === 'dotless') {
     return 'regexp:' + (rest ? '^[^.]*' + rest + '[^.]*$' : '^[^.]*$');
@@ -4020,8 +4043,12 @@ function normalizeDomainTokenForGuard(tok) {
     }
     return 'geosite:' + guardFoldStripGap(codeAttrs);
   }
-  if (m.kind === 'keyword' || m.kind === 'domain' || m.kind === 'full') {
+  if (m.kind === 'keyword') {
     return m.kind + ':' + guardFoldStripGap(rest);
+  }
+  if (m.kind === 'domain' || m.kind === 'full') {
+    return m.kind + ':' +
+      guardStripEdgeDots(guardFoldStripGap(rest));
   }
   return m.kind + ':' + rest;
 }
@@ -4068,10 +4095,13 @@ function domainTokensCoverAll(tokens) {
    *      evidence — keyword unions still face the probe
    *      fraction, the <=1-char bar and enumeration (c).
    *  (c) TLD enumeration: >= 12 distinct TLD-like
-   *      single-label suffixes (domain:<tld>, keyword:.<tld>
-   *      / keyword:<tld>, bare <tld> on the raw custom
-   *      path, or regexp alternation branches under the
-   *      grammar expanded in regexpEnumerationLabels:
+   *      single-label suffixes (domain:<tld>, full:<tld>,
+   *      keyword:.<tld> / keyword:<tld>, bare <tld> on the
+   *      raw custom path — each with a single leading/
+   *      trailing dot stripped before counting, BUILD
+   *      2068 B2067-1 — or regexp alternation branches
+   *      under the grammar expanded in
+   *      regexpEnumerationLabels:
    *      F1 alternation shapes, F2a trailing bare-end
    *      alternation groups (\.|$)/($|\.)/(\b|$) and
    *      optional named prefix ^(www\.)?[^.]+, and F3
@@ -4116,8 +4146,19 @@ function domainTokensCoverAll(tokens) {
   for (const t of tokens) {
     const tok = String(t).toLowerCase();
     let label = null;
+    /* BUILD 2068 (B2067-1): full: rests count too — the
+     * core strips full:.de to the same live suffix as
+     * domain:.de (rig-proven), and plain full:de pools
+     * into the same bucket, so a mixed dotted/plain
+     * full: enumeration cannot halve its count.
+     * keyword: edge dots strip here (keyword:.de. /
+     * keyword:de. count as de); domain/full/bare rests
+     * already lost theirs in normalizeDomainTokenForGuard. */
     if (tok.startsWith('domain:')) label = tok.slice(7);
-    else if (tok.startsWith('keyword:')) label = tok.slice(8).replace(/^\./, '');
+    else if (tok.startsWith('full:')) label = tok.slice(5);
+    else if (tok.startsWith('keyword:')) {
+      label = guardStripEdgeDots(tok.slice(8));
+    }
     else if (!tok.includes(':')) label = tok; // raw bare = suffix after L-7 normalization
     if (label && isTldLikeLabel(label)) tldSuffixes.add(label);
     if (tok.startsWith('regexp:')) {
