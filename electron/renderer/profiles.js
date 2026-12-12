@@ -1779,8 +1779,27 @@ function validateDomainToken(tok, label) {
     return tok;
   }
   if (tok.startsWith('regexp:')) {
-    try { new RegExp(tok.slice(7)); } catch { throw new Error(label + ': regexp domain "' + tok + '" does not compile'); }
     if (tok.length === 7) throw new Error(label + ': empty regexp domain');
+    /* BUILD 2065 F1 (B-1): the core compiles RE2, not JS.
+     * Validate against RE2 syntax via the translator below:
+     * RE2-only spellings ((?-i), [[:lower:]], \p{L}, \Q…\E,
+     * \z, \x{2e}) are valid tokens, JS-only spellings the
+     * core rejects (lookahead, backreference, (?x), \C, \u…)
+     * refuse by name here instead of failing at core load.
+     * A RE2-valid pattern the translator cannot render in JS
+     * (e.g. \p{Greek}) is accepted as a token; the direct-
+     * rule universality gate then fails closed on it. */
+    const tr = translateRe2Regexp(tok.slice(7));
+    if (tr.error === 'invalid') {
+      throw new Error(label + ': regexp domain "' + tok +
+        '" does not compile in the core\'s RE2 regexp engine (' +
+        tr.construct + ')');
+    }
+    if (!tr.error) {
+      try { new RegExp(tr.source, tr.flags); } catch {
+        throw new Error(label + ': regexp domain "' + tok + '" does not compile');
+      }
+    }
     return tok;
   }
   if (tok.startsWith('keyword:')) {
@@ -1935,6 +1954,207 @@ const DOMAIN_PROBE_HOSTS = ['a', 'ab', 'localhost',
   'elpais.es', 'corriere.it', 'uol.com.br', 'smh.com.au', 'cbc.ca',
   'nhk.or.jp', 'naver.com', 'kakao.com', 'twitch.tv', 'spotify.com',
   'netflix.com', 'adobe.com', 'oracle.com', 'salesforce.com'];
+/* BUILD 2065 F1 (adversarial B-1): RE2 -> JS regexp
+ * translation for the probe matcher. The core compiles
+ * Go RE2; probing with raw JS RegExp misread every RE2-only
+ * spelling as matching nothing, so the all-ccTLD shape
+ * spelled [[:lower:]]{2} / \p{L}{2} / \Q.\E[a-z]{2} /
+ * \.[a-z]{2}\z / \x{2e}[a-z]{2} / (?-i)\.[a-z]{2} was
+ * ACCEPTED on the editor, raw and custom paths while the
+ * core compiled it (binary-proven in the review).
+ * translateRe2Regexp renders the RE2 constructs JS parses
+ * differently, and reports the rest honestly:
+ *  - error 'invalid': JS-only / non-RE2 syntax the core
+ *    rejects at load (lookahead, lookbehind, backreference,
+ *    (?x), \C, \u, \k, unknown letter escapes, bad POSIX
+ *    class name, trailing backslash);
+ *  - error 'untranslatable': RE2-valid syntax with no exact
+ *    JS rendering here (negated POSIX class [:^lower:],
+ *    class intersection &&, nested classes, \P… or an
+ *    unmapped \p{…} category/script inside a class, an
+ *    unmapped \p{…} anywhere).
+ * The probe matcher fails CLOSED on either error (matches
+ * every probe), so a sole direct rule carrying one refuses
+ * as a catch-all; narrowed by a genuinely narrowing group
+ * (port 443) it still builds, and the editor validator
+ * names 'invalid' patterns instead of letting the core
+ * reject them at load. Flag groups are approximated
+ * fail-closed: a positive i/m/s anywhere applies to the
+ * whole pattern (over-matches probes), a negative-only
+ * group ((?-i)…) adds nothing, U (ungreedy) cannot change
+ * whether a match exists. \p categories map to their ASCII
+ * ranges — probes/templates are ASCII hostnames, and a
+ * category with no ASCII range is untranslatable, never
+ * silently narrowed. Hex/octal escapes render as the
+ * literal character, so \x{2e} / \056 become \. exactly
+ * like the plain spelling. */
+const RE2_POSIX_CLASSES = {
+  alnum: 'A-Za-z0-9', alpha: 'A-Za-z', ascii: '\\x00-\\x7f',
+  blank: ' \\t', cntrl: '\\x00-\\x1f\\x7f', digit: '0-9',
+  graph: '!-~', lower: 'a-z', print: ' -~',
+  punct: '!-/:-@\\[-`{-~', space: '\\t\\n\\v\\f\\r ',
+  upper: 'A-Z', word: 'A-Za-z0-9_', xdigit: 'A-Fa-f0-9',
+};
+const RE2_UNICODE_CLASSES = {
+  L: 'A-Za-z', Letter: 'A-Za-z', Lu: 'A-Z', Uppercase_Letter: 'A-Z',
+  Ll: 'a-z', Lowercase_Letter: 'a-z', Alphabetic: 'A-Za-z',
+  Lowercase: 'a-z', Uppercase: 'A-Z',
+  N: '0-9', Number: '0-9', Nd: '0-9', Decimal_Number: '0-9',
+  ASCII_Hex_Digit: '0-9A-Fa-f', Hex_Digit: '0-9A-Fa-f',
+  White_Space: '\\t\\n\\v\\f\\r ',
+};
+function re2LiteralChar(ch, inClass) {
+  if (inClass) return /[\\\]\[^-]/.test(ch) ? '\\' + ch : ch;
+  return /[.*+?^${}()|[\]\\]/.test(ch) ? '\\' + ch : ch;
+}
+function translateRe2Regexp(pat) {
+  const src = String(pat);
+  let out = '', flags = '', i = 0, inClass = false, classFresh = false;
+  const bad = construct => ({ error: 'invalid', construct });
+  const untr = construct => ({ error: 'untranslatable', construct });
+  /* One escape at src[i] === '\\'. Returns {text, next} or
+   * an error object. */
+  const escape = (inCls) => {
+    const c = src[i + 1];
+    if (c === undefined) return bad('trailing backslash');
+    if (!inCls && c === 'Q') {
+      const end = src.indexOf('\\E', i + 2);
+      const lit = end < 0 ? src.slice(i + 2) : src.slice(i + 2, end);
+      return { text: [...lit].map(ch => re2LiteralChar(ch, false)).join(''),
+        next: end < 0 ? src.length : end + 2 };
+    }
+    if (c === 'p' || c === 'P') {
+      let name, next;
+      if (src[i + 2] === '{') {
+        const close = src.indexOf('}', i + 3);
+        if (close < 0) return bad('\\' + c + '{…} without closing brace');
+        name = src.slice(i + 3, close); next = close + 1;
+      } else if (/[A-Za-z]/.test(src[i + 2] || '')) {
+        name = src[i + 2]; next = i + 3;
+      } else return bad('\\' + c + ' without a category');
+      const ranges = RE2_UNICODE_CLASSES[name];
+      if (!ranges) return untr('\\' + c + '{' + name + '}');
+      if (c === 'P') {
+        if (inCls) return untr('\\P{' + name + '} inside a character class');
+        return { text: '[^' + ranges + ']', next };
+      }
+      return { text: inCls ? ranges : '[' + ranges + ']', next };
+    }
+    if (c === 'x') {
+      let cp, next;
+      if (src[i + 2] === '{') {
+        const close = src.indexOf('}', i + 3);
+        const hex = close < 0 ? '' : src.slice(i + 3, close);
+        if (!/^[0-9A-Fa-f]+$/.test(hex)) return bad('\\x{…} without hex digits');
+        cp = parseInt(hex, 16); next = close + 1;
+        if (cp > 0x10ffff) return bad('\\x{' + hex + '} is out of range');
+      } else if (/^[0-9A-Fa-f]{2}$/.test(src.slice(i + 2, i + 4))) {
+        cp = parseInt(src.slice(i + 2, i + 4), 16); next = i + 4;
+      } else return bad('\\x without two hex digits or {…}');
+      return { text: re2LiteralChar(String.fromCodePoint(cp), inCls), next };
+    }
+    if (/[0-9]/.test(c)) {
+      /* RE2 octal is exactly three octal digits; \1 is a
+       * backreference, which RE2 does not have. */
+      const oct = src.slice(i + 1, i + 4);
+      if (!/^[0-7]{3}$/.test(oct)) {
+        return bad('\\' + c + ' (backreferences do not exist in RE2)');
+      }
+      return { text: re2LiteralChar(
+        String.fromCodePoint(parseInt(oct, 8)), inCls), next: i + 4 };
+    }
+    if (c === 'a') return { text: '\\x07', next: i + 2 };
+    if ('ftnrv'.includes(c)) return { text: '\\' + c, next: i + 2 };
+    if ('dDsSwW'.includes(c)) return { text: '\\' + c, next: i + 2 };
+    if (c === 'b') return { text: '\\b', next: i + 2 };
+    if (!inCls && c === 'B') return { text: '\\B', next: i + 2 };
+    if (!inCls && c === 'A') return { text: '^', next: i + 2 };
+    if (!inCls && c === 'z') return { text: '$', next: i + 2 };
+    if (!/[A-Za-z0-9]/.test(c)) {
+      return { text: re2LiteralChar(c, inCls), next: i + 2 };
+    }
+    return bad('\\' + c + ' is not an RE2 escape');
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (inClass) {
+      if (c === ']' && !classFresh) { inClass = false; out += c; i++; continue; }
+      classFresh = false;
+      if (c === '[' && src[i + 1] === ':') {
+        const m = /^\[:(\^?)([a-z]+):\]/.exec(src.slice(i));
+        if (!m) return bad('malformed POSIX character class');
+        if (!Object.prototype.hasOwnProperty.call(RE2_POSIX_CLASSES, m[2])) {
+          return bad('[[:' + m[2] + ':]] is not a POSIX class');
+        }
+        if (m[1]) return untr('[[:^' + m[2] + ':]]');
+        out += RE2_POSIX_CLASSES[m[2]]; i += m[0].length; continue;
+      }
+      if (c === '[') return untr('nested character class');
+      if (c === '&' && src[i + 1] === '&') return untr('character class intersection &&');
+      if (c === '\\') {
+        const e = escape(true);
+        if (e.error) return e;
+        out += e.text; i = e.next; continue;
+      }
+      out += c; i++; continue;
+    }
+    if (c === '[') {
+      inClass = true; classFresh = true; out += c; i++;
+      if (src[i] === '^') { out += '^'; i++; }
+      continue;
+    }
+    if (c === '\\') {
+      const e = escape(false);
+      if (e.error) return e;
+      out += e.text; i = e.next; continue;
+    }
+    if (c === '(' && src[i + 1] === '?') {
+      const rest = src.slice(i);
+      let m;
+      if ((m = /^\(\?P<[A-Za-z0-9_]+>/.exec(rest))) {
+        out += '(?:'; i += m[0].length; continue;
+      }
+      if (/^\(\?P=/.test(rest)) return bad('(?P=name) backreference');
+      if (/^\(\?[=!]/.test(rest)) return bad('lookahead (?= / (?!');
+      if (/^\(\?<[=!]/.test(rest)) return bad('lookbehind (?<= / (?<!');
+      if ((m = /^\(\?<[A-Za-z0-9_]+>/.exec(rest))) {
+        out += '(?:'; i += m[0].length; continue;
+      }
+      if (rest.startsWith('(?:')) { out += '(?:'; i += 3; continue; }
+      if ((m = /^\(\?([A-Za-z]*)(?:-([A-Za-z]*))?([:)])/.exec(rest))) {
+        const add = m[1] || '', remove = m[2] || '';
+        if (!add && !remove) return bad('(?…) group');
+        for (const f of add + remove) {
+          if (!'imsU'.includes(f)) {
+            return bad('flag "' + f + '" (RE2 flags are i, m, s, U)');
+          }
+        }
+        for (const f of add) {
+          if ('ims'.includes(f) && !flags.includes(f)) flags += f;
+        }
+        out += m[3] === ':' ? '(?:' : '';
+        i += m[0].length; continue;
+      }
+      return bad('(?…) group');
+    }
+    out += c; i++;
+  }
+  if (inClass) return bad('unterminated character class');
+  return { source: out, flags };
+}
+const RE2_COMPILED_CACHE = new Map();
+const RE2_MATCH_CACHE = new Map();
+function compiledRe2Regexp(pat) {
+  if (RE2_COMPILED_CACHE.has(pat)) return RE2_COMPILED_CACHE.get(pat);
+  const tr = translateRe2Regexp(pat);
+  let re = null;
+  if (!tr.error) {
+    try { re = new RegExp(tr.source, tr.flags); } catch { re = null; }
+  }
+  if (RE2_COMPILED_CACHE.size > 512) RE2_COMPILED_CACHE.clear();
+  RE2_COMPILED_CACHE.set(pat, re);
+  return re;
+}
 function domainTokenMatchesHost(tok, host) {
   /* RR2-1: geosite:geolocation-!cn (inverse category, also
    * with an @attr suffix) matches nearly every non-CN domain —
@@ -1949,23 +2169,255 @@ function domainTokenMatchesHost(tok, host) {
     return host === d || host.endsWith('.' + d);
   }
   if (tok.startsWith('regexp:')) {
-    /* BUILD 2065 (R-1): the core's RE2 honours inline flag
-     * groups — regexp:(?i)\.[a-z]{2}$ is the all-ccTLD
-     * shape — but JS RegExp throws on (?i), so the matcher
-     * read it as matching nothing and the custom-config
-     * path built it. Translate (?ims) groups (and RE2
-     * (?P<name>) groups) to JS flags; applying a mid-pattern
-     * flag to the whole pattern only over-matches probes,
-     * which is fail-closed for a direct rule. */
-    let pat = tok.slice(7), flags = '';
-    pat = pat.replace(/\(\?([imsU]+)(?:-[imsU]+)?\)/g, (_, f) => {
-      for (const c of f) if ('ims'.includes(c) && !flags.includes(c)) flags += c;
-      return '';
-    }).replace(/\(\?P</g, '(?<');
-    try { return new RegExp(pat, flags).test(host); } catch { return false; }
+    /* BUILD 2065 F1 (B-1): probe through the RE2 translator
+     * above. An untranslatable or non-RE2 pattern matches
+     * EVERY probe (fail closed): the gate cannot prove it
+     * narrow, so a sole direct rule refuses rather than
+     * compiling blind in the core. */
+    const pat = tok.slice(7);
+    const key = pat + '\n' + host;
+    if (RE2_MATCH_CACHE.has(key)) return RE2_MATCH_CACHE.get(key);
+    const re = compiledRe2Regexp(pat);
+    const hit = re ? re.test(host) : true;
+    if (RE2_MATCH_CACHE.size > 20000) RE2_MATCH_CACHE.clear();
+    RE2_MATCH_CACHE.set(key, hit);
+    return hit;
   }
   return host.includes(tok.toLowerCase()); // raw bare token = Xray keyword semantics
 }
+/* BUILD 2065 F1 (M-2): enumeration counting only counts
+ * TLD-like labels — a 2-letter label (ccTLD shape) or a
+ * common gTLD below. >=12 arbitrary keywords / intranet
+ * labels (keyword:alpha…lima, domain:<intranet-label>,
+ * keyword:.<word>) are narrow rules, not a TLD
+ * enumeration, and no longer refuse. The list is the
+ * major delegated gTLDs; enumerating >=12 obscure gTLDs
+ * outside it stays a documented residual (it directs
+ * obscure-TLD traffic only), while every ccTLD spelling
+ * and every major gTLD counts. Reserved/intranet labels
+ * (local, internal, corp, home, lan, example, test,
+ * invalid) are deliberately absent. */
+const COMMON_GTLDS = new Set(('com net org io co me tv cc biz info xyz top ' +
+  'site online store shop app dev page blog news tech pro mobi name asia tel ' +
+  'travel museum jobs aero coop edu gov mil int arpa onion moe cam ' +
+  'academy agency apartments associates audio autos band bar bargains beauty ' +
+  'beer berlin best bet bid bike bingo bio black blue boats bond boutique ' +
+  'builders business buzz cafe camera camp capital cards care careers cars ' +
+  'casa cash casino catering center ceo charity chat cheap christmas church ' +
+  'city claims cleaning clinic clothing cloud club codes coffee college ' +
+  'community company computer condos construction consulting contact ' +
+  'contractors cooking cool country coupons courses credit cricket cruises ' +
+  'dad dance date dating day deals degree delivery democrat dental dentist ' +
+  'design diamonds digital direct directory discount doctor dog domains ' +
+  'download earth education email energy engineer engineering enterprises ' +
+  'equipment estate events exchange expert exposed express fail faith family ' +
+  'fans farm fashion feedback finance financial fish fishing fitness flights ' +
+  'florist flowers fly foo football forsale forum foundation fun fund ' +
+  'furniture futbol fyi gallery game games garden gay gifts gives glass ' +
+  'global gmbh gold golf graphics gratis green gripe group guide guitars ' +
+  'guru hair haus health healthcare help hiphop hockey holdings holiday ' +
+  'homes horse hospital host hosting house how icu immo immobilien ' +
+  'industries ink institute insure international investments jewelry kaufen ' +
+  'kim kitchen land lawyer lease legal life lighting limited limo live ' +
+  'living llc loan loans lol love ltd luxe luxury maison management market ' +
+  'marketing markets mba media memorial men menu mint moda mom money ' +
+  'monster mortgage motorcycles movie nagoya navy network ninja now ' +
+  'observer okinawa one ong organic paris partners parts party pet pharmacy ' +
+  'photo photography photos pics pictures pink pizza place plumbing plus ' +
+  'poker porn press productions promo properties property protection pub ' +
+  'qpon quebec racing radio realty recipes red rehab reisen rentals repair ' +
+  'report republican restaurant review reviews rip rocks rodeo rugby run ' +
+  'sale salon sarl school schule science security select services sex sexy ' +
+  'shoes shopping show singles ski soccer social software solar solutions ' +
+  'soy space storage stream studio style sucks supplies supply support surf ' +
+  'surgery systems tattoo tax taxi team technology tennis theater theatre ' +
+  'tickets tienda tips tires today tokyo tools tours town toys trade ' +
+  'training tube university uno vacations vegas ventures versicherung vet ' +
+  'viajes video villas vin vip vision vodka vote voting voyage watch web ' +
+  'webcam website wedding wiki win wine work works world wow wtf yoga zone ' +
+  'cat xxx post geo kids adult airforce army lawyer navy vet').split(' '));
+function isTldLikeLabel(label) {
+  return /^[a-z]{2}$/.test(label) || COMMON_GTLDS.has(label);
+}
+/* BUILD 2065 F1 (H-1): TLD-enumeration labels inside a
+ * regexp, under every alternation spelling the review
+ * proved: [.](de|fr|…)$, \.(de|fr|…)\.?$, \.(de|fr|…)(?:$),
+ * per-TLD alternatives \.de$|\.fr$|…, nested groups
+ * \.((de)|(fr)|…)$, dot-inside branches (\.de|\.fr)$,
+ * bare alternation (de|fr|…)$, \b endings, optional
+ * second-level suffixes, [d][e] single-char classes and
+ * RE2 spellings of the dot/labels (the pattern is read
+ * through the translator first, so \Q.\E / \x{2e} / \144
+ * spellings normalise). A trailing alternation group only
+ * counts when what precedes it is generic (empty, ^, .*,
+ * [^.]+, \.co — no literal label of 3+ letters): a
+ * specific-SLD enumeration ^example\.(de|uk|…12)$ and a
+ * subdomain alternation (www|mail|…)\.example\.com stay
+ * narrow and accepted. Only TLD-like branch labels count
+ * (M-2 above). */
+function splitTopLevelAlternation(s) {
+  const parts = [];
+  let depth = 0, inClass = false, start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === '\\') { i++; continue; }
+    if (inClass) { if (c === ']') inClass = false; continue; }
+    if (c === '[') inClass = true;
+    else if (c === '(') depth++;
+    else if (c === ')') depth--;
+    else if (c === '|' && depth === 0) {
+      parts.push(s.slice(start, i)); start = i + 1;
+    }
+  }
+  parts.push(s.slice(start));
+  return parts;
+}
+function matchingParenOpen(s, closeIdx) {
+  let depth = 0, inClass = false;
+  for (let i = closeIdx; i >= 0; i--) {
+    const c = s[i];
+    if (i > 0 && s[i - 1] === '\\' && s[i - 2] !== '\\') continue;
+    if (inClass) { if (c === '[') inClass = false; continue; }
+    if (c === ']') inClass = true;
+    else if (c === ')') depth++;
+    else if (c === '(') { depth--; if (depth === 0) return i; }
+  }
+  return -1;
+}
+function unwrapRegexpGroup(s) {
+  let t = s.trim();
+  for (;;) {
+    const m = /^\(\?(?::|[a-z]*-[a-z]*:|[a-z]+:|p<[a-z0-9_]+>|<[a-z0-9_]+>)/.exec(t) ||
+      (/^\(/.test(t) ? { 0: '(' } : null);
+    if (!m) return t;
+    if (matchingParenOpen(t, t.length - 1) !== 0) return t;
+    t = t.slice(m[0].length, -1).trim();
+  }
+}
+function regexpBranchLabel(branch) {
+  let t = unwrapRegexpGroup(branch);
+  t = t.replace(/\$$/, '').replace(/\\b$/, '')
+    .replace(/(?:\\\.|\[\.\])\?$/, '').replace(/(?:\\\.|\[\.\])$/, '');
+  t = unwrapRegexpGroup(t);
+  t = t.replace(/^\^/, '')
+    .replace(/^(?:\\\.|\[\.\]|\.)/, '');
+  t = t.replace(/\(\?:([a-z])\)/g, '$1')
+    .replace(/\[([a-z0-9])\]/g, '$1')
+    .replace(/([a-z])\{1(?:,1)?\}/g, '$1')
+    .replace(/([a-z])[+*?]/g, '$1');
+  return /^[a-z]{2,}$/.test(t) && isTldLikeLabel(t) ? t : null;
+}
+function regexpPrefixIsGeneric(prefix) {
+  /* Literal letter runs outside classes/escapes: a run of
+   * 3+ letters is a named label (example, www, mail) and
+   * makes the rule specific; 2-letter runs (co, xn) and
+   * class/escape machinery stay generic. */
+  let run = 0, inClass = false;
+  for (let i = 0; i < prefix.length; i++) {
+    const c = prefix[i];
+    if (c === '\\') { run = 0; i++; continue; }
+    if (inClass) { if (c === ']') inClass = false; continue; }
+    if (c === '[') { inClass = true; run = 0; continue; }
+    if (/[a-z]/.test(c)) { run++; if (run >= 3) return false; }
+    else run = 0;
+  }
+  return true;
+}
+const RE2_ENUM_CACHE = new Map();
+function regexpEnumerationLabels(pat) {
+  if (RE2_ENUM_CACHE.has(pat)) return RE2_ENUM_CACHE.get(pat);
+  const labels = new Set();
+  const tr = translateRe2Regexp(pat);
+  if (tr.error) { RE2_ENUM_CACHE.set(pat, labels); return labels; } // matcher fails closed instead
+  const stripEnd = (s) => {
+    let t = s;
+    for (;;) {
+      const before = t;
+      t = t.replace(/\$$/, '').replace(/\\b$/, '');
+      /* Trailing group: end-anchor / optional-dot /
+       * optional second-level suffix groups come off;
+       * a quantifier on the final group comes off. */
+      const qm = /([+*?]|\{\d+(?:,\d*)?\})$/.exec(t);
+      const core = qm ? t.slice(0, -qm[0].length) : t;
+      if (core.endsWith(')')) {
+        const open = matchingParenOpen(core, core.length - 1);
+        if (open >= 0) {
+          const inner = unwrapRegexpGroup(core.slice(open));
+          if (/^(\$|\\b|(\\\.|\[\.\])\??\$?)$/.test(inner) ||
+              (qm && /^(\\\.|\[\.\])/.test(inner))) {
+            t = core.slice(0, open);
+          } else if (qm) t = core;
+        }
+      } else if (qm && core.endsWith(']')) {
+        /* [.]? / \.? optional trailing dot */
+        t = t.replace(/(?:\\\.|\[\.\])\?$/, '');
+      }
+      t = t.replace(/(?:\\\.|\[\.\])\?$/, '');
+      if (t === before) return t;
+    }
+  };
+  const process = (raw, depth) => {
+    if (depth > 6) return;
+    const s = stripEnd(raw.trim());
+    if (!s) return;
+    const branches = splitTopLevelAlternation(s);
+    if (branches.length > 1) {
+      for (const b of branches) {
+        const label = regexpBranchLabel(b);
+        if (label) labels.add(label);
+        else process(b, depth + 1);
+      }
+      return;
+    }
+    if (s.endsWith(')')) {
+      const open = matchingParenOpen(s, s.length - 1);
+      if (open < 0) return;
+      const prefix = s.slice(0, open);
+      const inner = unwrapRegexpGroup(s.slice(open));
+      const innerBranches = splitTopLevelAlternation(inner);
+      if (innerBranches.length > 1) {
+        const prefixCore = prefix
+          .replace(/(?:\\\.|\[\.\]|\.|\?)$/, '')
+          .replace(/\(\?:(?:\\\.|\[\.\])\)\?$/, '');
+        if (regexpPrefixIsGeneric(prefixCore)) {
+          for (const b of innerBranches) {
+            const label = regexpBranchLabel(b);
+            if (label) labels.add(label);
+            else process(b, depth + 1);
+          }
+        }
+        return;
+      }
+      if (regexpPrefixIsGeneric(prefix)) process(inner, depth + 1);
+      return;
+    }
+    const label = regexpBranchLabel(s);
+    if (label) { labels.add(label); return; }
+    /* Generic prefix + dot + final label: [^.]*\.de,
+     * ^[a-z]+\.de — but not ^example\.de. */
+    const m = /^(.*)(?:\\\.|\[\.\])([a-z]{2,})$/.exec(s);
+    if (m && isTldLikeLabel(m[2]) && regexpPrefixIsGeneric(m[1])) {
+      labels.add(m[2]);
+    }
+  };
+  process(tr.source.toLowerCase(), 0);
+  if (RE2_ENUM_CACHE.size > 512) RE2_ENUM_CACHE.clear();
+  RE2_ENUM_CACHE.set(pat, labels);
+  return labels;
+}
+const DOMAIN_SLD_TEMPLATES = (() => {
+  const alphaBase = 'kxmprtvzqxjwg';
+  const out = [];
+  for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 20, 32]) {
+    out.push(alphaBase.repeat(3).slice(0, n));
+  }
+  out.push('1', '123', '1234567', '1234567890',
+    'k-m', 'kxm-prtv', 'kxmprtv-zqx', 'zqx7jkv', '7zqxjkv',
+    'www.kxmprtv', 'zqx7.kxmprtv', 'kxm.co');
+  return out;
+})();
+const DOMAIN_SLD_CORE_TEMPLATES =
+  ['kxmprtv', 'www.kxmprtv', 'kxm.co', '1234567', 'kxm-prtv'];
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
   /* A <=1-char keyword matches nearly every host (the old
@@ -1978,53 +2430,56 @@ function domainTokensCoverAll(tokens) {
    * hostname matched (single-label intranet names aside) —
    * the same near-catch-all bar keyword:<1 char> already had. */
   if (dotted.every(matches)) return true;
-  /* BUILD 2064 (FV-3) + BUILD 2065 (R-1): semantic bars
-   * beyond the probe fractions above, any one is
-   * near-catch-all:
-   *  (a) >= 3/4 of dotted probes matched (the probe set
-   *      spans ccTLD/gTLD/long-TLD space; legit multi-country
-   *      rules like domain:ir+domain:cn match a small
-   *      fraction, and a named geosite category matches
-   *      none by construction);
-   *  (b) ONE whole TLD length 2..8 covered: for some SLD
-   *      template, every generated TLD spelling of that
-   *      length matched. 2064 required >= 3 lengths, so a
-   *      sole direct regexp:\.[a-z]{2}$ (every ccTLD) and
-   *      {3}$ compiled (R-1). One whole length is already
-   *      a shape class, not a named set: {2} is all ccTLDs,
-   *      {3} all 3-letter TLDs. Legit narrow rules cover no
-   *      length — domain:ir+domain:cn and geosite:cn match
-   *      none of the generated spellings, a specific regexp
-   *      (example.com) matches no template+spelling set.
-   *      Templates span the SLD shapes a TLD-shape regexp
-   *      can anchor on (alpha, digit, www-subdomain,
-   *      co.<cc> second level) with nonsense labels, so
-   *      ^[a-z]+\.[a-z]{2}$, ^www\..*\.[a-z]{2}$ and
-   *      \.co\.[a-z]{2}$ are covered too, while a keyword
-   *      naming a template label is itself the broad shape
-   *      (keyword:node already refused under the 2064 bar);
-   *  (c) TLD enumeration: >= 12 distinct single-label TLD
-   *      suffix tokens (domain:<tld>, keyword:.<tld> /
-   *      keyword:<tld>, bare <tld> on the raw custom path).
-   *      Enumerating 50-250 ccTLDs as domain:xx tokens is
-   *      the {2}$ class spelled out and matched too few
-   *      probes to trip (a). Assessed and KEPT accepted:
-   *      domain:com/org/net/io and the keyword:.com union
-   *      (4 named TLDs — deliberate split routing, every
-   *      ccTLD/long gTLD still proxied, editor-visible),
-   *      and multi-country sets below 12. Reaching
-   *      near-all-web by enumeration needs the major gTLDs
-   *      plus the major ccTLDs, which is > 12 tokens.
+  /* BUILD 2064 (FV-3) + BUILD 2065 (R-1) + F1 (H-1/M-1/M-2):
+   * semantic bars beyond the probe fractions above, any
+   * one is near-catch-all:
+   *  (a) >= 3/4 of dotted probes matched;
+   *  (b) TLD-shape template bar: for some SLD template and
+   *      some TLD length 2..24, >= 18 of the 26
+   *      repeated-letter spellings (aa…zz, aaa…zzz, …)
+   *      matched. 2065 required ALL 5 spellings, so
+   *      excluding one letter (\.[b-z]{2}$, \.[a-pr-z]{2}$)
+   *      accepted while directing most of ccTLD space
+   *      (M-1); the fraction bar refuses every
+   *      single-letter exclusion (25/26) and every class
+   *      covering >= 18 letters at that length, while a
+   *      named-TLD set (domain:ir+cn, com/org/net/io,
+   *      \.(moe|cam|app|dev)$) matches ~0 spellings.
+   *      Templates are nonsense SLDs spanning alpha
+   *      lengths 1..16/20/32, digit, hyphenated,
+   *      alpha-digit, www-subdomain and co.<cc>
+   *      second-level shapes, so ^[0-9]+\.[a-z]{2}$,
+   *      ^[a-z]+-[a-z]+\.[a-z]{2}$, ^[a-z]{10,}\.[a-z]{2}$
+   *      refuse too. keyword:/bare tokens are EXCLUDED
+   *      from the template matcher (M-2): keyword:www /
+   *      keyword:co / keyword:node7 naming a template
+   *      label is a deliberate narrow rule, not TLD-shape
+   *      evidence — keyword unions still face the probe
+   *      fraction, the <=1-char bar and enumeration (c).
+   *  (c) TLD enumeration: >= 12 distinct TLD-like
+   *      single-label suffixes (domain:<tld>, keyword:.<tld>
+   *      / keyword:<tld>, bare <tld> on the raw custom
+   *      path, or regexp alternation branches under every
+   *      spelling in regexpEnumerationLabels). Arbitrary
+   *      keywords/intranet labels do not count (M-2).
    * What remains inherent, precisely: enumerations below
-   * 12 TLD tokens, a single TLD length > 8 (long-gTLD
-   * shape only), second-level enumerations (domain:co.uk
-   * + domain:co.jp + ...), and regexp shapes anchored on
-   * SLD forms no template carries. They are editor-visible,
-   * plain restore resets customRules wholesale, and the
-   * legit direct-all preset sits beside them, so none is a
-   * silent crafted-backup vector; no finite probe set
-   * distinguishes them from a deliberate split-routing
-   * rule. */
+   * 12 TLD-like labels; >=12 obscure gTLDs outside the
+   * common list; 12 two-letter intranet labels (spelled
+   * exactly like ccTLDs, indistinguishable); a TLD-shape
+   * class covering < 18/26 repeated spellings at every
+   * length (e.g. \.[a-m]{2}$ — half of ccTLD space, and
+   * vowel-start shapes); a single TLD length > 24;
+   * second-level enumerations (domain:co.uk + …); regexp
+   * shapes anchored on SLD forms no template carries
+   * (alpha SLD > 32 chars, a named subdomain word like
+   * ^mail\..*\.[a-z]{2}$, second levels other than co).
+   * They are editor-visible, plain restore resets
+   * customRules wholesale, and the legit direct-all
+   * preset sits beside them, so none is a silent crafted-
+   * backup vector; no finite probe set distinguishes
+   * them from a deliberate split-routing rule. An
+   * untranslatable RE2 regexp fails closed instead
+   * (sole direct refuses; narrowed by port it builds). */
   if (dotted.filter(matches).length * 4 >= dotted.length * 3) return true;
   const tldSuffixes = new Set();
   for (const t of tokens) {
@@ -2033,25 +2488,32 @@ function domainTokensCoverAll(tokens) {
     if (tok.startsWith('domain:')) label = tok.slice(7);
     else if (tok.startsWith('keyword:')) label = tok.slice(8).replace(/^\./, '');
     else if (!tok.includes(':')) label = tok; // raw bare = suffix after L-7 normalization
-    if (label && /^[a-z]{2,}$/.test(label)) tldSuffixes.add(label);
-    /* The same enumeration spelled as a regexp alternation
-     * anchored at the TLD position: \.(de|uk|...)$ counts
-     * its labels too. A subdomain alternation
-     * (www|mail)\.example\.com does not match this shape. */
+    if (label && isTldLikeLabel(label)) tldSuffixes.add(label);
     if (tok.startsWith('regexp:')) {
-      for (const m of tok.matchAll(/\\\.\((?:\?:)?([a-z]{2,}(?:\|[a-z]{2,})+)\)\$/g)) {
-        for (const x of m[1].split('|')) tldSuffixes.add(x);
+      for (const x of regexpEnumerationLabels(String(t).slice(7))) {
+        tldSuffixes.add(x);
       }
     }
   }
   if (tldSuffixes.size >= 12) return true;
-  const sldTemplates = ['kxmprtv', 'node7', 'www.kxmprtv', 'x.co'];
-  for (let len = 2; len <= 8; len++) {
-    const tlds = ['a'.repeat(len), 'qzxwvuts'.slice(0, len),
-      'mkprtvza'.slice(0, len), 'bdfghjkl'.slice(0, len),
-      'npqrstvw'.slice(0, len)];
+  const templateMatches = (host) => tokens.some(t =>
+    t.includes(':') && !t.startsWith('keyword:') &&
+    domainTokenMatchesHost(t, host));
+  /* Full SLD-template grid for TLD lengths 2..8; lengths
+   * 9..24 on the core templates only (an SLD-form x
+   * long-TLD combination is part of the residual above),
+   * which keeps a narrow-rule check in single-digit ms. */
+  for (let len = 2; len <= 24; len++) {
+    const sldTemplates = len <= 8 ? DOMAIN_SLD_TEMPLATES
+      : DOMAIN_SLD_CORE_TEMPLATES;
     for (const sld of sldTemplates) {
-      if (tlds.every(tld => matches(sld + '.' + tld))) return true;
+      let matched = 0, missed = 0;
+      for (let c = 97; c <= 122; c++) {
+        const host = sld + '.' + String.fromCharCode(c).repeat(len);
+        if (templateMatches(host)) matched++; else missed++;
+        if (matched >= 18) return true;
+        if (missed > 8) break;
+      }
     }
   }
   return false;
@@ -2116,7 +2578,7 @@ function validateRoutingRule(r, i) {
   }
   if (balancerTag) validateBalancerTag(balancerTag, label); // RR-3: ember-pool/internal reserved
   const groups = [
-    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword/TLD catch-all)' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (near-catch-all regexp/keyword/TLD rule)' },
     { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
     { present: network.length > 0, universal: network.length === 2, what: 'tcp+udp' },
@@ -2203,7 +2665,7 @@ function validateRawFieldRule(r, i) {
     attrsPresent = true;
   }
   const groups = [
-    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (regexp/keyword/TLD catch-all)' },
+    { present: domain.length > 0, universal: domainTokensCoverAll(domain), what: 'every domain (near-catch-all regexp/keyword/TLD rule)' },
     { present: ip.length > 0, universal: ipTokensCoverAll(ip), what: 'every IP (full-range CIDR set)' },
     { present: source.length > 0, universal: ipTokensCoverAll(source), what: 'every source IP' },
     { present: portRanges.length > 0, universal: portRangesCoverAll(portRanges), what: 'every port (1-65535)' },
@@ -3956,12 +4418,16 @@ function assertCustomOutboundDialerProxy(raw) {
  * attrs count universal, as in ruleIsUniversal). A pooled
  * union covering everything refuses by name.
  * Residual (documented precisely, editor-visible): what
- * pooling still cannot see — (i) DOMAIN tiling under the
- * FV-3/R-1 threshold (below-12 TLD enumerations like
- * domain:com/org/net/io sets; a sole regexp:\.[a-z]{2}$
- * now refuses per-rule under R-1): domain coverage is a
- * probe heuristic, not a finite exact set, so pooled
- * domain rules are not unioned; (ii) CROSS-
+ * pooling still cannot see — (i) DOMAIN tiling below the
+ * FV-3/R-1/F1 bars (below-12 TLD enumerations like
+ * domain:com/org/net/io sets, TLD-shape classes covering
+ * < 18/26 template spellings, obscure-gTLD enumerations):
+ * BUILD 2065 F1 (H-2) pools custom direct domain tokens
+ * through domainTokensCoverAll like the editor union, so
+ * tiling halves and 11-per-rule enumerations refuse; the
+ * pooled bar itself is the probe/template/enumeration
+ * heuristic whose precise bounds are recorded at
+ * domainTokensCoverAll; (ii) CROSS-
  * dimension tilings outside the network x port grid
  * (IP-half x network, domain-rule + IP-rule covering
  * sniffed vs unsniffed traffic, protocol x port mixes);
@@ -4851,8 +5317,23 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
       tilingRefusal('network/port tiling', eligible);
     }
   }
-  /* Single-dimension unions: sourcePort, protocol, ip, source. */
+  /* Single-dimension unions: domain, sourcePort, protocol,
+   * ip, source. BUILD 2065 F1 (H-2): domain tokens pool
+   * through domainTokensCoverAll exactly like the editor
+   * cross-rule union — two direct halves
+   * regexp:\.[a-m]{2}$ + regexp:\.[n-z]{2}$ and five rules
+   * of 11 domain:<cc> each (53 ccTLDs tiled under the >=12
+   * bar) built in custom while the editor refused them.
+   * Eligibility is the same universalExcept rule as ip:
+   * a rule narrowed in another dimension (port 443) is
+   * genuinely narrowed and never pools. */
   {
+    const dm = directDims.filter(m => universalExcept(m.d, ['domain']) &&
+      m.d.domain.length > 0);
+    if (dm.length > 1 &&
+        domainTokensCoverAll(dm.flatMap(m => m.d.domain))) {
+      tilingRefusal('domain tiling', dm);
+    }
     const sp = directDims.filter(m => universalExcept(m.d, ['sourcePort']) &&
       m.d.sourcePortPresent && m.d.sourcePortRanges);
     if (sp.length > 1 &&

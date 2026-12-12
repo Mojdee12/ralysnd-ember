@@ -286,7 +286,7 @@ const echDialer = (cfg, tag) => {
  * TLD suffix tokens, is now refused by name on the editor,
  * raw-rule, cross-rule-union and custom-config paths. */
 {
-  const NAMED = /matches every domain \(regexp\/keyword\/TLD catch-all\)/;
+  const NAMED = /matches every domain \(near-catch-all regexp\/keyword\/TLD rule\)/;
   for (const q of ['{2}', '{3}', '{6}']) {
     check('R-1 sole direct regexp TLD ' + q + ' rejected named (compile+validate)',
       throws(() => P.compileRoutingRules(
@@ -359,7 +359,7 @@ const echDialer = (cfg, tag) => {
     ['11 ccTLD below enumeration bar', cc(11)],
     ['11 ccTLD + case duplicate not inflated', cc(11).concat(['domain:DE'])],
     ['second-level co/com enumeration', ['domain:co.uk', 'domain:co.jp', 'domain:com.br', 'domain:com.au']],
-    ['long-TLD shape {9} documented residual', ['regexp:\\.[a-z]{9}$']],
+    /* F1 superseded: long-TLD shape {9} moved to the refused set below. */
   ];
   for (const [name, dom] of legit) {
     check('R-1 legit narrow still accepted: ' + name,
@@ -376,6 +376,184 @@ const echDialer = (cfg, tag) => {
     buildCustom(['domain:ir']).config.routing.rules.length === 2);
   check('R-1 custom config specific (?i) regexp still builds',
     buildCustom(['regexp:(?i)^.*\\.example\\.com$']).config.routing.rules.length === 2);
+}
+
+
+/* ---------- BUILD 2065 F1: adversarial NO-GO R-1 (B-1/H-1/H-2/M-1/M-2) ----------
+ * Regression locks for every shape in build2065-adversarial.md,
+ * each with a legit-narrow negative control beside it. */
+{
+  const NAMED = /matches every domain \(near-catch-all regexp\/keyword\/TLD rule\)/;
+  const CUSTOM_NAMED = /matches all traffic and routes it direct/;
+  const cc58 = ('de fr it es nl be ch at pl se no dk fi ie pt gr cz hu ro bg ' +
+    'hr sk si lt lv ee mt cy lu is al ba me mk rs ua by md ge am az kz uz pk ' +
+    'in bd lk np mm kh vn th id my ph sg hk tw').split(' ');
+  const customCfg = rules => ({ inbounds: [], outbounds: [
+      { tag: 'proxy', protocol: 'vless', settings: { address: 'de.example.net',
+        port: 443, id: UUID, encryption: 'none' } },
+      { tag: 'direct', protocol: 'freedom' }],
+    routing: { rules: rules.concat(
+      [{ type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }]) } });
+  const buildCustomRules = rules => P.buildCustomXrayConfig(
+    P.parseCustomJson(JSON.stringify(customCfg(rules))), { socksPort: 10808 });
+  const buildCustom = dom => buildCustomRules(
+    [{ type: 'field', domain: dom, outboundTag: 'direct' }]);
+  const editorOk = dom => P.compileRoutingRules(
+    [{ domain: dom, outboundTag: 'direct' }]).rules.length === 1;
+
+  /* B-1: RE2-only syntax, all-ccTLD shape, editor+raw+custom. */
+  for (const rx of ['\\.[[:lower:]]{2}$', '\\.[[:alpha:]]{2}$',
+      '\\.\\p{L}{2}$', '\\.\\pL{2}$', '\\Q.\\E[a-z]{2}$',
+      '\\.[a-z]{2}\\z', '\\A[^.]+\\.[a-z]{2}\\z', '\\x{2e}[a-z]{2}$',
+      '(?-i)\\.[a-z]{2}$', '\\056[a-z]{2}$', '\\.[[:^digit:]]{2}$',
+      '\\.\\p{Greek}{2}$', '\\.[a-z&&[^e]]{2}$', '\\.[a-z]{2}\\b']) {
+    check('F1 B-1 RE2 all-ccTLD refused editor+raw+custom: ' + rx,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  /* B-1 mirror: JS-only syntax the core rejects refuses by
+   * name in the editor (not "does not compile" for RE2-valid
+   * (?-i) above, which now reaches the catch-all bar). */
+  for (const rx of ['(?x)\\.[a-z]{2}$', '(\\.[a-z])\\1$', '(?=.*\\.)[a-z.]+$']) {
+    check('F1 B-1 non-RE2 syntax refused named editor+custom: ' + rx,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]),
+        /does not compile in the core's RE2 regexp engine/) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  /* B-1 negative controls: narrow RE2 spellings still build. */
+  for (const rx of ['(?-i)^.*\\.example\\.com$',
+      '^[[:alpha:]]+\\.example\\.net$', '^\\p{L}+\\.example\\.net$',
+      '\\Q.example.com\\E$', '^www\\.example\\.[a-z]{2}\\z',
+      '\\x{2e}example\\x{2e}com$', '(?i)^.*\\.example\\.com$',
+      '^example\\.(de|uk|nl|cn|ru|br|au|fr|it|ca|jp|es)$']) {
+    check('F1 B-1 narrow RE2 still accepted editor+custom: ' + rx,
+      editorOk(['regexp:' + rx]) &&
+      buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
+  }
+  check('F1 B-1 untranslatable RE2 narrowed by port 443 still accepted',
+    P.compileRoutingRules([{ domain: ['regexp:\\.\\p{Greek}{2}$'],
+      port: '443', outboundTag: 'direct' }]).rules.length === 1);
+
+  /* H-1: enumeration alternation spellings (58 ccTLDs). */
+  const alt = cc58.join('|');
+  for (const [name, rx] of [
+      ['[.] dot', '[.](' + alt + ')$'],
+      ['optional trailing dot', '\\.(' + alt + ')\\.?$'],
+      ['(?:$) ending', '\\.(' + alt + ')(?:$)'],
+      ['per-TLD alternatives', '\\.' + cc58.join('$|\\.') + '$'],
+      ['nested groups', '\\.((' + cc58.join(')|(') + '))$'],
+      ['non-capturing', '\\.(?:' + alt + ')$'],
+      ['dot-inside branches', '(\\.' + cc58.join('|\\.') + ')$'],
+      ['bare alternation', '(' + alt + ')$'],
+      ['word-boundary ending', '\\.(' + alt + ')\\b'],
+      ['no end anchor', '[^.]*\\.(' + alt + ')'],
+      ['optional second level', '\\.(' + alt + ')(?:\\.[a-z]{2})?$'],
+      ['RE2 quoted dot', '\\Q.\\E(' + alt + ')$'],
+      ['RE2 hex dot', '\\x{2e}(' + alt + ')$']]) {
+    check('F1 H-1 enumeration spelling refused editor+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  check('F1 H-1 11-branch alternation below bar still accepted',
+    editorOk(['regexp:\\.(' + cc58.slice(0, 11).join('|') + ')$']));
+  check('F1 H-1 moe/cam/app/dev alternation still accepted',
+    editorOk(['regexp:\\.(moe|cam|app|dev)$']));
+  check('F1 H-1 12-branch subdomain alternation still accepted',
+    editorOk(['regexp:^(www|mail|api|cdn|ftp|ssh|vpn|dev|test|stage|prod|admin)\\.example\\.com$']));
+
+  /* H-2: custom gate pools domain tilings like the editor. */
+  check('F1 H-2 custom tiling halves refused named',
+    throws(() => buildCustomRules([
+      { type: 'field', domain: ['regexp:\\.[a-m]{2}$'], outboundTag: 'direct' },
+      { type: 'field', domain: ['regexp:\\.[n-z]{2}$'], outboundTag: 'direct' }]),
+      /together match all traffic \(domain tiling\)/));
+  check('F1 H-2 custom 5 rules x 11 domain:cc refused named',
+    throws(() => buildCustomRules([0, 1, 2, 3, 4].map(i => ({
+      type: 'field',
+      domain: cc58.slice(i * 11, i * 11 + 11).map(x => 'domain:' + x),
+      outboundTag: 'direct' }))),
+      /together match all traffic \(domain tiling\)/));
+  check('F1 H-2 custom enumeration tiled 6+6 refused named',
+    throws(() => buildCustomRules([
+      { type: 'field', domain: cc58.slice(0, 6).map(x => 'domain:' + x),
+        outboundTag: 'direct' },
+      { type: 'field', domain: cc58.slice(6, 12).map(x => 'domain:' + x),
+        outboundTag: 'direct' }]),
+      /together match all traffic \(domain tiling\)/));
+  check('F1 H-2 custom alternation tiled 6+6 refused named',
+    throws(() => buildCustomRules([
+      { type: 'field', domain: ['regexp:\\.(' + cc58.slice(0, 6).join('|') + ')$'],
+        outboundTag: 'direct' },
+      { type: 'field', domain: ['regexp:[.](' + cc58.slice(6, 12).join('|') + ')$'],
+        outboundTag: 'direct' }]),
+      /together match all traffic \(domain tiling\)/));
+  check('F1 H-2 custom legit split domain:ir + domain:cn still builds',
+    buildCustomRules([
+      { type: 'field', domain: ['domain:ir'], outboundTag: 'direct' },
+      { type: 'field', domain: ['domain:cn'], outboundTag: 'direct' }])
+      .config.routing.rules.length === 3);
+  check('F1 H-2 custom tiling halves narrowed by port 443 still build',
+    buildCustomRules([
+      { type: 'field', domain: ['regexp:\\.[a-m]{2}$'], port: '443',
+        outboundTag: 'direct' },
+      { type: 'field', domain: ['regexp:\\.[n-z]{2}$'], port: '443',
+        outboundTag: 'direct' }]).config.routing.rules.length === 3);
+  check('F1 H-2 custom union 6+5 ccTLD below bar still builds',
+    buildCustomRules([
+      { type: 'field', domain: cc58.slice(0, 6).map(x => 'domain:' + x),
+        outboundTag: 'direct' },
+      { type: 'field', domain: cc58.slice(6, 11).map(x => 'domain:' + x),
+        outboundTag: 'direct' }]).config.routing.rules.length === 3);
+
+  /* M-1: single-letter exclusion + SLD-anchored TLD shapes. */
+  for (const rx of ['\\.[b-z]{2}$', '\\.[a-pr-z]{2}$', '\\.[a-df-z]{2}$',
+      '^[0-9]+\\.[a-z]{2}$', '^[a-z]+-[a-z]+\\.[a-z]{2}$',
+      '^[a-z]{10,}\\.[a-z]{2}$', '^[a-z]{9}\\.[a-z]{2}$',
+      '\\.[b-z]{3}$', '\\.[a-z]{9}$', '\\.[a-r]{2}$']) {
+    check('F1 M-1 TLD shape refused editor+custom: ' + rx,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  check('F1 M-1 residual half-space [a-m]{2} accepted (documented bound)',
+    editorOk(['regexp:\\.[a-m]{2}$']));
+  check('F1 M-1 specific SLD any ccTLD still accepted',
+    editorOk(['regexp:^.*\\.example\\.[a-z]{2}$']));
+
+  /* M-2: false refusals — arbitrary labels + template keywords. */
+  const nato = 'alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima'
+    .split(' ');
+  check('F1 M-2 12 arbitrary keywords accepted editor+custom',
+    editorOk(nato.map(x => 'keyword:' + x)) &&
+    buildCustom(nato.map(x => 'keyword:' + x)).config.routing.rules.length === 2);
+  check('F1 M-2 12 intranet domain labels accepted',
+    editorOk(nato.map(x => 'domain:' + x)));
+  check('F1 M-2 12 keyword:.<word> accepted',
+    editorOk(nato.map(x => 'keyword:.' + x)));
+  for (const kw of ['www', 'co', 'node7', 'node']) {
+    check('F1 M-2 template keyword accepted editor+custom: keyword:' + kw,
+      editorOk(['keyword:' + kw]) &&
+      buildCustom(['keyword:' + kw]).config.routing.rules.length === 2);
+  }
+  check('F1 M-2 12 major-gTLD enumeration still refused',
+    throws(() => P.compileRoutingRules([{ domain:
+      'com org net io xyz top site online info biz store shop'.split(' ')
+        .map(x => 'domain:' + x), outboundTag: 'direct' }]), NAMED));
+  check('F1 M-2 legit controls still accepted (ir+cn, geosite, 11 ccTLD, ' +
+      'com/org/net/io, second-level, full hosts)',
+    editorOk(['domain:ir', 'domain:cn']) &&
+    editorOk(['geosite:cn', 'geosite:ir']) &&
+    editorOk(cc58.slice(0, 11).map(x => 'domain:' + x)) &&
+    editorOk(['domain:com', 'domain:org', 'domain:net', 'domain:io']) &&
+    editorOk('co.uk co.jp com.br com.au co.nz co.za com.mx com.ar co.kr com.tr com.pl co.id'
+      .split(' ').map(x => 'domain:' + x)) &&
+    editorOk(Array.from({ length: 12 },
+      (_, i) => 'full:host' + i + '.example.com')));
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
