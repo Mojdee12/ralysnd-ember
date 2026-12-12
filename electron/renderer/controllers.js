@@ -1547,6 +1547,13 @@ class LanternEngine {
      * the D-4/D-6 defaults). */
     this._vpnWord = '';
     this._gen = new ConnectGeneration();
+    /* BUILD 2066 fix L-3R (adversarial round 2): monotonic
+     * status-read sequence. A read notes its word into
+     * _vpnWord only if it is still the newest read started
+     * AND its generation is still current when it resolves;
+     * authoritative direct sets advance the sequence as a
+     * barrier. See _statusRead. */
+    this._statusSeq = 0;
     this._connectFlight = null; this._disconnectFlight = null;
     this.connectBudgetMs = 0; this.disconnectBudgetMs = 0;
     this.pollPauseMs = 0;      // 0 = 1500 (inside the 1–2 s band)
@@ -1557,14 +1564,49 @@ class LanternEngine {
   get running() { return this._vpnWord === 'connected'; }
   /* The daemon's last known VPN word ('' = never read). */
   get vpnWord() { return this._vpnWord; }
-  _noteStatusWord(word) {
-    if (word) this._vpnWord = word;
+  /* BUILD 2066 fix L-3R (adversarial round 2): the note into
+   * _vpnWord (the `running` accessor's source) is gen- AND
+   * sequence-checked. _statusWord used to note unconditionally
+   * before returning, so a proof-fail teardown read started
+   * before a user disconnect, resolving 'connected' AFTER the
+   * disconnect's own 'disconnected' read, poisoned
+   * _vpnWord/running=true under the Idle paint until the next
+   * read — the teardown gen check ran after the note. The
+   * same shape held for any overlapping poll pair, including
+   * same-generation pairs and an external read started after
+   * the disconnect's gen bump whose daemon snapshot predates
+   * the disconnect: generation alone cannot order those, so
+   * the read also captures a monotonic sequence at start and
+   * notes only while it is still the newest read started.
+   * The caller still receives its own word either way (the
+   * teardown's gen guard then settles it cancelled); only
+   * the shared cache is protected. */
+  _noteStatusWord(word, gen, seq) {
+    if (word && seq === this._statusSeq && !this._gen.stale(gen)) {
+      this._vpnWord = word;
+    }
     return word;
   }
-  /* One status read through the REAL parser (D-1). */
-  async _statusWord() {
+  /* An authoritative direct set (observed disconnected /
+   * daemon gone) is a barrier: advancing the sequence means
+   * no read started before it can note over it afterwards. */
+  _setVpnWord(word) {
+    this._statusSeq++;
+    this._vpnWord = word;
+  }
+  /* One status read through the REAL parser (D-1), with the
+   * L-3R gen/sequence capture taken before the call. */
+  async _statusRead() {
+    const gen = this._gen.capture();
+    const seq = ++this._statusSeq;
     const st = await this.call('GET', '/vpn/status');
-    return this._noteStatusWord(lanternStatusWord(st));
+    const word = lanternStatusWord(st);
+    this._noteStatusWord(word, gen, seq);
+    return { st, word };
+  }
+  async _statusWord() {
+    const { word } = await this._statusRead();
+    return word;
   }
   async call(method, path, body) {
     const r = await svc('lantern.call', { method, path, body: body || null });
@@ -1638,9 +1680,10 @@ class LanternEngine {
    * where connect/disconnect polled it. */
   async status() {
     await this.startDaemon();
-    const r = await this.call('GET', '/vpn/status');
-    this._noteStatusWord(lanternStatusWord(r));
-    return r;
+    // L-3R: capture gen/sequence at the read itself (after
+    // startDaemon), through the same guarded note.
+    const { st } = await this._statusRead();
+    return st;
   }
   async servers() { await this.startDaemon(); return this.call('GET', '/servers'); }
   async selected() { return this.call('GET', '/server/selected'); }
@@ -1916,7 +1959,7 @@ class LanternEngine {
               if (confirmedDown) {
                 // Observed 'disconnected', connect call settled:
                 // the disconnected claim is daemon-sourced.
-                this._vpnWord = 'disconnected';
+                this._setVpnWord('disconnected');
                 engineState.set('lantern', 'Failed');
                 throw new Error(proofClause + (disconnectErr
                   ? 'The disconnect call failed (' + disconnectMsg +
@@ -2134,7 +2177,7 @@ class LanternEngine {
       let word = '';
       try { word = await this._statusWord(); } catch { word = ''; }
       if (word === 'disconnected') {
-        this._vpnWord = 'disconnected';
+        this._setVpnWord('disconnected');
         engineState.set('lantern', 'Idle');
         return { ok: true, word };
       }
@@ -2143,7 +2186,7 @@ class LanternEngine {
         // that IS disconnected, proven by its own state verb.
         const st = await this.daemonState().catch(() => null);
         if (st && !st.running) {
-          this.daemonRunning = false; this._vpnWord = 'disconnected';
+          this.daemonRunning = false; this._setVpnWord('disconnected');
           engineState.set('lantern', 'Idle');
           return { ok: true, word: 'disconnected' };
         }
@@ -2163,7 +2206,7 @@ class LanternEngine {
         (callErr ? ': ' + String((callErr && callErr.message) || callErr) : '.'));
     }
     if (word === 'disconnected') {
-      this._vpnWord = 'disconnected';
+      this._setVpnWord('disconnected');
       engineState.set('lantern', 'Idle');
       return { ok: true, word };
     }
@@ -3946,9 +3989,9 @@ async function reconcile(opts) {
       lantern.daemonRunning = true;
       try {
         // BUILD 2049 (D-1): the REAL parser — the daemon's bare
-        // string word, noted into the truthful running accessor.
-        const word = lanternStatusWord(await lantern.call('GET', '/vpn/status'));
-        lantern._noteStatusWord(word);
+        // string word, noted into the truthful running accessor
+        // (L-3R: through the gen/sequence-guarded read).
+        const word = await lantern._statusWord();
         const paint = lanternPaintWord(word);
         if (paint) engineState.set('lantern', paint);
       } catch {

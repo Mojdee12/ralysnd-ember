@@ -324,6 +324,31 @@ check('LM-1 unknown/unreadable paints may-live Connected, connecting paints Conn
   ctrl.includes("paint = 'Connected';") &&
   ctrl.includes('the session may still come back up') &&
   !ctrl.includes("engineState.set('lantern', 'Failed');\n              throw new Error('Lantern reported connected"));
+/* BUILD 2066 fix L-3R (adversarial round 2): _statusWord
+ * noted unconditionally before the teardown gen check, so a
+ * stale teardown read resolving 'connected' after a user
+ * disconnect poisoned _vpnWord/running under Idle.
+ * Behavioural locks are lantern2060 R20-R20d; these are the
+ * wiring tripwires: capture before the call, note only
+ * current-gen + newest-sequence, every direct set is a
+ * sequence barrier, no unconditional note remains. */
+check('L-3R status note is gen+sequence checked; direct sets are barriers; no unconditional note',
+  (() => {
+    const i = ctrl.indexOf('async _statusRead() {');
+    const cap = ctrl.indexOf('const gen = this._gen.capture();', i);
+    const seq = ctrl.indexOf('const seq = ++this._statusSeq;', i);
+    const call = ctrl.indexOf("const st = await this.call('GET', '/vpn/status');", i);
+    const note = ctrl.indexOf('this._noteStatusWord(word, gen, seq);', i);
+    return i >= 0 && cap > i && seq > cap && call > seq && note > call &&
+      ctrl.includes('if (word && seq === this._statusSeq && !this._gen.stale(gen)) {') &&
+      ctrl.includes('const { st } = await this._statusRead();') &&
+      ctrl.includes('const word = await lantern._statusWord();') &&
+      (ctrl.match(/this\._setVpnWord\('disconnected'\);/g) || []).length >= 4 &&
+      ctrl.includes('this._statusSeq++;\n    this._vpnWord = word;') &&
+      !ctrl.includes('return this._noteStatusWord(lanternStatusWord(st));') &&
+      !ctrl.includes('lantern._noteStatusWord(word);') &&
+      !ctrl.includes("this._vpnWord = 'disconnected';");
+  })());
 check('A-L3 counter lane validates both stats answers + same interface + monotonic',
   ctrl.includes('if (!lanternAdapterStatsUsable(statsBefore)) {') &&
   ctrl.includes('if (!lanternAdapterStatsUsable(statsAfter) ||') &&
