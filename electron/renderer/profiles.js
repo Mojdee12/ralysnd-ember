@@ -2079,6 +2079,16 @@ function translateRe2Regexp(pat) {
     const c = src[i];
     if (inClass) {
       if (c === ']' && !classFresh) { inClass = false; out += c; i++; continue; }
+      /* BUILD 2065 F5: a class-fresh ']' (first member, after
+       * an optional '^') is a LITERAL in RE2, but JS parses
+       * [^] as the empty negated class (any char) — passing
+       * [^]]+ through verbatim made the probe matcher read
+       * it as any-char + literal ']'s, so a sole-direct rule
+       * matching every hostname was ACCEPTED. Render the
+       * literal escaped; the class still needs a later ']'
+       * to close, so [^] / [] stay RE2-invalid (unterminated),
+       * never synthesized shut. */
+      if (c === ']' && classFresh) { classFresh = false; out += '\\]'; i++; continue; }
       classFresh = false;
       if (c === '[' && src[i + 1] === ':') {
         const m = /^\[:(\^?)([a-z]+):\]/.exec(src.slice(i));

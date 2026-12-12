@@ -327,8 +327,31 @@ check('F-3 QR round-trip with UTF-8 name in vmess payload',
     { domain: ['keyword:.'], outboundTag: 'direct' },
     { protocol: ['http', 'tls', 'quic', 'bittorrent'], outboundTag: 'direct' },
   ];
+  /* BUILD 2065 F5 re-pin: #7 regexp:[^]* is NOT a catch-all
+   * in the core's RE2 — ']' right after '[^' is a literal
+   * member, so the class is unterminated and F1's RE2
+   * validator refuses it by name before the universality
+   * gate (JS's empty-negated-class reading never reaches
+   * the core). It must still REFUSE; the other 11 (incl.
+   * #11 keyword:. — every dotted host) refuse as catch-all. */
   rr2Bad.forEach((rule, i) =>
-    check('RR-2 semantic catch-all ' + (i + 1) + ' rejected', throws(() => P.compileRoutingRules([rule]), /catch-all/)));
+    check('RR-2 semantic catch-all ' + (i + 1) + ' rejected',
+      throws(() => P.compileRoutingRules([rule]),
+        i === 6 ? /does not compile in the core's RE2/ : /catch-all/)));
+  /* BUILD 2065 F5 (real hole found beside #7): [^]]+ IS
+   * RE2-valid (one-or-more non-']') and matches every
+   * hostname, but the RE2->JS translator passed it through
+   * verbatim and JS read [^] as any-char + literal ']'s, so
+   * the probe gate accepted it sole-direct. The translator
+   * now escapes a class-fresh ']'. Narrow uses of a
+   * leading-']' class stay accepted. */
+  check('RR-2 F5 [^]]+ / ^[^]]+$ sole-direct refused as catch-all',
+    throws(() => P.compileRoutingRules([{ domain: ['regexp:[^]]+'], outboundTag: 'direct' }]), /catch-all/) &&
+    throws(() => P.compileRoutingRules([{ domain: ['regexp:^[^]]+$'], outboundTag: 'direct' }]), /catch-all/));
+  check('RR-2 F5 narrow leading-] classes still accepted',
+    P.compileRoutingRules([{ domain: ['regexp:[^]]+\\.example\\.com'], outboundTag: 'direct' }]).rules.length === 1 &&
+    P.compileRoutingRules([{ domain: ['regexp:[]a]+\\.example\\.com'], outboundTag: 'direct' }]).rules.length === 1 &&
+    P.compileRoutingRules([{ domain: ['regexp:[]]'], outboundTag: 'direct' }]).rules.length === 1);
   const rr2Good = [
     { ip: ['0.0.0.0/1'], outboundTag: 'direct' },
     { ip: ['10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16'], outboundTag: 'direct' },

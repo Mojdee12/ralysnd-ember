@@ -281,9 +281,14 @@ async function startHost() {
   S.calls = []; S.lanternSelected = null;
   await lan.connect('srv-b');
   const lanVerbs = S.calls.filter(c => c[0] === 'lantern.call').map(c => c[1].method + ' ' + c[1].path);
-  ok(JSON.stringify(lanVerbs) === '["POST /server/selected","POST /vpn/connect","GET /vpn/status"]' &&
+  /* BUILD 2065 F5 re-pin: F2b added an ENTRY /vpn/status read
+   * between the server pick and /vpn/connect (already-connected
+   * mode C: no direct baseline read through a live tunnel), so
+   * the verb order is selected -> entry status -> connect ->
+   * poll status. The pick still lands BEFORE /vpn/connect. */
+  ok(JSON.stringify(lanVerbs) === '["POST /server/selected","GET /vpn/status","POST /vpn/connect","GET /vpn/status"]' &&
      S.lanternSelected === 'srv-b' && word('lantern') === 'Connected',
-    'G-LANTERN-CYCLE-CONNECT: connect(serverId) posts the picked server BEFORE /vpn/connect and takes the word from /vpn/status', JSON.stringify(lanVerbs));
+    'G-LANTERN-CYCLE-CONNECT: connect(serverId) posts the picked server BEFORE /vpn/connect, reads entry status (2065 F2b mode C), and takes the word from /vpn/status', JSON.stringify(lanVerbs));
   await lan.disconnect();
   ok(S.lanternDisconnected === true && word('lantern') === 'Idle',
     'G-LANTERN-DISCONNECT: disconnect drives lantern.call POST /vpn/disconnect and idles the word');
