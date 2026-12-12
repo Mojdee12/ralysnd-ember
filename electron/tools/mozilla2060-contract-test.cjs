@@ -421,7 +421,9 @@ async function main() {
     const res = await api.setLocation('DE');
     assert.strictEqual(res.saved, true);
     const sorted = MozillaArmanController.sortLocations(view.locations);
-    assert.strictEqual(sorted[0].code, 'US');
+    // BUILD 2065: arman _countries sort — all unanswered, so by name
+    // (Germany first); the old recommended-first rank was not arman's.
+    assert.strictEqual(sorted[0].code, 'DE');
   });
 
   await test('T13 freshness predicate: >=5 min fresh, 4 min stale, 0 none (delta2049 D6)', () => {
