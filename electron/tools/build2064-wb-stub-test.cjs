@@ -1402,6 +1402,191 @@ const echDialer = (cfg, tag) => {
       [{ domain: ['regexp:\u2063example\\.com$'],
         outboundTag: 'direct' }]).rules[0].domain[0] ===
         'regexp:\u2063example\\.com$');
+
+  /* BUILD 2066 HB (round-3 L-1R2): the GB bound
+   * under-stated the fail-safe accept set. Cc/DEL/
+   * NEL/U+00B7/private-use kind splits, script-g,
+   * circled/modifier kinds, colon U+02D1/U+16EC/
+   * U+00F7, ext dash U+FE58/U+2E3A, inverted/double
+   * bang and lazy/possessive quantifier pad judge
+   * like their plain spellings; narrow same-spelling
+   * builds beside every refusal, tokens verbatim,
+   * double-bang parity cancels. */
+  for (const [name, tok] of [
+      ['Cc U+0001 in regexp', 'reg\u0001exp:\\.[a-z]{2}$'],
+      ['DEL U+007F in regexp', 'reg\u007fexp:\\.[a-z]{2}$'],
+      ['NEL U+0085 in regexp', 'reg\u0085exp:\\.[a-z]{2}$'],
+      ['middle dot U+00B7 in regexp', 'reg\u00b7exp:\\.[a-z]{2}$'],
+      ['private-use U+E000 in regexp', 'reg\ue000exp:\\.[a-z]{2}$'],
+      ['astral private-use in regexp',
+        'reg\u{f0000}exp:\\.[a-z]{2}$'],
+      ['unassigned U+0378 in regexp', 'reg\u0378exp:\\.[a-z]{2}$'],
+      ['script-g regexp', 're\u0261exp:\\.[a-z]{2}$'],
+      ['script-g geosite', '\u0261eosite:geolocation-!cn'],
+      ['circled kind',
+        '\u24e1\u24d4\u24d6\u24d4\u24e7\u24df:\\.[a-z]{2}$'],
+      ['circled capital kind',
+        '\u24c7\u24ba\u24bc\u24ba\u24cd\u24c5:\\.[a-z]{2}$'],
+      ['modifier kind',
+        '\u02b3\u1d49\u1d4d\u1d49\u02e3\u1d56:\\.[a-z]{2}$'],
+      ['modifier capital kind',
+        '\u1d3f\u1d31\u1d33\u1d31\u02e3\u1d3e:\\.[a-z]{2}$'],
+      ['small-capital kind',
+        '\u0280\u1d07\u0262\u1d07x\u1d18:\\.[a-z]{2}$'],
+      ['parenthesized kind',
+        '\u24ad\u24a0\u24a2\u24a0\u24b3\u24ab:\\.[a-z]{2}$'],
+      ['colon U+02D1', 'regexp\u02d1\\.[a-z]{2}$'],
+      ['colon U+16EC', 'regexp\u16ec\\.[a-z]{2}$'],
+      ['colon U+00F7', 'regexp\u00f7\\.[a-z]{2}$'],
+      ['ext U+FE58 domain inverse',
+        'ext\ufe58domain:geosite.dat:geolocation-!cn'],
+      ['ext U+2E3A domain inverse',
+        'ext\u2e3adomain:geosite.dat:geolocation-!cn'],
+      ['ext U+FE58 site inverse',
+        'ext\ufe58site:geosite.dat:geolocation-!cn'],
+      ['inverted bang geosite', 'geosite:geolocation\u00a1cn'],
+      ['double bang geosite', 'geosite:geolocation\u203ccn'],
+      ['lazy pad in regexp kind', 'reg\u2063+?exp:\\.[a-z]{2}$'],
+      ['lazy brace pad in regexp kind',
+        'reg\u2063{1,2}?exp:\\.[a-z]{2}$'],
+      ['possessive pad in regexp kind',
+        'reg\u2063++exp:\\.[a-z]{2}$'],
+      ['possessive brace pad in regexp kind',
+        'reg\u2063{1,2}+exp:\\.[a-z]{2}$'],
+      ['keyword dot lazy pad', 'keyword:.\u2063+?'],
+      ['keyword dot possessive pad', 'keyword:.\u2063++'],
+      ['keyword dot Cc pad', 'keyword:.\u0001'],
+      ['keyword dot private-use pad', 'keyword:.\ue000'],
+      ['keyword dot middle-dot pad', 'keyword:.\u00b7'],
+      ['keyword circled single', 'keyword:\u24d4'],
+      ['long lazy pad (no ReDoS)',
+        'reg' + '\u2063+?'.repeat(60) + 'exp:\\.[a-z]{2}$']]) {
+    check('2066 HB L-1R2 widened fold sole-direct refused ' +
+      'custom: ' + name,
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['script-g geoip', '\u0261eoip:!cn'],
+      ['circled geoip', '\u24d6\u24d4\u24de\u24d8\u24df:!cn'],
+      ['modifier geoip', '\u1d4d\u1d49\u1d52\u2071\u1d56:!cn'],
+      ['colon U+02D1 geoip', 'geoip\u02d1!cn'],
+      ['colon U+00F7 geoip', 'geoip\u00f7!cn'],
+      ['ext U+FE58 ip inverse', 'ext\ufe58ip:geoip.dat:!cn'],
+      ['ext U+2E3A ip inverse', 'ext\u2e3aip:geoip.dat:!cn'],
+      ['inverted bang geoip', '\u00a1geoip:cn'],
+      ['inverted bang code', 'geoip:\u00a1cn'],
+      ['Cc in geoip', 'geo\u0001ip:!cn'],
+      ['private-use in geoip', 'geo\ue000ip:!cn'],
+      ['lazy pad in geoip', 'geo\u2063+?ip:!cn']]) {
+    check('2066 HB L-1R2 widened fold reverse-IP refused ' +
+      'custom: ' + name,
+      throws(() => buildCustomIp([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['Cc regexp specific', 'reg\u0001exp:example\\.com$'],
+      ['private-use regexp specific', 'reg\ue000exp:example\\.com$'],
+      ['script-g regexp specific', 're\u0261exp:example\\.com$'],
+      ['circled regexp specific',
+        '\u24e1\u24d4\u24d6\u24d4\u24e7\u24df:example\\.com$'],
+      ['modifier regexp specific',
+        '\u02b3\u1d49\u1d4d\u1d49\u02e3\u1d56:example\\.com$'],
+      ['colon U+02D1 specific', 'regexp\u02d1example\\.com$'],
+      ['ext U+FE58 cn', 'ext\ufe58domain:geosite.dat:cn'],
+      ['ext U+2E3A cn', 'ext\u2e3adomain:geosite.dat:cn'],
+      ['lazy pad regexp specific', 'reg\u2063+?exp:example\\.com$'],
+      ['possessive pad regexp specific',
+        'reg\u2063++exp:example\\.com$'],
+      ['keyword middle-dot specific', 'keyword:exam\u00b7ple'],
+      ['keyword private-use specific', 'keyword:exam\ue000ple'],
+      ['keyword modifier specific', 'keyword:\u1d49xample'],
+      ['inverted-bang attr narrows', 'geosite:cn@\u00a1cn'],
+      ['Mc keyword specific (bound residual)',
+        'keyword:\u0915\u093e\u092e']]) {
+    check('2066 HB L-1R2 legit narrow same spelling builds ' +
+      'custom: ' + name,
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['script-g geoip cn', '\u0261eoip:cn'],
+      ['double bang parity', '\u203cgeoip:cn'],
+      ['double bang code parity', 'geoip:\u203ccn'],
+      ['inverted bang parity', '\u00a1\u00a1geoip:cn'],
+      ['ext U+FE58 ip cn', 'ext\ufe58ip:geoip.dat:cn']]) {
+    check('2066 HB L-1R2 legit narrow IP same spelling builds ' +
+      'custom: ' + name,
+      buildCustomIp([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 HB L-1R2 pooled circled/padded ccTLD ' +
+    'enumeration refused, 11 narrow build',
+    throws(() => buildCustom(cc58.slice(0, 12).map(c =>
+      'domain:' + String.fromCodePoint(0x24d0 + c.charCodeAt(0) - 97) +
+      String.fromCodePoint(0x24d0 + c.charCodeAt(1) - 97))),
+      CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      cc58.slice(0, 12).map(c => 'domain:' + c + '\ue000')),
+      CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      cc58.slice(0, 12).map(c => 'domain:' + c + '\u00b7')),
+      CUSTOM_NAMED) &&
+    buildCustom(cc58.slice(0, 11).map(c => 'domain:' + c))
+      .config.routing.rules.length === 2);
+  for (const [name, tok] of [
+      ['NEL atom', 'regexp:\u0085\\.[a-z]{2}$'],
+      ['private-use atom', 'regexp:\ue000\\.[a-z]{2}$'],
+      ['middle-dot atom', 'regexp:\u00b7\\.[a-z]{2}$'],
+      ['unassigned atom', 'regexp:\u0378\\.[a-z]{2}$'],
+      ['private-use class', 'regexp:[\ue000\u00b7]\\.[a-z]{2}$']]) {
+    check('2066 HB L-1R2 mandatory widened atom refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  check('2066 HB L-1R2 pooled widened halves refused, ' +
+    'negated circled/private-use class stays live (refused), ' +
+    'possessive narrow atom builds',
+    throws(() => P.compileRoutingRules([
+      { domain: ['regexp:\ue000\\.[a-m]{2}$'],
+        outboundTag: 'direct' },
+      { domain: ['regexp:\u00b7\\.[n-z]{2}$'],
+        outboundTag: 'direct' }]), /catch-all across rules/) &&
+    throws(() => buildCustom(
+      ['regexp:[^\u24d0-\u24e9]\\.[a-z]{2}$']), CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      ['regexp:[^\ue000]\\.[a-z]{2}$']), CUSTOM_NAMED) &&
+    buildCustom(['regexp:\u2063++example\\.com$'])
+      .config.routing.rules.length === 2);
+  /* Possessive atoms: RE2-valid, JS-invalid — the
+   * editor validator refuses the spelling outright
+   * (fail-safe, pre-existing); the custom guard
+   * judges it, refusing the catch-all and building
+   * the narrow rule above. */
+  check('2066 HB L-1R2 possessive atom/enumeration refused ' +
+    'custom, editor refuses spelling',
+    throws(() => buildCustom(
+      ['regexp:\u2063++\\.[a-z]{2}$']), CUSTOM_NAMED) &&
+    throws(() => buildCustom(
+      ['regexp:\\.(d++e|f++r|i++t|e++s|n++l|b++e|c++h|a++t|' +
+       'p++l|s++e|n++o|d++k)$']), CUSTOM_NAMED) &&
+    throws(() => P.compileRoutingRules(
+      [{ domain: ['regexp:\u2063++\\.[a-z]{2}$'],
+        outboundTag: 'direct' }]), /does not compile/));
+  /* Judging-only: widened-fold tokens verbatim. */
+  check('2066 HB compiled tokens verbatim (judging only)',
+    buildCustom(['\u24e1\u24d4\u24d6\u24d4\u24e7\u24df:example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        '\u24e1\u24d4\u24d6\u24d4\u24e7\u24df:example\\.com$' &&
+    buildCustom(['re\u0261exp:example\\.com$'])
+      .config.routing.rules[0].domain[0] ===
+        're\u0261exp:example\\.com$' &&
+    buildCustom(['ext\ufe58domain:geosite.dat:cn'])
+      .config.routing.rules[0].domain[0] ===
+        'ext\ufe58domain:geosite.dat:cn' &&
+    buildCustomIp(['\u203cgeoip:cn'])
+      .config.routing.rules[0].ip[0] === '\u203cgeoip:cn');
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */

@@ -205,7 +205,10 @@ const S = {
    * parks that status read until statusReleases.shift()()
    * is called, then answers the held snapshot word (the
    * daemon state at read start) without touching S.vpnWord —
-   * modelling a stale read resolving after a newer one. */
+   * modelling a stale read resolving after a newer one.
+   * BUILD 2066 fix L-3R2: entry 'hold-fail' parks the read
+   * the same way, then HTTP 500s on release — a newest read
+   * that hangs and then fails. */
   statusReleases: [],
 };
 function resetLanternFake() {
@@ -244,6 +247,10 @@ async function svcImpl(method, params) {
           const held = w.slice(5);
           await new Promise((resolve) => { S.statusReleases.push(resolve); });
           return { status: 200, body: JSON.stringify(held) };
+        }
+        if (w === 'hold-fail') {
+          await new Promise((resolve) => { S.statusReleases.push(resolve); });
+          return { status: 500, body: JSON.stringify('status read failed') };
         }
         S.vpnWord = w;
         return { status: 200, body: JSON.stringify(w) };
@@ -319,6 +326,8 @@ async function partB() {
       resetLanternFake();
       wordHistory = [];
       lan._vpnWord = '';
+      lan._statusPending = null;
+      lan._statusInFlight.clear();
       lan.proofAttempts = 0;
       lan._statsBase = null;
       lan.connectBudgetMs = 4000; lan.disconnectBudgetMs = 2000;
@@ -882,6 +891,130 @@ async function partB() {
     ok(w20e === 'connected' && mid20e && d20e && d20e.ok === true &&
        word('lantern') === 'Idle' && lan.running === false,
       'L2066-R20e (L-3R) stale-gen read resolving before any newer read does not note (gen half locked)');
+
+    /* R21 — BUILD 2066 fix L-3R2 (adversarial round 3):
+     * older read A (disconnected) resolves while newer read
+     * B is hung; A must NOT note yet (interim L-3R poison
+     * guard), but when B then FAILS, A's word is the newest
+     * successful observation and settle-releases into
+     * _vpnWord — pre-fix B's seq pinned _vpnWord='connected'
+     * until the next successful read. */
+    reset();
+    lan._vpnWord = 'connected';
+    S.statusScript = ['hold:disconnected', 'hold-fail'];
+    const p21A = lan._statusWord();
+    const p21B = lan._statusWord().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    S.statusReleases.shift()(); // release A
+    const w21A = await p21A;
+    const mid21 = lan._vpnWord === 'connected' && lan.running === true;
+    S.statusReleases.shift()(); // release B -> fails
+    const err21B = await p21B;
+    ok(w21A === 'disconnected' && mid21 && !!err21B &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R21 (L-3R2) hung-then-failed newest read settle-releases older disconnected word; no interim note while hung',
+      'vpnWord=' + lan._vpnWord);
+    /* R21b — the adversarial order: B fails FIRST, then A
+     * resolves. The failed newest read must not pin the
+     * sequence against the older read either. */
+    reset();
+    lan._vpnWord = 'connected';
+    S.statusScript = ['hold:disconnected', 'FAIL'];
+    const p21bA = lan._statusWord();
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    let err21b = null;
+    try { await lan._statusWord(); } catch (e) { err21b = e; }
+    S.statusReleases.shift()();
+    const w21bA = await p21bA;
+    ok(!!err21b && w21bA === 'disconnected' &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R21b (L-3R2) newest read failing before older disconnected read resolves does not pin _vpnWord');
+    /* R21c — NEGATIVE: gen bump between A's suppression and
+     * B's failure kills the pending word; the release must
+     * not resurrect a stale-generation disconnected over
+     * the newer owner's connected. A fresh read then notes
+     * normally (guard does not over-block). */
+    reset();
+    lan._vpnWord = 'connected';
+    S.statusScript = ['hold:disconnected', 'hold-fail'];
+    const p21cA = lan._statusWord();
+    const p21cB = lan._statusWord().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    S.statusReleases.shift()();
+    await p21cA;
+    lan._gen.bump();
+    S.statusReleases.shift()();
+    await p21cB;
+    const stale21c = lan._vpnWord === 'connected' && lan.running === true;
+    S.statusScript = ['disconnected'];
+    const w21c = await lan._statusWord();
+    ok(stale21c && w21c === 'disconnected' &&
+       lan._vpnWord === 'disconnected' && lan.running === false,
+      'L2066-R21c (L-3R2 NEG) gen bump kills pending word — settle release stays gen-guarded; fresh read still notes');
+    /* R21d — NEGATIVE: an authoritative barrier set after A
+     * is pending kills it; B's failure must not release
+     * the older disconnected over the barrier word. */
+    reset();
+    lan._vpnWord = 'disconnected';
+    S.statusScript = ['hold:disconnected', 'hold-fail'];
+    const p21dA = lan._statusWord();
+    const p21dB = lan._statusWord().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    S.statusReleases.shift()();
+    await p21dA;
+    lan._setVpnWord('connected');
+    S.statusReleases.shift()();
+    await p21dB;
+    ok(lan._vpnWord === 'connected' && lan.running === true,
+      'L2066-R21d (L-3R2 NEG) barrier set kills pending word; failed newest read does not resurrect it');
+    /* R21e — NEGATIVE: a newer SUCCESSFUL read notes over
+     * the pending word; the hung read failing afterwards
+     * must not release the older disconnected over it. */
+    reset();
+    lan._vpnWord = 'connected';
+    S.statusScript = ['hold:disconnected', 'hold-fail', 'connected'];
+    const p21eA = lan._statusWord();
+    const p21eB = lan._statusWord().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    S.statusReleases.shift()();
+    await p21eA;
+    const w21eC = await lan._statusWord();
+    S.statusReleases.shift()();
+    await p21eB;
+    ok(w21eC === 'connected' && lan._vpnWord === 'connected' &&
+       lan.running === true,
+      'L2066-R21e (L-3R2 NEG) newer successful read wins; later failure does not release older pending over it');
+    /* R21f — several suppressed reads: the HIGHEST-seq
+     * successful word is the pending candidate released on
+     * the newest failure, not the first suppressed. */
+    reset();
+    lan._vpnWord = 'disconnected';
+    S.statusScript = ['hold:disconnected', 'hold:connected', 'hold-fail'];
+    const p21fA = lan._statusWord();
+    const p21fB = lan._statusWord();
+    const p21fC = lan._statusWord().then(() => null, (e) => e);
+    for (let i = 0; i < 100 && S.statusReleases.length < 3; i++) await sleep(20);
+    S.statusReleases.shift()(); await p21fA;
+    S.statusReleases.shift()(); await p21fB;
+    const mid21f = lan._vpnWord === 'disconnected';
+    S.statusReleases.shift()(); await p21fC;
+    ok(mid21f && lan._vpnWord === 'connected' && lan.running === true,
+      'L2066-R21f (L-3R2) highest-seq suppressed word is the one settle-released');
+    /* R21g — a wordless newest settle (empty daemon word)
+     * also releases the pending older word; it notes
+     * nothing itself. */
+    reset();
+    lan._vpnWord = 'connected';
+    S.statusScript = ['hold:disconnected', 'hold:'];
+    const p21gA = lan._statusWord();
+    const p21gB = lan._statusWord();
+    for (let i = 0; i < 100 && S.statusReleases.length < 2; i++) await sleep(20);
+    S.statusReleases.shift()(); await p21gA;
+    S.statusReleases.shift()();
+    const w21gB = await p21gB;
+    ok(w21gB === '' && lan._vpnWord === 'disconnected' &&
+       lan.running === false,
+      'L2066-R21g (L-3R2) wordless newest settle releases pending disconnected word');
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}

@@ -1948,23 +1948,68 @@ function ipTokenInterval(tok) {
  * their fullwidth forms, and the ext-* hyphen slot
  * takes every minus/hyphen lookalike (U+2212, U+FE63,
  * U+2043, U+02D7, U+2796, U+058A, U+1806, U+2E17
- * beside U+2010-2015). Residual bound, precisely:
- * spacing marks (Mc), unassigned/reserved codepoints,
- * and letters of other scripts (Armenian/Cherokee/
- * mathematical alphanumerics…) are not folded; a
- * catch-all spelled only with those stays fail-safe
- * dead in the core, like the enumeration residuals. */
-const GUARD_GAP_CLASS = '[\\s\\p{Cf}\\p{Mn}\\p{Me}' +
+ * beside U+2010-2015).
+ * BUILD 2066 HB (round-3 L-1R2): that residual bound
+ * under-stated the fail-safe accept set — kind splits
+ * by Cc controls (U+0001, DEL U+007F, NEL U+0085),
+ * middle dot U+00B7 and private-use U+E000, Latin
+ * script-g U+0261 in regexp/geosite/geoip, circled
+ * and modifier-letter kinds, colon U+02D1/U+16EC/
+ * U+00F7, ext dash U+FE58/U+2E3A, inverted/double
+ * bang U+00A1/U+203C before geoip, and lazy/
+ * possessive quantifier pad ('reg\u2063+?exp:',
+ * 'reg\u2063{1,2}?exp:', 'reg\u2063++exp:') all
+ * still built sole-direct. The gap now takes every
+ * Cc control, every private-use (Co), unassigned
+ * (Cn) and lone-surrogate (Cs) codepoint and U+00B7
+ * beside the GB class, the pad quantifier takes its
+ * lazy/possessive suffix, kind letters fold script-g
+ * and every circled/modifier/small-capital/
+ * mathematical/letterlike form whose NFKC is the
+ * single ASCII letter (generated below, kind and
+ * literal rests only — never the regexp rest), the
+ * colon set adds U+02D1/U+16EC/U+00F7/U+FE13, the
+ * bang fold adds U+00A1/U+FE15 as one '!' and
+ * U+203C as '!!' (parity cancels where the core
+ * toggles, an inverse geosite code still carries
+ * '!'), and the ext-* hyphen slot takes every dash
+ * punctuation (Pd — U+FE58/U+2E3A included) beside
+ * the minus lookalikes. Mandatory dead regexp atoms
+ * widen over the same gap class (widenDeadWhitespace-
+ * Atoms), possessive quantifier included.
+ * Residual bound, precisely: a catch-all spelled
+ * ONLY with one of these stays fail-safe dead in the
+ * core and is not folded — spacing marks (Mc, visible
+ * literal content in Indic rests); letters of other
+ * scripts beyond the Cyrillic/Greek table (Armenian,
+ * Cherokee, Coptic, Georgian…) and Latin/IPA
+ * lookalikes with no single-letter NFKC (ɑ ɛ ɔ ʃ…);
+ * visible punctuation/symbol/digit kind splits other
+ * than U+00B7 and the folded colon/bang/dash sets
+ * (reg/exp, reg.exp, reg-exp, reg2exp); colon
+ * lookalikes beyond the folded set (script colons
+ * U+0705-0709/U+1365/U+1366…, tricolon U+205D,
+ * U+05C3, U+20A1); bang lookalikes beyond the folded
+ * set (ornaments U+2757/U+2762, script bangs,
+ * U+2048/U+2049, modifier U+A71D); dash lookalikes
+ * beyond Pd and the minus list (symbol dashes
+ * U+2296/U+207B/U+208B, box-drawing U+2500…). */
+const GUARD_GAP_CLASS = '[\\s\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}\\p{Cs}' +
+  '\\p{Mn}\\p{Me}\\u00b7' +
   '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180e' +
   '\\u2800\\u3164\\uffa0\\ufe00-\\ufe0f\\u{e0100}-\\u{e01ef}]';
 /* A gap char may carry a regexp quantifier as padding
- * ('reg\u2063+exp:', 'keyword:.\u2063+') — judged as
- * the pad it is, quantifier included. */
-const GUARD_GAP = '(?:' + GUARD_GAP_CLASS +
-  '(?:[+*?]|\\{\\d+(?:,\\d*)?\\})?)*';
+ * ('reg\u2063+exp:', 'keyword:.\u2063+'), lazy or
+ * possessive suffix included ('reg\u2063+?exp:',
+ * 'reg\u2063{1,2}+exp:') — judged as the pad it is,
+ * quantifier included. Gap and quantifier alphabets
+ * are disjoint, so the pad partitions one way. */
+const GUARD_GAP_QUANT = '(?:(?:[+*?]|\\{\\d+(?:,\\d*)?\\})[?+]?)?';
+const GUARD_GAP = '(?:' + GUARD_GAP_CLASS + GUARD_GAP_QUANT + ')*';
 const GUARD_KIND_HOMOGLYPHS = {
   a: '\u0430\u03b1', b: '\u0432', c: '\u0441\u03c2',
   d: '\u0501\u03b4', e: '\u0435\u03b5', f: '\u03dd',
+  g: '\u0261\u0262\u1da2',
   h: '\u043d\u04bb', i: '\u0456\u03b9\u0131', j: '\u0458',
   k: '\u043a\u03ba', l: '\u0456', m: '\u043c',
   n: '\u03bd', o: '\u043e\u03bf', p: '\u0440\u03c1',
@@ -1972,16 +2017,73 @@ const GUARD_KIND_HOMOGLYPHS = {
   u: '\u0443\u03c5', v: '\u03bd', w: '\u0448\u03c9',
   x: '\u0445\u03c7', y: '\u0443\u03c5\u03b3',
 };
+/* BUILD 2066 HB (L-1R2): circled/modifier kinds by
+ * construction, not by spelling list — every form in
+ * the enclosed/modifier/letterlike/mathematical
+ * ranges whose NFKC is exactly one ASCII letter folds
+ * to that letter (circled Ⓐ/ⓐ, squared, modifier
+ * ᴬ/ᵃ/ₐ/ʰ, small-capital and letterlike forms,
+ * mathematical alphanumerics, Roman numerals), plus
+ * the enclosed forms NFKC leaves alone (parenthesized
+ * ⒜, negative circled/squared, regional indicators)
+ * and the small-capital set. One-to-one only: a fold
+ * that changed length would move the colon boundary.
+ * Kind and literal rests only (guardKindPattern /
+ * guardFoldHomoglyphs); the regexp rest is never
+ * folded, where [^ⓐ-ⓩ] would narrow a live pattern. */
+(() => {
+  const add = (latin, ch) => {
+    const cur = GUARD_KIND_HOMOGLYPHS[latin] || '';
+    if (!cur.includes(ch)) GUARD_KIND_HOMOGLYPHS[latin] = cur + ch;
+  };
+  const ranges = [[0x00aa, 0x00ba], [0x017f, 0x017f],
+    [0x02b0, 0x02e3], [0x1d00, 0x1d7f], [0x2071, 0x207f],
+    [0x2090, 0x209c], [0x2100, 0x214f], [0x2160, 0x2188],
+    [0x2460, 0x24ff], [0x2c7c, 0x2c7d], [0xa7f2, 0xa7f4],
+    [0x107a5, 0x107a5], [0x1d400, 0x1d7cb],
+    [0x1f110, 0x1f189]];
+  for (const [lo, hi] of ranges) {
+    for (let cp = lo; cp <= hi; cp++) {
+      const ch = String.fromCodePoint(cp);
+      const n = ch.normalize('NFKC');
+      if (/^[A-Za-z]$/.test(n)) add(n.toLowerCase(), ch);
+    }
+  }
+  /* Enclosed A-Z/a-z blocks with no single-letter NFKC. */
+  for (const [lo, base] of [[0x249c, 0x61], [0x1f150, 0x41],
+      [0x1f170, 0x41], [0x1f1e6, 0x41]]) {
+    for (let i = 0; i < 26; i++) {
+      add(String.fromCharCode(base + i).toLowerCase(),
+        String.fromCodePoint(lo + i));
+    }
+  }
+  const smallCaps = { a: '\u1d00', b: '\u0299', c: '\u1d04',
+    d: '\u1d05', e: '\u1d07', f: '\ua730', h: '\u029c',
+    i: '\u026a', j: '\u1d0a', k: '\u1d0b', l: '\u029f',
+    m: '\u1d0d', n: '\u0274', o: '\u1d0f', p: '\u1d18',
+    q: '\ua7af', r: '\u0280', s: '\ua731', t: '\u1d1b',
+    u: '\u1d1c', v: '\u1d20', w: '\u1d21', y: '\u028f',
+    z: '\u1d22' };
+  for (const [latin, ch] of Object.entries(smallCaps)) add(latin, ch);
+})();
 function guardFoldFullwidth(s) {
   return String(s).replace(
-    /[\uff01-\uff5e\u3000\u02d0\u02f8\u0589\u0703\u0704\u1804\u205a\u2236\u2982\ua789\ufe30\ufe55\u01c3\ufe57\ufe6b]/g,
+    /[\uff01-\uff5e\u3000\u00a1\u00f7\u01c3\u02d0\u02d1\u02f8\u0589\u0703\u0704\u16ec\u1804\u203c\u205a\u2236\u2982\ua789\ufe13\ufe15\ufe30\ufe55\ufe57\ufe6b]/g,
     ch => {
       const cp = ch.codePointAt(0);
       if (cp >= 0xff01 && cp <= 0xff5e) {
         return String.fromCodePoint(cp - 0xfee0);
       }
       if (cp === 0x3000) return ' ';
-      if (cp === 0x01c3 || cp === 0xfe57) return '!';
+      /* BUILD 2066 HB (L-1R2): inverted/vertical bang
+       * is one toggle, double bang is two — parity
+       * cancels where the core toggles (geoip), and an
+       * inverse geosite code still carries '!'. Colon
+       * U+02D1/U+16EC/U+00F7/U+FE13 fold like the
+       * two-dot set. */
+      if (cp === 0x203c) return '!!';
+      if (cp === 0x00a1 || cp === 0x01c3 || cp === 0xfe15 ||
+          cp === 0xfe57) return '!';
       if (cp === 0xfe6b) return '@';
       return ':';
     });
@@ -1989,8 +2091,13 @@ function guardFoldFullwidth(s) {
 function guardKindPattern(kind) {
   return [...kind].map(ch => {
     if (ch === '-') {
+      /* BUILD 2066 HB (L-1R2): every dash punctuation
+       * (Pd — small em dash U+FE58, two-em dash
+       * U+2E3A, wave dash…) beside the minus
+       * lookalikes and hyphenation point/swung dash/
+       * prolonged sound mark. */
       return GUARD_GAP +
-        '[-_\\u02d7\\u058a\\u1806\\u2010-\\u2015\\u2043\\u2212\\u2796\\u2e17\\ufe63]?' +
+        '[-_\\p{Pd}\\u02d7\\u058a\\u1806\\u2010-\\u2015\\u2027\\u2043\\u2053\\u2212\\u2796\\u2e17\\u30fc\\ufe63]?' +
         GUARD_GAP;
     }
     const homo = GUARD_KIND_HOMOGLYPHS[ch];
@@ -2018,7 +2125,7 @@ function matchGuardKind(s, kinds) {
 }
 function guardStripGap(s) {
   return String(s).replace(new RegExp(
-    '(?:' + GUARD_GAP_CLASS + '(?:[+*?]|\\{\\d+(?:,\\d*)?\\})?)+',
+    '(?:' + GUARD_GAP_CLASS + GUARD_GAP_QUANT + ')+',
     'gu'), '');
 }
 /* BUILD 2066 GB (L-1R): homoglyph fold for a domain/
@@ -2463,14 +2570,24 @@ const RE2_MATCH_CACHE = new Map();
  * class ([a<U+2063>]\.…) and a negated class
  * ([^<U+2063>]\.…) stay live and face the probes, and
  * \p{Cf} / \p{Mn} class spellings stay untranslatable
- * in the translator, failing closed as before. */
+ * in the translator, failing closed as before.
+ * BUILD 2066 HB (round-3 L-1R2): deadCp takes the
+ * widened gap class whole (Cc incl. NEL, Co private
+ * use, Cn unassigned, Cs lone surrogate, U+00B7), so
+ * a mandatory '\u0085\.[a-z]{2}$' / '\ue000…' /
+ * '·…' atom widens/strips like the GB invisibles,
+ * and the atom quantifier takes its possessive
+ * suffix ('\u2063++…' — RE2-valid, JS-invalid, so it
+ * failed closed even when narrow before). Mc stays
+ * live literal content, per the bound at GUARD_GAP. */
 function widenDeadWhitespaceAtoms(source, strip) {
   const src = String(source);
   const quantifierAt = (s, j) => {
-    const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})\??/.exec(s.slice(j));
+    const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})[?+]?/.exec(s.slice(j));
     return m ? m[0].length : 0;
   };
-  const DEAD_INVISIBLE_RE = /[\p{Cf}\p{Mn}\p{Me}]/u;
+  const DEAD_INVISIBLE_RE =
+    /[\p{Cc}\p{Cf}\p{Co}\p{Cn}\p{Cs}\p{Mn}\p{Me}\u00b7]/u;
   const deadCp = cp => {
     if (cp <= 0x20 || cp === 0x7f || cp === 0x115f ||
         cp === 0x1160 || cp === 0x2800 || cp === 0x3164 ||
@@ -3031,7 +3148,7 @@ function regexpBranchLabels(branch) {
    * would miss it, so those stay and force the legacy
    * recursion that counts both sides. */
   for (;;) {
-    const qm = /([+*?]\??|\{\d+(?:,\d*)?\}\??)$/.exec(t);
+    const qm = /([+*?][?+]?|\{\d+(?:,\d*)?\}[?+]?)$/.exec(t);
     const core = qm ? t.slice(0, -qm[0].length) : t;
     if (!core.endsWith(')')) break;
     const open = matchingParenOpen(core, core.length - 1);
@@ -3186,7 +3303,8 @@ function regexpBranchLabels(branch) {
         : m[2] === '' ? Infinity : Number(m[2]);
       pos += m[0].length;
     } else return { ...atom, min: 1 };
-    if (t[pos] === '?') pos++; /* lazy suffix: same language */
+    /* Lazy/possessive suffix: same language (HB). */
+    if (t[pos] === '?' || t[pos] === '+') pos++;
     if (atom.anchor || max < min) return { ...bail(), min: 1 };
     if (max === 0) {
       return { set: new Set(['']), complete: atom.complete, min: 0 };
@@ -3344,7 +3462,7 @@ function stripOptionalRegexpGroups(s) {
       const close = matchingParenClose(t, i);
       if (close < 0) return t;
       const rest = t.slice(close + 1);
-      const qm = /^([?*]\??|\{0(?:,\d*)?\}\??)/.exec(rest);
+      const qm = /^([?*][?+]?|\{0(?:,\d*)?\}[?+]?)/.exec(rest);
       const inner = unwrapRegexpGroup(t.slice(i, close + 1));
       const emptyBranch = splitTopLevelAlternation(inner)
         .some(b => b.trim() === '');
@@ -3423,7 +3541,7 @@ function regexpEnumerationLabels(pat) {
        * de+com, pruned, and claimed empty-but-complete.
        * Optional/mandatory quantified trailing atoms are
        * handled structurally in process() below. */
-      const qm = /([+*?]\??|\{\d+(?:,\d*)?\}\??)$/.exec(t);
+      const qm = /([+*?][?+]?|\{\d+(?:,\d*)?\}[?+]?)$/.exec(t);
       const core = qm ? t.slice(0, -qm[0].length) : t;
       if (core.endsWith(')')) {
         const open = matchingParenOpen(core, core.length - 1);
@@ -3514,7 +3632,7 @@ function regexpEnumerationLabels(pat) {
      * its inner labels under a generic prefix: the
      * prefix alone never matches bare. */
     {
-      const qm = /([?*+]\??|\{\d+(?:,\d*)?\}\??)$/.exec(s);
+      const qm = /([?*+][?+]?|\{\d+(?:,\d*)?\}[?+]?)$/.exec(s);
       if (qm) {
         const q = qm[1];
         const min = q[0] === '+' ? 1

@@ -328,10 +328,11 @@ check('LM-1 unknown/unreadable paints may-live Connected, connecting paints Conn
  * noted unconditionally before the teardown gen check, so a
  * stale teardown read resolving 'connected' after a user
  * disconnect poisoned _vpnWord/running under Idle.
- * Behavioural locks are lantern2060 R20-R20d; these are the
+ * Behavioural locks are lantern2060 R20-R20e; these are the
  * wiring tripwires: capture before the call, note only
- * current-gen + newest-sequence, every direct set is a
- * sequence barrier, no unconditional note remains. */
+ * current-gen + no-newer-in-flight (L-3R2 shape), every
+ * direct set is a sequence barrier, no unconditional note
+ * remains. */
 check('L-3R status note is gen+sequence checked; direct sets are barriers; no unconditional note',
   (() => {
     const i = ctrl.indexOf('async _statusRead() {');
@@ -340,14 +341,36 @@ check('L-3R status note is gen+sequence checked; direct sets are barriers; no un
     const call = ctrl.indexOf("const st = await this.call('GET', '/vpn/status');", i);
     const note = ctrl.indexOf('this._noteStatusWord(word, gen, seq);', i);
     return i >= 0 && cap > i && seq > cap && call > seq && note > call &&
-      ctrl.includes('if (word && seq === this._statusSeq && !this._gen.stale(gen)) {') &&
+      ctrl.includes('if (word && seq > this._statusNotedSeq &&') &&
+      ctrl.includes('!this._gen.stale(gen)) {') &&
       ctrl.includes('const { st } = await this._statusRead();') &&
       ctrl.includes('const word = await lantern._statusWord();') &&
       (ctrl.match(/this\._setVpnWord\('disconnected'\);/g) || []).length >= 4 &&
-      ctrl.includes('this._statusSeq++;\n    this._vpnWord = word;') &&
+      ctrl.includes('this._statusNotedSeq = this._statusSeq;') &&
       !ctrl.includes('return this._noteStatusWord(lanternStatusWord(st));') &&
       !ctrl.includes('lantern._noteStatusWord(word);') &&
       !ctrl.includes("this._vpnWord = 'disconnected';");
+  })());
+/* BUILD 2066 fix L-3R2 (adversarial round 3): newest-started-
+ * wins pinned _vpnWord when the newest read failed/hung —
+ * an older 'disconnected' read could never note. In-flight
+ * set + pending candidate + settle release on EVERY settle
+ * (failure rethrows after releasing); gen + noted watermark
+ * guard the release; barrier clears pending. Behavioural
+ * locks are lantern2060 R21-R21g. */
+check('L-3R2 failed/hung newest read settle-releases pending older word, gen+watermark guarded',
+  (() => {
+    const i = ctrl.indexOf('async _statusRead() {');
+    const add = ctrl.indexOf('this._statusInFlight.add(seq);', i);
+    const call = ctrl.indexOf("const st = await this.call('GET', '/vpn/status');", i);
+    const block = ctrl.slice(i, ctrl.indexOf('async _statusWord() {', i));
+    const releases = (block.match(/this\._releasePendingStatusWord\(\);/g) || []).length;
+    const deletes = (block.match(/this\._statusInFlight\.delete\(seq\);/g) || []).length;
+    return i >= 0 && add > i && call > add && releases === 2 && deletes === 2 &&
+      block.includes('} catch (e) {') && block.includes('throw e;') &&
+      ctrl.includes('this._statusPending = { word, gen, seq };') &&
+      ctrl.includes('if (p.seq <= this._statusNotedSeq || this._gen.stale(p.gen)) {') &&
+      ctrl.includes('this._statusPending = null;\n    this._vpnWord = word;');
   })());
 check('A-L3 counter lane validates both stats answers + same interface + monotonic',
   ctrl.includes('if (!lanternAdapterStatsUsable(statsBefore)) {') &&

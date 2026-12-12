@@ -1549,11 +1549,23 @@ class LanternEngine {
     this._gen = new ConnectGeneration();
     /* BUILD 2066 fix L-3R (adversarial round 2): monotonic
      * status-read sequence. A read notes its word into
-     * _vpnWord only if it is still the newest read started
+     * _vpnWord only if no newer read is still in flight
      * AND its generation is still current when it resolves;
      * authoritative direct sets advance the sequence as a
-     * barrier. See _statusRead. */
+     * barrier. BUILD 2066 fix L-3R2 (round 3): newest-
+     * started-wins alone pinned _vpnWord when the newest
+     * read failed/hung — an older 'disconnected' read could
+     * never note over the stale 'connected'. Reads now
+     * register in an in-flight set; a successful read
+     * suppressed only by a newer in-flight read is kept as
+     * the pending candidate and settle-released when that
+     * newer read fails (or settles wordless) — gen and
+     * barrier watermark still guard the release.
+     * See _statusRead. */
     this._statusSeq = 0;
+    this._statusInFlight = new Set();
+    this._statusNotedSeq = 0;
+    this._statusPending = null;
     this._connectFlight = null; this._disconnectFlight = null;
     this.connectBudgetMs = 0; this.disconnectBudgetMs = 0;
     this.pollPauseMs = 0;      // 0 = 1500 (inside the 1–2 s band)
@@ -1577,32 +1589,98 @@ class LanternEngine {
    * the disconnect's gen bump whose daemon snapshot predates
    * the disconnect: generation alone cannot order those, so
    * the read also captures a monotonic sequence at start and
-   * notes only while it is still the newest read started.
+   * notes only while no newer read is still in flight.
    * The caller still receives its own word either way (the
    * teardown's gen guard then settles it cancelled); only
-   * the shared cache is protected. */
+   * the shared cache is protected.
+   * BUILD 2066 fix L-3R2 (adversarial round 3): a read
+   * suppressed ONLY by a newer in-flight read becomes the
+   * pending candidate (highest seq kept). When the newer
+   * read settles without noting — it failed, hung to the
+   * manager cap and failed, or answered wordless — the
+   * pending word is the newest successful observation and
+   * is released into _vpnWord, provided its generation is
+   * still current and no barrier/newer note has passed it
+   * (seq > _statusNotedSeq). A newer read that succeeds
+   * notes over it and kills it; a barrier kills it; a gen
+   * bump kills it. The pending word is NOT noted while the
+   * newer read is still in flight: that interim note is
+   * exactly the L-3R poison (stale 'connected' under a
+   * disconnect whose own read has not landed yet). */
   _noteStatusWord(word, gen, seq) {
-    if (word && seq === this._statusSeq && !this._gen.stale(gen)) {
-      this._vpnWord = word;
+    if (word && seq > this._statusNotedSeq &&
+        !this._gen.stale(gen)) {
+      let newerInFlight = false;
+      for (const s of this._statusInFlight) {
+        if (s > seq) { newerInFlight = true; break; }
+      }
+      if (newerInFlight) {
+        if (!this._statusPending || seq > this._statusPending.seq) {
+          this._statusPending = { word, gen, seq };
+        }
+      } else {
+        this._vpnWord = word;
+        this._statusNotedSeq = seq;
+        if (this._statusPending && this._statusPending.seq <= seq) {
+          this._statusPending = null;
+        }
+      }
     }
     return word;
   }
+  /* L-3R2 settle release: after any status read settles,
+   * promote the pending candidate if nothing newer is
+   * still in flight and it is still gen-current and past
+   * the noted watermark; a dead candidate (stale gen or
+   * passed by a barrier/newer note) is dropped, never
+   * resurrected. */
+  _releasePendingStatusWord() {
+    const p = this._statusPending;
+    if (!p) return;
+    if (p.seq <= this._statusNotedSeq || this._gen.stale(p.gen)) {
+      this._statusPending = null;
+      return;
+    }
+    for (const s of this._statusInFlight) {
+      if (s > p.seq) return; // a newer read may still note over it
+    }
+    this._statusPending = null;
+    this._vpnWord = p.word;
+    this._statusNotedSeq = p.seq;
+  }
   /* An authoritative direct set (observed disconnected /
-   * daemon gone) is a barrier: advancing the sequence means
-   * no read started before it can note over it afterwards. */
+   * daemon gone) is a barrier: advancing the sequence and
+   * the noted watermark means no read started before it
+   * can note (or be settle-released) over it afterwards. */
   _setVpnWord(word) {
     this._statusSeq++;
+    this._statusNotedSeq = this._statusSeq;
+    this._statusPending = null;
     this._vpnWord = word;
   }
   /* One status read through the REAL parser (D-1), with the
-   * L-3R gen/sequence capture taken before the call. */
+   * L-3R gen/sequence capture taken before the call. The
+   * read registers in the in-flight set before the call
+   * and leaves it on EVERY settle (success, wordless,
+   * failure — a hung read settles when the manager cap
+   * rejects it), releasing any pending older word the
+   * settle unblocks. Failure still throws to the caller. */
   async _statusRead() {
     const gen = this._gen.capture();
     const seq = ++this._statusSeq;
-    const st = await this.call('GET', '/vpn/status');
-    const word = lanternStatusWord(st);
-    this._noteStatusWord(word, gen, seq);
-    return { st, word };
+    this._statusInFlight.add(seq);
+    try {
+      const st = await this.call('GET', '/vpn/status');
+      const word = lanternStatusWord(st);
+      this._statusInFlight.delete(seq);
+      this._noteStatusWord(word, gen, seq);
+      this._releasePendingStatusWord();
+      return { st, word };
+    } catch (e) {
+      this._statusInFlight.delete(seq);
+      this._releasePendingStatusWord();
+      throw e;
+    }
   }
   async _statusWord() {
     const { word } = await this._statusRead();
