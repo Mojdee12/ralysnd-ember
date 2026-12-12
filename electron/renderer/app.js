@@ -4168,13 +4168,30 @@ function mozillaPrepareTracked(opts) {
   p.then(settle, settle);
   return p;
 }
-let mozillaPendingIntent = null; // {gen, freshTest, pingCodes, chooseCountry, stop}
+let mozillaPendingIntent = null; // {gen, epoch, freshTest, pingCodes, chooseCountry, stop}
 let mozillaLatestPaintRows = null;
 let mozillaChosenWriteGen = 0;
+/* BUILD 2066 HA (L-2R2): intent epoch. A carried stale-handler
+ * intent is OLDER than any direct action the user takes on the
+ * live panel afterwards, but the paint decision consumes it
+ * after an awaited status read — a direct choose/Test/Ping/
+ * Stop landing in that window used to be overwritten by the
+ * older carried intent (choose DE re-applied after direct NL;
+ * a direct Stop resurrected into the carried freshTest). Every
+ * direct live-panel action bumps this epoch; an intent is
+ * stamped with the epoch at recording and is honoured only
+ * while the epoch is unchanged. Stale-handler recording itself
+ * never bumps (it IS the intent), decision-started runs never
+ * bump (they apply the intent/auto decision), and a header
+ * freshTest repaint never bumps (GA lock: a carried stop is
+ * newer intent than the measurement that repaint was started
+ * for). */
+let mozillaIntentEpoch = 0;
 function mozillaIntentForCurrentPaint() {
-  if (!mozillaPendingIntent || mozillaPendingIntent.gen !== mozillaLocationsPaintGen) {
+  if (!mozillaPendingIntent || mozillaPendingIntent.gen !== mozillaLocationsPaintGen ||
+      mozillaPendingIntent.epoch !== mozillaIntentEpoch) {
     mozillaPendingIntent = {
-      gen: mozillaLocationsPaintGen, freshTest: false,
+      gen: mozillaLocationsPaintGen, epoch: mozillaIntentEpoch, freshTest: false,
       pingCodes: null, chooseCountry: undefined, stop: false,
     };
   }
@@ -4184,6 +4201,10 @@ function takeMozillaIntent(paintGen) {
   if (!mozillaPendingIntent || mozillaPendingIntent.gen !== paintGen) return null;
   const intent = mozillaPendingIntent;
   mozillaPendingIntent = null;
+  /* L-2R2: a direct action after this intent was recorded
+   * superseded it — drop it whole, never apply the older
+   * choice/measurement/stop over the newer direct one. */
+  if (intent.epoch !== mozillaIntentEpoch) return null;
   return intent;
 }
 function setMozillaPanelSigningOut(panel, disabled) {
@@ -4243,15 +4264,26 @@ async function paintMozillaLocations(opts) {
    * it: a carried stop wins over a retry's freshTest, so no
    * interleaving can resurrect a measurement past a Stop. */
   setMozillaPanelSigningOut(panel, false);
-  mozillaPendingIntent = (opts && opts.intent)
+  /* BUILD 2066 HA (L-2R2): an intent a direct action has
+   * superseded (epoch moved since recording) is dropped at
+   * carry/merge too, and a surviving intent keeps its ORIGINAL
+   * epoch — re-stamping it here would resurrect it past a
+   * direct action taken before this repaint. */
+  if (mozillaPendingIntent && mozillaPendingIntent.epoch !== mozillaIntentEpoch) {
+    mozillaPendingIntent = null;
+  }
+  const retryIntent = (opts && opts.intent && opts.intent.epoch === mozillaIntentEpoch)
+    ? opts.intent : null;
+  mozillaPendingIntent = retryIntent
     ? {
         gen: paintGen,
-        freshTest: !!(opts.intent.freshTest || (mozillaPendingIntent && mozillaPendingIntent.freshTest)),
-        pingCodes: (mozillaPendingIntent && mozillaPendingIntent.pingCodes) || opts.intent.pingCodes || null,
+        epoch: mozillaIntentEpoch,
+        freshTest: !!(retryIntent.freshTest || (mozillaPendingIntent && mozillaPendingIntent.freshTest)),
+        pingCodes: (mozillaPendingIntent && mozillaPendingIntent.pingCodes) || retryIntent.pingCodes || null,
         chooseCountry: mozillaPendingIntent && mozillaPendingIntent.chooseCountry !== undefined
-          ? mozillaPendingIntent.chooseCountry : opts.intent.chooseCountry,
-        stop: !!(opts.intent.stop || (mozillaPendingIntent && mozillaPendingIntent.stop)),
-        retried: !!(opts.intent.retried || (mozillaPendingIntent && mozillaPendingIntent.retried)),
+          ? mozillaPendingIntent.chooseCountry : retryIntent.chooseCountry,
+        stop: !!(retryIntent.stop || (mozillaPendingIntent && mozillaPendingIntent.stop)),
+        retried: !!(retryIntent.retried || (mozillaPendingIntent && mozillaPendingIntent.retried)),
       }
     : mozillaPendingIntent
       ? { ...mozillaPendingIntent, gen: paintGen }
@@ -4366,7 +4398,7 @@ async function paintMozillaLocations(opts) {
       throw new Error('Ping cancelled.');
     }
   };
-  const runPing = async (codes, fresh, auto) => {
+  const runPing = async (codes, fresh, auto, direct) => {
     /* BUILD 2066 FB (M-1): no ping may start while the account
      * delete is in flight, from any closure. */
     if (mozillaSigningOut) return;
@@ -4386,6 +4418,13 @@ async function paintMozillaLocations(opts) {
       }
       return;
     }
+    /* BUILD 2066 HA (L-2R2): a DIRECT Test/per-row Ping on the
+     * live panel is newer intent than any carried stale-handler
+     * intent — bump the epoch so the paint decision (still
+     * awaiting its status read) drops the carried intent whole
+     * instead of applying it after this run. Decision-started
+     * runs pass no direct flag and never bump. */
+    if (direct) mozillaIntentEpoch++;
     /* Moz-4: a superseding run (per-row Ping during an all-run)
      * aborts the previous stream for real, freeing core pingMu
      * instead of queueing behind a run nobody wants. */
@@ -4484,6 +4523,11 @@ async function paintMozillaLocations(opts) {
       if (mozillaLatestPaintRows) mozillaLatestPaintRows();
       return;
     }
+    /* BUILD 2066 HA (L-2R2): a DIRECT Stop on the live panel
+     * supersedes any carried intent — the decision must not
+     * resurrect the carried freshTest/pingCodes after it, nor
+     * paint a carried stop summary over a later direct run. */
+    mozillaIntentEpoch++;
     /* Moz-4: Stop aborts the stream (renderer → host close →
      * driver cancel → core ctx), it does not merely hide the
      * run while the core measures on. A donor prepare already
@@ -4508,6 +4552,15 @@ async function paintMozillaLocations(opts) {
       mozillaIntentForCurrentPaint().chooseCountry = country;
       return Promise.resolve();
     }
+    /* BUILD 2066 HA (L-2R2): a DIRECT row tap on the live panel
+     * is the newest choice — bump the epoch BEFORE the busy /
+     * already-chosen early returns (the tap is user intent even
+     * when it issues no save), so a carried older choice can
+     * never be applied after it at the paint decision. The
+     * decision's own apply of a carried choice also lands here,
+     * after takeMozillaIntent consumed it, so the bump then
+     * invalidates nothing pending. */
+    mozillaIntentEpoch++;
     if (mozillaChooseBusy !== null) return Promise.resolve();
     if (mozillaChosenCountry !== null && mozillaChosenCountry !== undefined &&
         String(mozillaChosenCountry).toLowerCase() === String(country).toLowerCase()) return Promise.resolve();
@@ -4564,13 +4617,13 @@ async function paintMozillaLocations(opts) {
     if (testBtn) testBtn.onclick = () => {
       if (mozillaSigningOut) return;
       if (buttonWasStop) { stopPing(); return; }
-      runPing(current.map(l => l.code).filter(Boolean), true)
+      runPing(current.map(l => l.code).filter(Boolean), true, false, true)
         .catch(e => { paintMozillaError(e); showSvcError(e); });
     };
     panel.querySelectorAll('.mozilla-ping-one').forEach(chip => {
       chip.onclick = ev => {
         if (ev && typeof ev.stopPropagation === 'function') ev.stopPropagation();
-        runPing([chip.dataset.code].filter(Boolean), true)
+        runPing([chip.dataset.code].filter(Boolean), true, false, true)
           .catch(e => { paintMozillaError(e); showSvcError(e); });
       };
     });
@@ -4657,6 +4710,10 @@ async function paintMozillaLocations(opts) {
      * honestly), but not when known signed out. */
     let noAccounts = false;
     let accountKnown = false;
+    /* BUILD 2066 HA (L-2R2): rows are live from here; capture
+     * the intent epoch before the decision read so a direct
+     * action landing during it is visible at the decision. */
+    const epochAtDecision = mozillaIntentEpoch;
     try {
       const st = await CTRLS.mozilla.guardianStatus();
       const counts = (st && st.accounts) || {};
@@ -4674,7 +4731,18 @@ async function paintMozillaLocations(opts) {
      * sign-in/core errors honestly. A preserved choice applies
      * only if its row still exists in the fresh list. */
     const intent = takeMozillaIntent(paintGen);
-    if (intent && intent.stop) {
+    /* BUILD 2066 HA (L-2R2): a direct action during the
+     * decision read already decided what happens next (its own
+     * run, its Stop, its choice) — this paint's decision must
+     * not start anything on top of it. takeMozillaIntent has
+     * already dropped the superseded carried intent; without
+     * this guard the auto/freshTest fallthrough below would
+     * still resurrect a measurement past a direct Stop (or
+     * supersede a direct Test) whenever figures are stale. */
+    const directActedDuringDecision = mozillaIntentEpoch !== epochAtDecision;
+    if (directActedDuringDecision) {
+      /* direct action owns the panel; start nothing */
+    } else if (intent && intent.stop) {
       summaryText = 'Stopped — no new measurement was started.';
       paintRows();
     } else if (intent && intent.pingCodes) {
@@ -4699,9 +4767,15 @@ async function paintMozillaLocations(opts) {
       if (rowExists && mozillaChooseBusy !== null && mozillaChooseFlight) {
         /* A save issued before the stale tap is still landing:
          * apply the preserved choice after it settles, only if
-         * this paint is still live and no sign-out began. */
+         * this paint is still live and no sign-out began.
+         * BUILD 2066 HA (L-2R2): and only if no direct action
+         * superseded it meanwhile — a direct tap during the
+         * wait (busy-refused or not) bumps the epoch, and the
+         * older carried choice must not land after it. */
+        const epochAtDefer = mozillaIntentEpoch;
         mozillaChooseFlight.catch(() => {}).then(() => {
-          if (paintCurrent() && !mozillaSigningOut) choose(country);
+          if (paintCurrent() && !mozillaSigningOut &&
+              mozillaIntentEpoch === epochAtDefer) choose(country);
         });
       } else if (rowExists) choose(country);
     }
@@ -4737,6 +4811,33 @@ async function mozillaDashboardLink() {
   const opened = await openExternalUrl(url);
   if (!opened) throw new Error('The dashboard link could not be opened in your browser.');
   showSvcNote('Core web dashboard opened (diagnostics) — the link works once and expires in 15 minutes. Sign-in and locations live in the app.');
+}
+/* BUILD 2066 HA (M-1R2): a completed sign-out retires Mozilla
+ * auto-reconnect. GA guarded scheduling/firing only while the
+ * delete was in flight; a timer scheduled before sign-out
+ * whose delay outlived the delete fired after the flag
+ * cleared and re-dialled against the deleted account, and a
+ * Failed word after completion scheduled a fresh re-dial
+ * because wasLive was still set. Cancel the pending timer
+ * (only Mozilla's — the single timer may belong to another
+ * engine), clear wasLive so no later Failed word schedules,
+ * and mark user-stopped so any already-queued callback drops.
+ * A later sign-in + connect re-arms wasLive on its Connected
+ * word and clears user-stopped at connect start, as before.
+ * autoReconnectState/WasLive/userStoppedEngine are declared
+ * with the reconnect policy below; this runs only from a
+ * sign-out handler, long after that declaration executed. */
+function mozillaRetireAutoReconnect() {
+  if (autoReconnectState.engine === 'mozilla') {
+    if (autoReconnectState.timer) {
+      clearTimeout(autoReconnectState.timer);
+      autoReconnectState.timer = null;
+    }
+    autoReconnectState.attempts = 0;
+    autoReconnectState.engine = null;
+  }
+  delete autoReconnectWasLive.mozilla;
+  userStoppedEngine.mozilla = true;
 }
 /* Mozilla sign-out (BUILD 2048G): the core's account-delete
  * (DELETE /api/accounts/{id}, mozilla-flow-contract §5) is the
@@ -4798,6 +4899,12 @@ async function mozillaSignOut() {
        * no new choose can issue behind the flag. */
       if (mozillaChooseFlight) await mozillaChooseFlight.catch(() => {});
       removed = await CTRLS.mozilla.signOut();
+      /* BUILD 2066 HA (M-1R2): the delete completed — retire
+       * auto-reconnect NOW, before the flag clears and any
+       * pending timer can fire into the signed-out state.
+       * A failed delete never reaches here, so its reconnect
+       * state stays exactly as it was. */
+      mozillaRetireAutoReconnect();
     } catch (e) {
       /* The ping was cancelled for a sign-out that did not
        * happen — repaint so the panel (Test delay label,

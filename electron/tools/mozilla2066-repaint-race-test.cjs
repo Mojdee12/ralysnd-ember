@@ -31,6 +31,13 @@
  * sign-in/prepare/connect is in flight — first-started-wins)
  * and L-2R (pending intent carried across a superseding
  * repaint, consumed once at the decision).
+ *
+ * BUILD 2066 HA extends it with round-3 L-2R2 (intent epoch:
+ * a direct live-panel choose/Test/Ping/Stop during the paint
+ * decision read invalidates the older carried intent, and the
+ * decision starts nothing on top of the direct action) and
+ * M-1R2 (sign-out completion cancels the pending
+ * auto-reconnect timer and clears wasLive).
  */
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -103,12 +110,31 @@ ok((app.match(/CTRLS\.mozilla\.prepareIfNeeded\(/g) || []).length === 1 &&
    /function mozillaPrepareTracked\(opts\)/.test(region) &&
    (app.match(/mozillaPrepareTracked\(/g) || []).length >= 4,
   'M-1R: every app.js prepare goes through the tracked wrapper (one direct call, inside it)');
-ok(/mozillaPendingIntent = \(opts && opts\.intent\)[\s\S]{0,700}: mozillaPendingIntent\s*\n\s*\? \{ \.\.\.mozillaPendingIntent, gen: paintGen \}/.test(region),
+ok(/mozillaPendingIntent = retryIntent[\s\S]{0,700}: mozillaPendingIntent\s*\n\s*\? \{ \.\.\.mozillaPendingIntent, gen: paintGen \}/.test(region),
   'L-2R: pending intent carried across a superseding repaint, re-keyed to the new gen');
-ok(/stop: !!\(opts\.intent\.stop \|\| \(mozillaPendingIntent && mozillaPendingIntent\.stop\)\)/.test(region),
+ok(/stop: !!\(retryIntent\.stop \|\| \(mozillaPendingIntent && mozillaPendingIntent\.stop\)\)/.test(region),
   'L-2R: explicit retry intent merges with carried intent, stop wins');
 ok(/mozillaPendingIntent = null;\s*\n\s*await paintMozillaAccount\(\);/.test(app),
   'L-2R bound: sign-in settle clears pre-sign-in intent (account context changed)');
+
+// --- BUILD 2066 HA source locks (L-2R2 / M-1R2) ---
+ok(/let mozillaIntentEpoch = 0;/.test(region) &&
+   /epoch: mozillaIntentEpoch, freshTest: false/.test(region) &&
+   /if \(intent\.epoch !== mozillaIntentEpoch\) return null;/.test(region),
+  'L-2R2: intent stamped with the epoch at recording, dropped at take if a direct action moved it');
+ok(/if \(direct\) mozillaIntentEpoch\+\+;/.test(region) &&
+   (region.match(/mozillaIntentEpoch\+\+;/g) || []).length === 3 &&
+   /runPing\(current\.map\(l => l\.code\)\.filter\(Boolean\), true, false, true\)/.test(region) &&
+   /runPing\(\[chip\.dataset\.code\]\.filter\(Boolean\), true, false, true\)/.test(region),
+  'L-2R2: direct Test/Ping (direct flag), Stop and choose each bump the intent epoch; stale/decision runs do not');
+ok(/const epochAtDecision = mozillaIntentEpoch;[\s\S]{0,1600}const directActedDuringDecision = mozillaIntentEpoch !== epochAtDecision;/.test(region),
+  'L-2R2: paint decision captures the epoch before its status read and detects a direct action during it');
+ok(/mozillaIntentEpoch === epochAtDefer\) choose\(country\);/.test(region),
+  'L-2R2: deferred carried choice rechecks the epoch after the earlier save settles');
+ok(/function mozillaRetireAutoReconnect\(\) \{[\s\S]{0,700}clearTimeout\(autoReconnectState\.timer\);[\s\S]{0,400}delete autoReconnectWasLive\.mozilla;[\s\S]{0,120}userStoppedEngine\.mozilla = true;/.test(region),
+  'M-1R2: retire cancels the pending timer, clears wasLive and marks user-stopped');
+ok(/removed = await CTRLS\.mozilla\.signOut\(\);[\s\S]{0,400}mozillaRetireAutoReconnect\(\);\s*\n\s*\} catch \(e\) \{/.test(region),
+  'M-1R2: retire runs on sign-out completion (delete resolved), never on the failure path');
 
 // --- behavioural harness ---
 function makeHarness(src) {
@@ -211,6 +237,13 @@ function makeHarness(src) {
      * region in app.js; the sandbox global stands in for it. */
     mozillaSignInFlight: null,
     refreshConnectBar: () => { state.refreshBarCalls++; },
+    /* BUILD 2066 HA (M-1R2): reconnect policy state lives
+     * outside the extracted region in app.js; sandbox globals
+     * stand in, shared by reference so tests can arm/inspect
+     * the pending timer the sign-out completion must retire. */
+    autoReconnectState: { timer: null, attempts: 0, engine: null },
+    autoReconnectWasLive: {},
+    userStoppedEngine: {},
   };
   vm.createContext(sandbox);
   const api = vm.runInContext(src +
@@ -1079,6 +1112,213 @@ async function pingInFlight(src) {
     ok(h.st.toggleCalls === 1, 'M-1R: normal auto-reconnect still fires');
   }
 
+  // ===== BUILD 2066 HA: L-2R2 direct action beats carried intent =====
+  /* Rows painted, decision status read still in flight: the
+   * window round 3 probe-proved. Setup per scenario: stale tap
+   * during repaint A's fetch records the carried intent, repaint
+   * B paints rows, B's guardianStatus decision read is deferred,
+   * a direct action lands on B's live panel, then the decision
+   * read resolves. */
+  async function decisionWindow(src, staleTap) {
+    const h = await freshList(src);
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleTap(h); // carried intent, keyed to A, carried into B
+    const fetchB = deferred();
+    const decision = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    h.state.guardianQueue.push(() => decision.promise);
+    const repaintB = h.paintMozillaLocations();
+    return { h, fetchA, repaintA, fetchB, decision, repaintB };
+  }
+  const settleWindow = async w => {
+    w.decision.resolve(w.h.account);
+    await w.repaintB;
+    await flush();
+    w.fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await w.repaintA;
+    await flush();
+  };
+  { // carried choose DE vs direct choose NL -> NL only
+    const w = await decisionWindow(region, h => h.deRow.onclick());
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush(); // B rows live, decision read pending
+    w.h.nlRow.onclick(); // direct NL
+    await flush();
+    assert.deepStrictEqual(w.h.state.setLocationCalls, ['NL']);
+    await settleWindow(w);
+    assert.deepStrictEqual(w.h.state.setLocationCalls, ['NL']);
+    ok(true, 'L-2R2: direct NL choice is not overwritten by carried DE at the decision');
+  }
+  { // carried choose DE, no direct action -> still applies (epoch unchanged)
+    const w = await decisionWindow(region, h => h.deRow.onclick());
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    await settleWindow(w);
+    assert.deepStrictEqual(w.h.state.setLocationCalls, ['DE']);
+    ok(true, 'L-2R2: carried choice still applies when no direct action intervenes');
+  }
+  { // carried freshTest vs direct Test then direct Stop -> no resurrection
+    const w = await decisionWindow(region, h => h.testBtn.onclick());
+    w.h.state.guardianQueue.push(w.h.account); // direct run's ping gate
+    w.fetchB.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')])); // stale figures
+    await flush();
+    w.h.testBtn.onclick(); // direct Test
+    await flush();
+    ok(w.h.state.pingCalls.length === 1, 'L-2R2 setup: direct Test started one run');
+    w.h.testBtn.onclick(); // direct Stop (button rewired as Stop)
+    await flush();
+    ok(w.h.state.pingCalls[0].opts.signal.aborted === true, 'L-2R2 setup: direct Stop aborted the run');
+    await settleWindow(w);
+    ok(w.h.state.pingCalls.length === 1,
+      'L-2R2: carried freshTest + stale auto fallthrough do not resurrect past direct Stop');
+  }
+  { // carried stop vs direct Test -> run lives, no Stopped summary over it
+    const h = await pingInFlight(); // auto run 1, figures stale
+    const staleStop = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleStop(); // carried stop
+    const fetchB = deferred();
+    const decision = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    h.state.guardianQueue.push(() => decision.promise, h.account); // decision, then gate
+    const repaintB = h.paintMozillaLocations();
+    fetchB.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')]));
+    await flush();
+    h.testBtn.onclick(); // direct Test on B's live panel
+    await flush();
+    ok(h.state.pingCalls.length === 2, 'L-2R2 setup: direct Test started a run in the decision window');
+    decision.resolve(h.account);
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 2 && h.state.pingCalls[1].opts.signal.aborted === false &&
+       !h.panel.innerHTML.includes('Stopped — no new measurement was started.'),
+      'L-2R2: carried stop does not paint Stopped over / kill the newer direct Test');
+    fetchA.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')]));
+    await repaintA;
+    await flush();
+  }
+  { // carried per-row pingCodes vs direct choose -> no measurement
+    const w = await decisionWindow(region, h => h.chip.onclick({ stopPropagation() {} }));
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    w.h.nlRow.onclick(); // direct choose
+    await flush();
+    await settleWindow(w);
+    ok(w.h.state.pingCalls.length === 0 &&
+       JSON.stringify(w.h.state.setLocationCalls) === '["NL"]',
+      'L-2R2: carried pingCodes dropped after a direct choose, choice stands');
+  }
+  { // deferred carried choice vs direct tap while the earlier save lands
+    const run = async directTap => {
+      const h = await freshList();
+      const save = deferred();
+      h.state.setLocationImpl = () => save.promise;
+      h.nlRow.onclick(); // direct NL save in flight (busy)
+      await flush();
+      const fetchA = deferred();
+      h.state.locationsQueue.push(() => fetchA.promise);
+      const repaintA = h.paintMozillaLocations();
+      h.deRow.onclick(); // stale tap: carried DE
+      const fetchB = deferred();
+      const decision = deferred();
+      h.state.locationsQueue.push(() => fetchB.promise);
+      h.state.guardianQueue.push(() => decision.promise);
+      const repaintB = h.paintMozillaLocations();
+      fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+      await flush();
+      decision.resolve(h.account);
+      await repaintB;
+      await flush(); // carried DE deferred behind the NL save
+      if (directTap) h.nlRow.onclick(); // direct tap during the wait (busy-refused, still intent)
+      save.resolve();
+      await flush();
+      fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+      await repaintA;
+      await flush();
+      return h.state.setLocationCalls;
+    };
+    assert.deepStrictEqual(await run(false), ['NL', 'DE']);
+    ok(true, 'L-2R2: deferred carried choice applies after the save when nothing intervenes');
+    assert.deepStrictEqual(await run(true), ['NL']);
+    ok(true, 'L-2R2: direct tap during the deferred wait invalidates the carried choice');
+  }
+
+  // ===== BUILD 2066 HA: M-1R2 sign-out completion retires reconnect =====
+  /* Real reconnect policy evaluated in the panel harness context
+   * so its timer/wasLive are the very state sign-out retires. */
+  function combinedReconnect(h, src) {
+    const st = { timerFn: null, toggleCalls: 0 };
+    h.sandbox.setTimeout = fn => { st.timerFn = fn; return 42; };
+    h.sandbox.clearTimeout = () => { st.timerFn = null; };
+    h.sandbox.settingGet = k => (k === 'autoReconnect' ? true : k === 'reconnectAttempts' ? 3 : 10);
+    h.sandbox.ENGINE_LABEL = { mozilla: 'Mozilla' };
+    h.sandbox.toggleConnect = async () => { st.toggleCalls++; };
+    const rec = vm.runInContext((src || reconnectSrc) +
+      '\n;({ autoReconnectOnWord, autoReconnectState, autoReconnectWasLive, userStoppedEngine });',
+      h.sandbox);
+    return { rec, st };
+  }
+  {
+    const h = await freshList();
+    const { rec, st } = combinedReconnect(h);
+    rec.autoReconnectWasLive.mozilla = true;
+    h.sandbox.engineState.set('mozilla', 'Failed');
+    rec.autoReconnectOnWord('mozilla', 'Failed'); // timer scheduled, delay outlives delete
+    ok(typeof st.timerFn === 'function' && rec.autoReconnectState.engine === 'mozilla',
+      'M-1R2 setup: auto-reconnect timer pending before sign-out');
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(st.timerFn === null && rec.autoReconnectState.timer === null &&
+       rec.autoReconnectState.engine === null && rec.autoReconnectState.attempts === 0,
+      'M-1R2: sign-out completion cancels the pending Mozilla reconnect timer');
+    ok(rec.autoReconnectWasLive.mozilla === undefined && rec.userStoppedEngine.mozilla === true,
+      'M-1R2: sign-out completion clears wasLive and marks user-stopped');
+    rec.autoReconnectOnWord('mozilla', 'Failed'); // Failed word after completion
+    ok(st.timerFn === null && st.toggleCalls === 0,
+      'M-1R2: Failed word after sign-out schedules no re-dial vs the deleted account');
+  }
+  {
+    /* Another engine's pending timer is not Mozilla's to cancel. */
+    const h = await freshList();
+    const { rec, st } = combinedReconnect(h);
+    rec.autoReconnectWasLive.mozilla = true;
+    rec.autoReconnectState.timer = 42;
+    rec.autoReconnectState.engine = 'lantern';
+    rec.autoReconnectState.attempts = 1;
+    st.timerFn = () => {};
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(rec.autoReconnectState.timer === 42 && rec.autoReconnectState.engine === 'lantern' &&
+       typeof st.timerFn === 'function',
+      'M-1R2: sign-out leaves another engine\'s pending timer untouched');
+    ok(rec.autoReconnectWasLive.mozilla === undefined,
+      'M-1R2: wasLive still cleared when the timer belongs to another engine');
+  }
+  {
+    /* Failed sign-out: reconnect state exactly as it was. */
+    const h = await freshList();
+    const { rec, st } = combinedReconnect(h);
+    rec.autoReconnectWasLive.mozilla = true;
+    h.sandbox.engineState.set('mozilla', 'Failed');
+    rec.autoReconnectOnWord('mozilla', 'Failed');
+    h.state.signOutImpl = async () => { throw new Error('delete failed'); };
+    h.state.locationsQueue.push(listOf(
+      [loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await assert.rejects(h.mozillaSignOut(), /delete failed/);
+    await flush();
+    ok(typeof st.timerFn === 'function' && rec.autoReconnectWasLive.mozilla === true &&
+       !rec.userStoppedEngine.mozilla,
+      'M-1R2: failed sign-out leaves timer + wasLive untouched (account still exists)');
+  }
+
   // ===== Negative controls: removing each guard must fail =====
   const mutate = (src, from, to, label) => {
     assert.ok(src.includes(from), 'mutation anchor present: ' + label);
@@ -1351,6 +1591,106 @@ async function pingInFlight(src) {
     await flush();
     ok(h.st.toggleCalls === 1,
       'NEGATIVE CONTROL M-1R: without timer guard, reconnect fires during delete (lock detects it)');
+  }
+
+  { // L-2R2 epoch take-check removed -> carried DE overwrites direct NL
+    const mut = mutate(region, 'if (intent.epoch !== mozillaIntentEpoch) return null;',
+      '', 'L-2R2 epoch take-check');
+    const w = await decisionWindow(mut, h => h.deRow.onclick());
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    w.h.nlRow.onclick();
+    await flush();
+    await settleWindow(w);
+    assert.deepStrictEqual(w.h.state.setLocationCalls, ['NL', 'DE']);
+    ok(true, 'NEGATIVE CONTROL L-2R2: without epoch take-check, carried DE overwrites direct NL (lock detects it)');
+  }
+  { // L-2R2 direct choose bump removed -> same overwrite
+    const mut = mutate(region, 'mozillaIntentEpoch++;\n    if (mozillaChooseBusy !== null)',
+      'if (mozillaChooseBusy !== null)', 'L-2R2 choose bump');
+    const w = await decisionWindow(mut, h => h.deRow.onclick());
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    w.h.nlRow.onclick();
+    await flush();
+    await settleWindow(w);
+    assert.deepStrictEqual(w.h.state.setLocationCalls, ['NL', 'DE']);
+    ok(true, 'NEGATIVE CONTROL L-2R2: without choose epoch bump, carried DE overwrites direct NL (lock detects it)');
+  }
+  { // L-2R2 direct Test bump removed -> carried freshTest supersedes direct run
+    const mut = mutate(region, 'if (direct) mozillaIntentEpoch++;', '',
+      'L-2R2 direct Test bump');
+    const w = await decisionWindow(mut, h => h.testBtn.onclick());
+    w.h.state.guardianQueue.push(w.h.account, w.h.account); // direct gate, carried gate
+    w.fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    w.h.testBtn.onclick(); // direct Test, no epoch bump in the mutant
+    await flush();
+    await settleWindow(w);
+    ok(w.h.state.pingCalls.length === 2 && w.h.state.pingCalls[0].opts.signal.aborted === true,
+      'NEGATIVE CONTROL L-2R2: without direct Test bump, carried freshTest supersedes the direct run (lock detects it)');
+  }
+  { // L-2R2 decision-skip removed -> auto fallthrough resurrects past direct Stop
+    const mut = mutate(region,
+      'const directActedDuringDecision = mozillaIntentEpoch !== epochAtDecision;',
+      'const directActedDuringDecision = false;', 'L-2R2 decision skip');
+    const w = await decisionWindow(mut, h => h.testBtn.onclick());
+    w.h.state.guardianQueue.push(w.h.account, w.h.account); // direct gate, auto gate
+    w.fetchB.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')])); // stale
+    await flush();
+    w.h.testBtn.onclick(); // direct Test
+    await flush();
+    w.h.testBtn.onclick(); // direct Stop
+    await flush();
+    await settleWindow(w);
+    ok(w.h.state.pingCalls.length === 2,
+      'NEGATIVE CONTROL L-2R2: without decision skip, auto fallthrough resurrects past direct Stop (lock detects it)');
+  }
+  { // L-2R2 deferred epoch recheck removed -> carried DE lands after direct tap
+    const mut = mutate(region, 'mozillaIntentEpoch === epochAtDefer', 'true',
+      'L-2R2 deferred recheck');
+    const h = await freshList(mut);
+    const save = deferred();
+    h.state.setLocationImpl = () => save.promise;
+    h.nlRow.onclick();
+    await flush();
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    h.deRow.onclick();
+    const fetchB = deferred();
+    const decision = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    h.state.guardianQueue.push(() => decision.promise);
+    const repaintB = h.paintMozillaLocations();
+    fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await flush();
+    decision.resolve(h.account);
+    await repaintB;
+    await flush();
+    h.nlRow.onclick(); // direct tap during the deferred wait
+    save.resolve();
+    await flush();
+    assert.deepStrictEqual(h.state.setLocationCalls, ['NL', 'DE']);
+    ok(true, 'NEGATIVE CONTROL L-2R2: without deferred recheck, carried DE lands after the direct tap (lock detects it)');
+    fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintA;
+    await flush();
+  }
+  { // M-1R2 retire call removed -> timer survives completed sign-out
+    const mut = mutate(region, '      mozillaRetireAutoReconnect();\n', '',
+      'M-1R2 retire call');
+    const h = await freshList(mut);
+    const { rec, st } = combinedReconnect(h);
+    rec.autoReconnectWasLive.mozilla = true;
+    h.sandbox.engineState.set('mozilla', 'Failed');
+    rec.autoReconnectOnWord('mozilla', 'Failed');
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(typeof st.timerFn === 'function' && rec.autoReconnectWasLive.mozilla === true,
+      'NEGATIVE CONTROL M-1R2: without retire, timer + wasLive survive sign-out and re-dial (lock detects it)');
   }
 
   console.log('\nALL', n, 'CHECKS PASS');
