@@ -1495,7 +1495,11 @@ function loadSubs(stub) {
       ctx.__vault['cred:stray'] = '{"uuid":"s1"}';
       await vm.runInContext('(async () => sweepOrphanVaultCredentials())()', ctx);
       check('FIX C-2 sweep deletes orphan cred:* keys, keeps live ones', !ctx.__vault['cred:stray'] && !!ctx.__vault['cred:live'], Object.keys(ctx.__vault).join(','));
-      check('FIX C-2 sync path deletes dropped profiles (source pin)', /const dropped = oldProfiles\.filter\(\(p\) => p\.subId\);[\s\S]{0,1500}deleteManyProfileCredentials\(dropped\.map/.test(appSrc));
+      /* ADV15-1: the drop set is no longer every old subId
+       * profile (that destroyed store-only + failed-fetch
+       * survivors) — it is old subId profiles whose id is
+       * no longer live after the persist. */
+      check('FIX C-2 sync path deletes dropped profiles (source pin)', /const droppedIds = \[\.\.\.new Set\(oldProfiles[\s\S]{0,200}\.filter\(\(p\) => p\.subId && !liveIds\.has\(p\.id\)\)[\s\S]{0,200}deleteManyProfileCredentials\(droppedIds\)/.test(appSrc));
     }
     // C-1 subscriptions: URL kept inline when the vault fails.
     {

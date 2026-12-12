@@ -779,7 +779,25 @@ async function syncSubsProfilesToStore() {
   const selBefore = selectedProfile();
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
   const oldProfiles = store.profiles || [];
-  const keep = oldProfiles.filter((p) => !p.subId);
+  /* ADV15-1: the registry holds only built-ins + legacy
+   * localStorage subs — a subscription imported through
+   * the app's own door is store-only (record + profiles,
+   * never a registry entry), so this sync has no fresh
+   * members for it and must preserve its profiles
+   * verbatim. Keeping only !subId + registry members
+   * made manual Update-all deterministically destroy
+   * every imported subscription's profiles, and the
+   * bulk delete below took their vault credentials too.
+   * Store-only = a store record exists and no registry
+   * entry does; a subId with neither is an orphan and
+   * still drops, and a registry sub's old members still
+   * drop in favour of its fresh/hydrated members. */
+  const registrySubs = S.allSubscriptions() || [];
+  const registryIds = new Set(registrySubs.map((s) => s && s.id));
+  const storeSubIds = new Set((store.subscriptions || [])
+    .filter(Boolean).map((x) => x.id));
+  const keep = oldProfiles.filter((p) => !p.subId ||
+    (storeSubIds.has(p.subId) && !registryIds.has(p.subId)));
   /* ADV14-2: a non-built-in registry sub with no store
    * record was Removed (or never adopted) — syncing it
    * re-added profiles + credentials and the quota loop
@@ -788,16 +806,10 @@ async function syncSubsProfilesToStore() {
    * re-reads the store per call: the quota loop runs
    * after awaits, so a Remove during the persist is
    * seen there too. */
-  /* BUILD 2062 FIX (C-2): every re-parse assigns fresh ids, so all
-   * old subscription profiles are dropped here — their vault
-   * entries must go with them, or every Update orphans ~5,215
-   * cred:* entries. Deleted in one bulk call before the persist
-   * (persistProfiles' orphan sweep is the backstop, not the plan). */
-  const dropped = oldProfiles.filter((p) => p.subId);
   const syncableSub = (sub) => !!sub.builtin ||
     (store.subscriptions || []).some(x => x && x.id === sub.id);
   let added = 0;
-  for (const sub of S.allSubscriptions()) {
+  for (const sub of registrySubs) {
     if (!syncableSub(sub)) continue;
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
     for (const p of fresh) keep.push(p);
@@ -816,9 +828,29 @@ async function syncSubsProfilesToStore() {
   if (reselected) await storeSet('selectedProfileId', store.selectedProfileId);
   /* M-R10: persist FIRST, delete after — a crash between must
    * not leave old profiles on disk with credentials deleted.
-   * Orphaned entries are swept by persistProfiles' backstop. */
+   * Orphaned entries are swept by persistProfiles' backstop.
+   * BUILD 2062 FIX (C-2): a re-parse assigns fresh ids, so the
+   * replaced members' vault entries must go with them, or
+   * every Update orphans ~5,215 cred:* entries — one bulk
+   * call (the sweep is the backstop, not the plan).
+   * ADV15-1: the drop set is computed AFTER the persist
+   * against the CURRENT store, never from every old subId
+   * profile. A failed registry fetch leaves hydrated
+   * same-id members in keep — bulk-deleting their ids
+   * stripped the credentials the persist had just
+   * re-vaulted, leaving them credential-less after
+   * restart — and store-only survivors (above) are live
+   * profiles, not drops. Only an old subId profile whose
+   * id is no longer in the store loses its credential;
+   * the re-read also spares an id re-imported during the
+   * persist await and still collects a survivor removed
+   * in that window. */
   await persistProfiles();
-  if (dropped.length) await deleteManyProfileCredentials(dropped.map((p) => p.id));
+  const liveIds = new Set((store.profiles || []).map((p) => p && p.id));
+  const droppedIds = [...new Set(oldProfiles
+    .filter((p) => p.subId && !liveIds.has(p.id))
+    .map((p) => p.id))];
+  if (droppedIds.length) await deleteManyProfileCredentials(droppedIds);
   /* BUILD 2064 (L-2): persist each fetched quota on its store
    * record — built-ins included (a record is created for a
    * built-in only when its panel actually sent a header, so
