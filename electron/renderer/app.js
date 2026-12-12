@@ -3730,23 +3730,54 @@ async function pingProfileInto(p, el) {
   if (r.ok) { p.ping = r.ms; await persistProfiles(); }
   setTimeout(() => { el.textContent = old; }, 4000);
 }
+/* BUILD 2067 fix ADV7-3 (adversarial round-7 Medium): cycles
+ * are serialized on one chain (the killSwitchCall shape) —
+ * a second tap recomputes from the first tap's landed pick
+ * instead of both computing the same next — and each tap
+ * captures its cycle guard synchronously, before queueing,
+ * so a connect/disconnect landing while it waits or while
+ * its reads hold makes it settle as an honest no-op below
+ * instead of switching the server under the newer session.
+ * The stored chain swallows each link's outcome so one
+ * refused/failed cycle never kills later taps; the tap's
+ * own promise still carries its error to the row's toast. */
+let lanternCycleChain = Promise.resolve();
 async function cycleLanternServer(valEl) {
-  const servers = await CTRLS.lantern.servers();
-  const list = Array.isArray(servers) ? servers : (servers && (servers.servers || servers.data)) || [];
-  if (!list.length) throw new Error('The Lantern daemon returned no servers.');
-  const sel = await CTRLS.lantern.selected().catch(() => null);
-  const curId = sel && (sel.id || sel.serverId);
-  const idx = list.findIndex(s => (s.id || s.serverId) === curId);
-  const next = list[(idx + 1) % list.length];
-  /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
-   * cycle pick is a mutating daemon POST and must be
-   * settlement-tracked like the connect-path pick — issued
-   * directly it landed under a newer session and switched
-   * its server. selectServer registers it, so a reconnect
-   * gates on its settlement. No state guard: tracking is
-   * the fix, and cycling while connected keeps working. */
-  await CTRLS.lantern.selectServer(next.id || next.serverId);
-  if (valEl) valEl.innerHTML = esc(next.name || next.id || 'Selected') + ' <span class="chev">›</span>';
+  const guard = CTRLS.lantern.cycleGuard();
+  const run = async () => {
+    const servers = await CTRLS.lantern.servers();
+    const list = Array.isArray(servers) ? servers : (servers && (servers.servers || servers.data)) || [];
+    if (!list.length) throw new Error('The Lantern daemon returned no servers.');
+    const sel = await CTRLS.lantern.selected().catch(() => null);
+    const curId = sel && (sel.id || sel.serverId);
+    const idx = list.findIndex(s => (s.id || s.serverId) === curId);
+    const next = list[(idx + 1) % list.length];
+    /* ADV7-3 guard at issue: recheck gen+word in the same
+     * synchronous block that issues the tracked POST (no
+     * await between), so the computation above can never
+     * land under a session that started, finished
+     * starting, or was adopted after the tap. A stale tap
+     * issues nothing and paints nothing — the row keeps
+     * showing the session's real server. */
+    if (CTRLS.lantern.cycleGuardStale(guard)) {
+      const e = new Error('Lantern server selection unchanged — Lantern connected, disconnected, or changed state while the server list was loading. Tap again to cycle from the current state.');
+      e.cancelled = true;
+      throw e;
+    }
+    /* BUILD 2067 fix ADV2-2 (adversarial round-2 Medium): the
+     * cycle pick is a mutating daemon POST and must be
+     * settlement-tracked like the connect-path pick — issued
+     * directly it landed under a newer session and switched
+     * its server. selectServer registers it, so a reconnect
+     * gates on its settlement. Cycling while connected
+     * keeps working (ADV7-3 guard above is about the stale
+     * computation, not the Connected word). */
+    await CTRLS.lantern.selectServer(next.id || next.serverId);
+    if (valEl) valEl.innerHTML = esc(next.name || next.id || 'Selected') + ' <span class="chev">›</span>';
+  };
+  const p = lanternCycleChain.then(run, run);
+  lanternCycleChain = p.then(() => {}, () => {});
+  return p;
 }
 function wireChipbtns() {
   document.querySelectorAll('#app .chipbtn').forEach(btn => {
@@ -6081,17 +6112,32 @@ function dpiScanResultText(label, r) {
   return label + ' — fails: ' + (r.error || 'unknown error');
 }
 async function scanDpiStrategies(onLine) {
-  if (BYEDPI.hopOwned) {
-    throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
-  }
+  /* BUILD 2067 fix ADV7-4 (adversarial round-7 Low): claim
+   * the scan on the controller synchronously at entry —
+   * refusing a hop in use (owned OR shared Lab ciadpi) and
+   * a second scan — so a V2Ray hop connect during the scan
+   * refuses honestly instead of adopting the scan's ciadpi
+   * and having the next stopVerified kill it under the
+   * session. Released in the outer finally, after the
+   * restore below, so the hop can never start into a
+   * restore still in flight. */
+  BYEDPI.beginDpiScan();
+  try {
   const wasRunning = BYEDPI.running;
   const prevStrategy = BYEDPI.strategy;
   const results = [];
   dpiScanCancelRequested = false;
   try {
     for (const s of ZAPRET_STRATEGIES) {
-      if (dpiScanCancelRequested) {
-        results.push({ id: s.id, label: s.label, ok: false, error: 'not run — scan cancelled' });
+      /* ADV7-4 belt-and-braces: hop adoption refuses while
+       * the scan flag is held, so a hop in use here means
+       * ownership changed outside that door — stop
+       * marching and never stop/restart ciadpi under it. */
+      if (dpiScanCancelRequested || BYEDPI.hopInUse) {
+        results.push({ id: s.id, label: s.label, ok: false,
+          error: BYEDPI.hopInUse
+            ? 'not run — ciadpi became the V2Ray ByeDPI hop'
+            : 'not run — scan cancelled' });
         if (onLine) onLine(results[results.length - 1], results.slice());
         continue;
       }
@@ -6116,7 +6162,8 @@ async function scanDpiStrategies(onLine) {
       } catch (e) {
         r = { ok: false, error: String(e.message || e) };
       } finally {
-        try { if (BYEDPI.running) await BYEDPI.stopVerified(); } catch { /* verified stop attempted between strategies */ }
+        /* ADV7-4: never stop ciadpi under a hop session. */
+        try { if (BYEDPI.running && !BYEDPI.hopInUse) await BYEDPI.stopVerified(); } catch { /* verified stop attempted between strategies */ }
       }
       const entry = { id: s.id, label: s.label, ...r };
       results.push(entry);
@@ -6124,8 +6171,9 @@ async function scanDpiStrategies(onLine) {
     }
   } finally {
     // Restore the lab's previous state exactly: running strategy
-    // back on, or stopped stays stopped.
-    if (wasRunning && prevStrategy && !BYEDPI.running) {
+    // back on, or stopped stays stopped. ADV7-4: never
+    // restart a strategy under a hop session.
+    if (wasRunning && prevStrategy && !BYEDPI.running && !BYEDPI.hopInUse) {
       try { await BYEDPI.start(prevStrategy); }
       catch (e) {
         if (onLine) onLine(null, results.slice(),
@@ -6134,6 +6182,9 @@ async function scanDpiStrategies(onLine) {
     }
   }
   return results;
+  } finally {
+    BYEDPI.endDpiScan();
+  }
 }
 
 /* ---------- DPI Lab card (task 7) ---------- */
@@ -8659,6 +8710,45 @@ async function closeLanternSession() {
  * local inbound to point at. Boot adoption included:
  * reconcile stamps Connected through engineState. */
 let activeSysproxyServer = null;
+/* BUILD 2067 fix ADV7-1 (adversarial round-7 Medium): this
+ * observer was unserialized. A held set landed after the
+ * disconnect (activeSysproxyServer was assigned only in
+ * .then(), so leaving Connected issued no restore) and left
+ * the Windows system proxy pointing at the dead local SOCKS;
+ * a held restore could land after a reconnect's fresh set
+ * and remove the live session's proxy (same server string).
+ * The kill-switch driver solved this exact class with one
+ * serialized call chain (killSwitchCall) — sysproxy now uses
+ * the same shape: EVERY set/restore (the restore retry
+ * included, as one link) runs on sysproxyChain in issue
+ * order, so a restore can never overtake the set it undoes
+ * and a reconnect set can never be overtaken by the prior
+ * restore. Ownership is assigned at ISSUE, not at settle
+ * (activeSysproxyServer + an id, because the server string
+ * alone cannot tell session A's set from session B's), so
+ * leaving Connected always queues the restore behind a
+ * still-held set. A set link also rechecks the live word at
+ * EXECUTION: superseded before it ran (disconnect/reconnect
+ * while queued behind a restore), it issues nothing — the
+ * restore queued behind it still runs and is a harmless
+ * ours:false no-op. A restore link deliberately does NOT
+ * skip on a Connected word: chain order already puts the
+ * reconnect's set after it, and a TUN-mode reconnect queues
+ * no set at all, so skipping would leave the proxy behind.
+ * Leaves behind: no system proxy after disconnect (the
+ * restore is queued at the first word out of Connected and
+ * lands after any held set); quit is covered host-side
+ * (main.js serializes the helper verbs and tracks the
+ * server from set issue, so the quit settle's restore
+ * queues behind a held set). */
+let activeSysproxyId = 0;
+let sysproxySeq = 0;
+let sysproxyChain = Promise.resolve();
+function sysproxyCall(op) {
+  const run = sysproxyChain.then(op);
+  sysproxyChain = run.then(() => {}, () => {});
+  return run;
+}
 function v2rayLiveSocksPort() {
   try {
     const p = selectedProfileFor('v2ray');
@@ -8672,11 +8762,34 @@ function sysproxyOnWord(eng, word) {
   if (isConnectedWord(word)) {
     if (settingGet('tunMode') === false && !activeSysproxyServer) {
       const server = 'socks=127.0.0.1:' + v2rayLiveSocksPort();
-      svc('sysproxy.set', { server }).then(r => {
-        activeSysproxyServer = server;
-        if (r && r.taken) showSvcNote('Proxy mode: another program (' + (r.takenBy || 'unknown') + ') replaced the system proxy — your apps may not be using Ember.');
-      }).catch(e => {
-        showSvcNote('Proxy mode: the Windows system proxy could not be set (' + String((e && e.message) || e) + ') — configure apps to use 127.0.0.1:' + v2rayLiveSocksPort() + ' by hand.');
+      /* ADV7-1: ownership at issue (see the chain comment). */
+      const id = ++sysproxySeq;
+      activeSysproxyServer = server;
+      activeSysproxyId = id;
+      sysproxyCall(async () => {
+        /* ADV7-1 word recheck at execution: a set superseded
+         * while queued (ownership moved to a newer session,
+         * or the word already left Connected) issues nothing;
+         * the restore queued behind it still runs. */
+        if (activeSysproxyId !== id ||
+            !isConnectedWord(engineState.get('v2ray'))) return;
+        try {
+          const r = await svc('sysproxy.set', { server });
+          if (r && r.taken && activeSysproxyId === id &&
+              isConnectedWord(engineState.get('v2ray'))) {
+            showSvcNote('Proxy mode: another program (' + (r.takenBy || 'unknown') + ') replaced the system proxy — your apps may not be using Ember.');
+          }
+        } catch (e) {
+          /* A superseded set's failure is not this session's
+           * news, and must not clear a newer session's
+           * ownership (same server string). */
+          if (activeSysproxyId !== id) return;
+          activeSysproxyServer = null;
+          activeSysproxyId = 0;
+          if (isConnectedWord(engineState.get('v2ray'))) {
+            showSvcNote('Proxy mode: the Windows system proxy could not be set (' + String((e && e.message) || e) + ') — configure apps to use 127.0.0.1:' + v2rayLiveSocksPort() + ' by hand.');
+          }
+        }
       });
     }
     return;
@@ -8684,6 +8797,7 @@ function sysproxyOnWord(eng, word) {
   if (activeSysproxyServer) {
     const server = activeSysproxyServer;
     activeSysproxyServer = null;
+    activeSysproxyId = 0;
     /* BUILD 2062 FIX (review W-7): the restore failure was
      * swallowed (.catch(() => {})) — the system proxy then
      * stayed pointed at the dead local SOCKS port with no
@@ -8699,10 +8813,13 @@ function sysproxyOnWord(eng, word) {
       if (r && r.ours === false) return true;
       throw new Error('the system proxy still points at ' + server);
     });
-    restoreOnce().catch(() => restoreOnce()).catch(e => {
+    /* ADV7-1: the restore + its one retry are ONE chain
+     * link, queued behind any held set and ahead of any
+     * reconnect set — neither can interleave with it. */
+    sysproxyCall(() => restoreOnce().catch(() => restoreOnce()).catch(e => {
       showSvcNote('Proxy mode: the Windows system proxy could not be restored (' + String((e && e.message) || e) + ') — it may still point at ' + server + '. Turn the proxy off in Windows Settings, or reconnect and disconnect again.');
       shellLog('shell sysproxy restore FAILED server=' + server + ' error=' + String((e && e.message) || e));
-    });
+    }));
   }
 }
 function lanternSessionOnWord(eng, word) {

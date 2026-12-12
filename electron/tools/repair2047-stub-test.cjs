@@ -248,6 +248,17 @@ check('Quarantine list row opens the Servers list, not a mislabelled toggle',
       const seq = [];
       const BYEDPI = {
         running: true, strategy: 'zap-split', socksPort: 20864, hopOwned: false,
+        /* BUILD 2067 ADV7-4 harness carry: the scan claims/
+         * releases the controller scan flag and rechecks
+         * hopInUse — mirror the real controller's shape. */
+        _dpiScanActive: false, _hopShared: false,
+        get hopInUse() { return this.hopOwned || this._hopShared; },
+        beginDpiScan() {
+          if (this._dpiScanActive) throw new Error('A DPI strategy scan is already running.');
+          if (this.hopInUse) throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
+          this._dpiScanActive = true;
+        },
+        endDpiScan() { this._dpiScanActive = false; },
         async start(id) { seq.push('start:' + id); this.running = true; this.strategy = id; },
         async stop() { seq.push('stop'); this.running = false; this.strategy = null; },
         // Mirrors the real controller's verified stop (2047

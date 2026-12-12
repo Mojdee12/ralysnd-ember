@@ -314,15 +314,37 @@ function __wsScheduleReconnect() {
 }
 /* OQ-12: after a drop, re-read every engine's real state from its
  * own proof surface and demote a stale Connected — never promote
- * from here (boot adoption owns that). */
+ * from here (boot adoption owns that).
+ * BUILD 2067 fix ADV7-2 (adversarial round-7 Medium): the read
+ * had no token. A stale Idle/Failed snapshot held across a
+ * disconnect + reconnect painted over session B's earned
+ * Connected (word observers fired on the false demotion). The
+ * word string cannot tell A-Connected from B-Connected, and a
+ * controller _gen cannot either (the v2ray word may belong to
+ * the singbox face, which carries its own generation) — so
+ * capture the engine word's transition sequence
+ * (EngineState.wordSeq) before the read and demote only if it
+ * is unchanged at settle: any transition during the read
+ * (disconnect, reconnect, proc.exit paint, pick re-proof)
+ * makes the snapshot another session's. A stale demotion
+ * candidate against a still-Connected word is resolved from
+ * real state instead: ONE fresh re-read under a fresh seq
+ * capture, demoting only if that seq also holds — B's own
+ * proof is fresher than the stale snapshot, but if B has
+ * since died silently the fresh read still demotes it. */
 async function __wsRereadEngineStates() {
   for (const eng of ['v2ray', 'mozilla', 'lantern']) {
     try {
-      const real = await readRealState(eng);
-      if (!real || !real.word) continue;
-      if (isConnectedWord(engineState.get(eng)) && !isConnectedWord(real.word)) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const seq = engineState.wordSeq(eng);
+        const real = await readRealState(eng);
+        if (!real || !real.word) break;
+        if (!isConnectedWord(engineState.get(eng)) ||
+            isConnectedWord(real.word)) break;
+        if (engineState.wordSeq(eng) !== seq) continue;
         if (eng === 'lantern' && controllers.lantern) controllers.lantern.daemonRunning = false;
         engineState.set(eng, real.word);
+        break;
       }
     } catch { /* a failed re-read leaves the word alone — the next poll owns it */ }
   }
@@ -707,16 +729,29 @@ function recordUnprovenAdoption(engine, ctrl, reason) {
 }
 function clearUnprovenAdoption(engine) { delete unprovenAdoptions[engine]; }
 class EngineState {
-  constructor() { this.map = {}; this.listeners = []; }
+  constructor() { this.map = {}; this.listeners = []; this.seqs = {}; }
   set(engine, word) {
     const w = String(word || 'Idle');
     if (this.map[engine] === w) return;
-    this.map[engine] = w; this.listeners.forEach(f => f(engine, w));
+    this.map[engine] = w;
+    /* BUILD 2067 fix ADV7-2 (adversarial round-7 Medium):
+     * a per-engine transition sequence — the word's identity,
+     * not just its text. Connected -> Stopping -> Idle ->
+     * Starting -> Connected ends on the same string but is a
+     * different session; an async reader that captured the
+     * seq before its read can tell its snapshot is stale
+     * (the WS re-read below). Same-word sets are no-ops and
+     * do not bump: the identity genuinely did not change. */
+    this.seqs[engine] = (this.seqs[engine] || 0) + 1;
+    this.listeners.forEach(f => f(engine, w));
     /* BUILD 2062 (M-4): any transition means the state is now
      * known — an unproven-adoption flag for this engine clears. */
     if (unprovenAdoptions[engine]) delete unprovenAdoptions[engine];
   }
   get(engine) { return this.map[engine] || 'Idle'; }
+  /* ADV7-2: the transition sequence captured by async
+   * readers before a read and rechecked at settle. */
+  wordSeq(engine) { return this.seqs[engine] || 0; }
   on(fn) { this.listeners.push(fn); }
   anyLive() { return Object.values(this.map).some(isConnectedWord); }
 }
@@ -2091,6 +2126,35 @@ class LanternEngine {
   selectServer(id) {
     return this._trackedDaemonPost('selected', '/server/selected', { id }).promise;
   }
+  /* BUILD 2067 fix ADV7-3 (adversarial round-7 Medium): the
+   * cycle pick's server choice is computed from untracked
+   * servers()/selected() reads BEFORE the tracked POST
+   * exists, so settlement tracking cannot see it — tap
+   * cycle while Idle, the reads hold (servers() starts the
+   * daemon on first use), connect B reaches Connected, and
+   * the stale computation then switches the daemon's
+   * server under B. The cycle captures this guard
+   * synchronously at tap time and rechecks it in the same
+   * synchronous block that issues selectServer (no await
+   * between check and issue, so no connect can slip in).
+   * Generation alone is not the whole signal: connect and
+   * disconnect bump it synchronously at entry (catching
+   * disconnect+reconnect back to the same word), but boot
+   * reconcile adoption and a Connecting attempt completing
+   * change the word without a bump — so the word must also
+   * be unchanged, and an in-flight word at issue
+   * (Connecting/Stopping/…) refuses: cycling while
+   * Connected stays intended, cycling into a session that
+   * started or finished starting after the tap does not. */
+  cycleGuard() {
+    return { gen: this._gen.capture(), word: engineState.get('lantern') };
+  }
+  cycleGuardStale(guard) {
+    const word = engineState.get('lantern');
+    return !guard || this._gen.stale(guard.gen) || word !== guard.word ||
+      /^(connecting|stopping|starting|registering|reconnecting)$/i
+        .test(String(word || '').trim());
+  }
   /* D-8: single-flight connect/disconnect entries — any caller
    * (funnel or page) joins the in-flight attempt. */
   connect(serverId) {
@@ -2940,7 +3004,42 @@ class ByeDpiController {
      * reads stale). */
     this._hopFlight = null;
     this._stopEpoch = 0;
+    /* BUILD 2067 fix ADV7-4 (adversarial round-7 Low): the
+     * DPI strategy scan and the ByeDPI hop share one ciadpi
+     * and checked each other only at scan entry. A hop
+     * adopting the scan's running ciadpi restored
+     * hopOwned=false (Lab sharing), so the scan's next
+     * stopVerified killed ciadpi under the live V2Ray
+     * session; symmetrically a scan starting after a hop
+     * adopted a Lab ciadpi saw hopOwned=false and ran.
+     * _dpiScanActive is claimed synchronously by
+     * beginDpiScan (released by endDpiScan after the scan's
+     * restore); _hopShared marks an adopted/shared ciadpi
+     * a live hop session rides, cleared by stopForHop
+     * without killing the Lab proc. One V2Ray session
+     * consumes the hop at a time (startForHop is
+     * single-flight), so a boolean share is exact. */
+    this._dpiScanActive = false;
+    this._hopShared = false;
   }
+  /* ADV7-4: a hop session rides ciadpi when it owns it OR
+   * shares the Lab's — the scan must refuse/stop for both. */
+  get hopInUse() { return this.hopOwned || this._hopShared; }
+  /* ADV7-4: claim the scan synchronously at entry (the
+   * scan's first await comes later, so no hop claim can
+   * interleave), refusing a second scan and any hop in
+   * use. A refused begin claims nothing, so the caller's
+   * endDpiScan pairing can never clear another scan. */
+  beginDpiScan() {
+    if (this._dpiScanActive) {
+      throw new Error('A DPI strategy scan is already running.');
+    }
+    if (this.hopInUse) {
+      throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before running the strategy scan.');
+    }
+    this._dpiScanActive = true;
+  }
+  endDpiScan() { this._dpiScanActive = false; }
   strategies() { return ZAPRET_STRATEGIES.map(s => ({ id: s.id, label: s.label })); }
   /* UI-S-B2 task 8: startForHop()/stopForHop() run ciadpi as the
    * Xray hop (settings.byedpiHop, DEFAULT OFF) — they bypass
@@ -2982,6 +3081,18 @@ class ByeDpiController {
     return p;
   }
   async _startForHopImpl() {
+    /* ADV7-4: refuse fast, before registering/claiming —
+     * adopting or spawning ciadpi mid-scan is what let the
+     * scan's next stopVerified kill it under the session.
+     * Synchronous refusal: no claim is ever observable, so
+     * a stopForHop in this window cannot stop the scan's
+     * ciadpi either. The scan flag is rechecked after the
+     * gate below as belt-and-braces (beginDpiScan refuses
+     * while the hop claim below is held, so a scan cannot
+     * legitimately start during the gate). */
+    if (this._dpiScanActive) {
+      throw new Error('ciadpi is busy with the DPI strategy scan — wait for the scan to finish (or cancel it) before connecting V2Ray with the ByeDPI hop.');
+    }
     const hopOwnedAtEntry = this.hopOwned;
     const stopEpochAtEntry = this._stopEpoch;
     /* Snapshot BEFORE registering: the gate waits on what
@@ -3014,6 +3125,12 @@ class ByeDpiController {
         engineState.set(this.engine, 'Failed');
         throw e;
       }
+      /* ADV7-4 belt-and-braces recheck after the gate, in
+       * the same synchronous block as the adopt/spawn
+       * decision below. */
+      if (this._dpiScanActive) {
+        throw new Error('ciadpi is busy with the DPI strategy scan — wait for the scan to finish (or cancel it) before connecting V2Ray with the ByeDPI hop.');
+      }
       if (this.running) {
         /* Adopt/share only AFTER every prior operation has
          * settled, so no held stop can land under the
@@ -3021,11 +3138,16 @@ class ByeDpiController {
          * entry value: an already hop-owned ciadpi stays
          * owned; a Lab ciadpi (or one that survived a
          * refused stop) is shared, never stolen —
-         * stopForHop still will not kill the Lab's proc. */
+         * stopForHop still will not kill the Lab's proc.
+         * ADV7-4: the share is marked in the same block, so
+         * a later scan refuses instead of stopping ciadpi
+         * under this session. */
         this.hopOwned = hopOwnedAtEntry;
+        if (!hopOwnedAtEntry) this._hopShared = true;
         return;
       }
       this.hopOwned = true;
+      this._hopShared = false;
       if (this._hopFlight) this._connectFlight = this._hopFlight;
       await this._start(this.strategy || ZAPRET_STRATEGIES[0].id,
         true, [op]);
@@ -3046,9 +3168,13 @@ class ByeDpiController {
      * issue — including during a hop-start gate, where the
      * stop() below bumps the stop epoch + generation and
      * settles the gate cancelled instead of letting the
-     * hop resurrect after this stop. */
-    if (!this.hopOwned && !this._hopFlight) return;
+     * hop resurrect after this stop. ADV7-4: a shared
+     * (Lab-owned) ciadpi is released by clearing the share
+     * only — never by stopping the Lab's proc — so the
+     * scan may run again once the hop session is gone. */
+    if (!this.hopOwned && !this._hopFlight) { this._hopShared = false; return; }
     this.hopOwned = false;
+    this._hopShared = false;
     const op = registerUnsettledOp(this._unsettledOps, 'hop-stop');
     try { await this.stop(); } finally { op.settle(); }
   }
