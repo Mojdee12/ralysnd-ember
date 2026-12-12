@@ -387,7 +387,10 @@ $stubSuites = @(
     'build2064-wa-stub-test.cjs',
     'build2064-wb-stub-test.cjs',
     'build2064-wc-stub-test.cjs',
-    'build2064-wd-stub-test.cjs'
+    'build2064-wd-stub-test.cjs',
+    # BUILD 2065 (Lantern owner-PC regression): proof
+    # false-fail modes A/B/C + counter-lane honesty locks.
+    'build2065-lan-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

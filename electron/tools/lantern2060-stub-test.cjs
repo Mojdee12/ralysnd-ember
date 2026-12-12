@@ -200,6 +200,12 @@ async function svcImpl(method, params) {
     case 'lantern.state': return { running: S.daemonRunning, pid: 4242, exitCode: -1, exited: !S.daemonRunning };
     case 'lantern.start': S.daemonRunning = true; return { name: 'lanternd', running: true, pid: 4242 };
     case 'lantern.stop': S.daemonRunning = false; return { name: 'lanternd', running: false, pid: 0 };
+    /* BUILD 2065: adapter-counter proof lane — the fake TUN
+     * adapter's counters move on every read, modelling proof
+     * fetches traversing the adapter. */
+    case 'lantern.adapterStats':
+      S.adapterBytes = (S.adapterBytes || 0) + 5000;
+      return { interfaceIndex: 7, upBytes: S.adapterBytes, downBytes: S.adapterBytes * 2 };
     case 'lantern.call': {
       const p = params.path;
       if (p === '/vpn/status') {
@@ -362,13 +368,15 @@ async function partB() {
       'L2060-R8 cancel: disconnect during connect supersedes it (Idle, cancelled, never Failed)', err8 && err8.message);
 
     /* R9 — server cycle order (keep lock): the pick posts BEFORE
-     * /vpn/connect. */
+     * /vpn/connect. BUILD 2065 re-pin: one entry GET /vpn/status
+     * (already-connected detection, mode C) sits between the pick
+     * and the connect POST; pick-before-connect order unchanged. */
     reset();
     S.statusScript = ['connected'];
     S.calls = [];
     await lan.connect('srv-b');
     const verbs = S.calls.filter((c) => c[0] === 'lantern.call').map((c) => c[1].method + ' ' + c[1].path);
-    ok(JSON.stringify(verbs) === '["POST /server/selected","POST /vpn/connect","GET /vpn/status"]' &&
+    ok(JSON.stringify(verbs) === '["POST /server/selected","GET /vpn/status","POST /vpn/connect","GET /vpn/status"]' &&
        S.selected === 'srv-b' && word('lantern') === 'Connected',
       'L2060-R9 connect(serverId) posts the pick before /vpn/connect and takes the word from /vpn/status', JSON.stringify(verbs));
 

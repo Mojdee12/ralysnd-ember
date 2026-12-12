@@ -1263,9 +1263,36 @@ function lanternProofVerdict(v) {
   const exit = collect(o.exitIps, o.exitIp);
   const baselineFamilies = [4, 6].filter(f => baseline[f]);
   const exitFamilies = [4, 6].filter(f => exit[f]);
-  if (!baselineFamilies.length && !baseline.bad) {
-    return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
-  }
+  /* BUILD 2065 (owner PC: Lantern connected before, now only
+   * errors): the 2064 proof false-failed WORKING tunnels
+   * systematically on a filtered network — (A) both baseline
+   * vendors unreachable/filtered DIRECT (DPI/DNS) while the
+   * tunnel itself works: L-10 failed + disconnected it;
+   * (B) direct IPv6 absent/dead, tunnel exit dual-stack:
+   * M-2R2 failed the unbaselined v6 exit every time, retry
+   * could never fix it; (C) daemon already connected at
+   * entry: the "baseline" was read THROUGH the tunnel, so
+   * exit == baseline read as direct. Fixes, honesty kept:
+   * baseline acquisition now probes each family explicitly
+   * (api.ipify.org v4 + api6.ipify.org v6, systemExitIps
+   * stamps .probed) — a family probed direct and
+   * unreachable there, then reachable post-connect with
+   * the paired family changed, is tunnel-provided, not a
+   * leak; and an adapter-counter lane (o.adapterDeltaBytes:
+   * identified TUN adapter In+Out octets across exactly
+   * the proof-fetch window, _trafficProof) proves the
+   * fetch traversed the TUN when no exit comparison is
+   * possible. The counter lane NEVER overrides positive
+   * direct evidence (a paired family unchanged) and never
+   * rescues a failed fetch — background TUN traffic cannot
+   * launder a direct exit. Threshold: the proof fetches
+   * (trace + ipify v4/v6 TLS) move several KB each way
+   * through the adapter; keepalive chatter stays far
+   * under 2048 bytes in the window. */
+  const counterProven = Number.isFinite(o.adapterDeltaBytes) &&
+    o.adapterDeltaBytes >= 2048;
+  const probed = (o.baselineIps && Array.isArray(o.baselineIps.probed))
+    ? o.baselineIps.probed : [];
   if (!exitFamilies.length && !exit.bad) {
     return { ok: false, reason: 'the exit IP after connecting could not be read, so the Lantern exit cannot be verified' };
   }
@@ -1273,19 +1300,27 @@ function lanternProofVerdict(v) {
     return { ok: false, reason: 'an exit IP read could not be parsed, so the Lantern exit is unverified — Connected would be a guess. Try connecting again' };
   }
   const pairs = baselineFamilies.filter(f => exit[f]);
-  if (!pairs.length) {
-    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' +
-      baselineFamilies.join('/IPv') + ' before, IPv' + exitFamilies.join('/IPv') +
-      ' after), so the Lantern exit is unverified, not changed — ' +
-      'the two reads may be the same host going direct. Try connecting again' };
-  }
   for (const f of pairs) {
     if (baseline[f] === exit[f]) {
       return { ok: false, reason: 'the exit IP did not change — traffic is not going through Lantern' };
     }
   }
-  const unbaselined = exitFamilies.filter(f => !baseline[f]);
-  if (unbaselined.length) {
+  if (!pairs.length) {
+    if (counterProven) {
+      return { ok: true, reason: 'fetch succeeded and the Lantern adapter counters moved ' +
+        o.adapterDeltaBytes + ' bytes across the proof fetch (no direct baseline to compare — vendors unreachable before connecting)' };
+    }
+    if (!baselineFamilies.length) {
+      return { ok: false, reason: 'the direct exit IP could not be read before connecting (both IP vendors, retried), so the Lantern exit cannot be verified against it — Connected would be a guess. Try connecting again' };
+    }
+    return { ok: false, reason: 'the exit IP reads are different IP families (IPv' +
+      baselineFamilies.join('/IPv') + ' before, IPv' + exitFamilies.join('/IPv') +
+      ' after), so the Lantern exit is unverified, not changed — ' +
+      'the two reads may be the same host going direct. Try connecting again' };
+  }
+  const unbaselined = exitFamilies.filter(f => !baseline[f] &&
+    !probed.includes(f));
+  if (unbaselined.length && !counterProven) {
     return { ok: false, reason: 'the IPv' + unbaselined.join('/IPv') +
       ' exit IP has no IPv' + unbaselined.join('/IPv') +
       ' baseline to compare against, so that family is unverified — ' +
@@ -1315,8 +1350,15 @@ async function systemExitIps(boundMs) {
     return (/^\d+\.\d+\.\d+\.\d+$/.test(bare) ||
       (bare.includes(':') && /^[0-9a-fA-F:]+$/.test(bare))) ? bare : null;
   };
+  /* BUILD 2065: api6.ipify.org is the IPv6-only sibling of
+   * the IPv4-only api.ipify.org — each family is probed
+   * EXPLICITLY, so a missing baseline family means that
+   * family was unreachable, not merely unasked (trace's
+   * dual-stack answer alone never proved that). Same
+   * vendor family as the existing fallback; no new
+   * destination class. */
   const reads = await Promise.all(
-    [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL].map(url => {
+    [EXIT_IP_TRACE_URL, EXIT_IP_FALLBACK_URL, 'https://api6.ipify.org'].map(url => {
       const fetchIp = apiPost('/api/net/fetch-text', { url })
         .then(parseIp).catch(() => null);
       return boundMs
@@ -1328,6 +1370,11 @@ async function systemExitIps(boundMs) {
     const n = ip ? normalizeExitIp(ip) : null;
     if (n && !out[n.family]) out[n.family] = ip;
   }
+  /* BUILD 2065: both families were explicitly probed
+   * (v4 ipify + v6 api6 + dual-stack trace); the verdict
+   * reads this to tell "family unreachable direct" from
+   * "family never asked". In-memory only, like the IPs. */
+  out.probed = [4, 6];
   return out;
 }
 const LANTERN_CONNECT_BUDGET_MS = 240000;
@@ -1498,10 +1545,18 @@ class LanternEngine {
        * the proof fails by name instead of guessing.
        * F4 M-2R: the baseline is per-family (trace + ipify in
        * parallel); retry only when NO family was learned. */
+      /* BUILD 2065: if the daemon is ALREADY connected at
+       * entry (adopted session / reconnect tap), any
+       * "baseline" read now goes through the tunnel and
+       * exit == baseline would false-fail a working
+       * session as direct (mode C). Discard it; the proof
+       * then rests on the adapter-counter lane + fetch. */
+      const entryWord = await this._statusWord().catch(() => '');
       let baselineIps = await systemExitIps(6000);
       if (!baselineIps[4] && !baselineIps[6] && !this._gen.stale(gen)) {
         baselineIps = await systemExitIps(6000);
       }
+      if (entryWord === 'connected') baselineIps = { probed: [4, 6] };
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       const connectCall = this.call('POST', '/vpn/connect', {});
       /* BUILD 2052 (W2): the verdict gate the 2049 shape missed.
@@ -1581,10 +1636,24 @@ class LanternEngine {
     let verdict = { ok: false, reason: 'no proof attempt ran' };
     for (let i = 0; i < attempts; i++) {
       if (gen !== undefined && this._gen.stale(gen)) throw connectCancelledError('Lantern');
+      /* BUILD 2065: adapter-counter lane — identified TUN
+       * adapter counters bracketing exactly the proof
+       * fetch. Unidentified/unavailable counters leave the
+       * delta null and the exit-IP comparison stands alone
+       * (never guessed bytes, same rule as session bytes). */
+      const statsBefore = await svc('lantern.adapterStats', {}).catch(() => null);
       /* F4 M-2R: per-family exit reads, compared same-family. */
       const exitIps = await systemExitIps(12000);
+      const statsAfter = statsBefore
+        ? await svc('lantern.adapterStats', {}).catch(() => null) : null;
+      const adapterDeltaBytes = (statsBefore && statsAfter &&
+        statsAfter.interfaceIndex === statsBefore.interfaceIndex)
+        ? Math.max(0, (statsAfter.upBytes || 0) - (statsBefore.upBytes || 0)) +
+          Math.max(0, (statsAfter.downBytes || 0) - (statsBefore.downBytes || 0))
+        : null;
       verdict = lanternProofVerdict({
-        fetchOk: !!(exitIps[4] || exitIps[6]), baselineIps, exitIps });
+        fetchOk: !!(exitIps[4] || exitIps[6]), baselineIps, exitIps,
+        adapterDeltaBytes });
       if (verdict.ok) return verdict;
       if (i + 1 < attempts) await sleep(this.pollPauseMs || 1500);
     }

@@ -158,8 +158,12 @@ const ctrl = src('renderer/controllers.js');
   answers = { [TRACE]: { ok: true, text: 'fl=1\nip=2001:db8::1\nloc=DE\n' },
     [IPIFY]: { ok: true, text: '203.0.113.7\n' } };
   const both = await systemExitIps(6000);
-  check('F4 M-2R trace v6 + ipify v4 -> both families learned, both vendors asked',
-    both[6] === '2001:db8::1' && both[4] === '203.0.113.7' && calls.length === 2,
+  /* BUILD 2065 re-pin: a third vendor (api6.ipify.org,
+   * IPv6-only) joined the read — explicit per-family
+   * probing; assertions otherwise unchanged. */
+  check('F4 M-2R trace v6 + ipify v4 -> both families learned, all vendors asked (2065: +api6)',
+    both[6] === '2001:db8::1' && both[4] === '203.0.113.7' && calls.length === 3 &&
+    calls.includes('https://api6.ipify.org'),
     JSON.stringify(both) + ' ' + calls.join(','));
 
   answers = { [TRACE]: { ok: true, text: 'ip=9.9.9.9\n' },
