@@ -976,7 +976,7 @@ function loadSubs(stub) {
     };
     const withFake = (exe, fn) => {
       const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
-      process.env.NODE_OPTIONS = '--require "' + preload + '"';
+      process.env.NODE_OPTIONS = '--require ' + preload.replace(/\\/g, '/'); // NODE_OPTIONS eats backslashes on Windows
       process.env.EMBER_FAKE_BODY = (exe && exe.body) || '';
       try { return fn(); } finally {
         if (prevOpts === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = prevOpts;
@@ -1038,7 +1038,7 @@ function loadSubs(stub) {
     };
     const withFake = (exe, fn) => {
       const prevOpts = process.env.NODE_OPTIONS, prevBody = process.env.EMBER_FAKE_BODY;
-      process.env.NODE_OPTIONS = '--require "' + preload + '"';
+      process.env.NODE_OPTIONS = '--require ' + preload.replace(/\\/g, '/'); // NODE_OPTIONS eats backslashes on Windows
       process.env.EMBER_FAKE_BODY = (exe && exe.body) || '';
       const restore = () => {
         if (prevOpts === undefined) delete process.env.NODE_OPTIONS; else process.env.NODE_OPTIONS = prevOpts;
