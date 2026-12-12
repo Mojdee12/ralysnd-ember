@@ -758,14 +758,25 @@ async function syncSubsProfilesToStore() {
   const selKey = selBefore ? profileIdentityKey(selBefore) : null;
   const oldProfiles = store.profiles || [];
   const keep = oldProfiles.filter((p) => !p.subId);
+  /* ADV14-2: a non-built-in registry sub with no store
+   * record was Removed (or never adopted) — syncing it
+   * re-added profiles + credentials and the quota loop
+   * recreated its record. Built-ins may legitimately
+   * have no record and keep syncing. syncableSub below
+   * re-reads the store per call: the quota loop runs
+   * after awaits, so a Remove during the persist is
+   * seen there too. */
   /* BUILD 2062 FIX (C-2): every re-parse assigns fresh ids, so all
    * old subscription profiles are dropped here — their vault
    * entries must go with them, or every Update orphans ~5,215
    * cred:* entries. Deleted in one bulk call before the persist
    * (persistProfiles' orphan sweep is the backstop, not the plan). */
   const dropped = oldProfiles.filter((p) => p.subId);
+  const syncableSub = (sub) => !!sub.builtin ||
+    (store.subscriptions || []).some(x => x && x.id === sub.id);
   let added = 0;
   for (const sub of S.allSubscriptions()) {
+    if (!syncableSub(sub)) continue;
     const fresh = carryTrafficCounters(S.profilesOf(sub.id) || [], oldProfiles); // BUILD 2062 (H-1)
     for (const p of fresh) keep.push(p);
     added += fresh.length;
@@ -795,6 +806,7 @@ async function syncSubsProfilesToStore() {
   let quotaTouched = false;
   const quotaGroups = (typeof S.subscriptionGroups === 'function') ? (S.subscriptionGroups() || []) : [];
   for (const sub of S.allSubscriptions()) {
+    if (!syncableSub(sub)) continue; // ADV14-2: no record recreation for a removed sub
     const grp = quotaGroups.find(g => g.id === sub.id) || null;
     if (grp && grp.updatedAt) {
       let rec = (store.subscriptions || []).find(x => x && x.id === sub.id);
@@ -7966,9 +7978,33 @@ function subscriptionMenuItems(g) {
     ...(builtin ? [] : [{ label: 'Remove subscription', fn: async () => {
         if (!(await emberConfirm('Remove subscription "' + g.name + '" and its ' + g.profiles.length + ' config(s)?'))) return;
         const removed = (store.profiles || []).filter(p => p.subId === subId);
-        store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
-        for (const pr of removed) await deleteProfileCredentials(pr.id);
+        /* ADV14-1: membership goes FIRST, synchronously,
+         * before any await. This handler used to remove the
+         * record LAST — after the per-profile credential
+         * loop — so a delete IN PROGRESS still passed every
+         * identity-membership recheck (importSubscription
+         * post-fetch / post-loop, the registry auto-update
+         * branch): a refresh released during the loop
+         * re-imported orphan profiles + credentials under
+         * the dead subId and the delete then removed only
+         * the record. The window grew with profile count.
+         * ADV14-2: the registry record goes in the same
+         * synchronous step — Remove never called
+         * removeSubscription, so a legacy registry entry
+         * survived and manual Update-all synced it back.
+         * Guarded: removeSubscription throws for a built-in
+         * (no Remove item is offered for one) and for a
+         * store-only subscription with no registry entry. */
         store.subscriptions = (store.subscriptions || []).filter(x => x.id !== subId);
+        store.profiles = (store.profiles || []).filter(p => p.subId !== subId);
+        const regS = (typeof window !== 'undefined' && window.EmberV2raySubs) || null;
+        const regSub = regS && typeof regS.findSubscription === 'function'
+          ? regS.findSubscription(subId) : null;
+        if (regSub && !regSub.builtin &&
+            typeof regS.removeSubscription === 'function') {
+          try { regS.removeSubscription(subId); } catch {}
+        }
+        for (const pr of removed) await deleteProfileCredentials(pr.id);
         /* BUILD 2062 FIX (review R2-W4): the raw secretsDelete
          * calls below used to leave stale suburl:/suburlfb:
          * entries in the vaultedValues change cache — a later
