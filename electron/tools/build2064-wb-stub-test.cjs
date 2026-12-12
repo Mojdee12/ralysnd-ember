@@ -1750,7 +1750,8 @@ const echDialer = (cfg, tag) => {
    * every refusal, tokens verbatim. Malformed is not
    * coverage: port-narrowed/proxy/beside-narrow also
    * refuse (unlike valid inverse/untranslatable). */
-  const EMPTY_NAMED = /empty or malformed rest \(empty code, attribute or file\)/;
+  const EMPTY_NAMED =
+    /empty or malformed rest \(empty code, attribute or file, or a ':' inside a code\/attribute segment\)/;
   const EDITOR_NAMED =
     /bad (domain|geosite token|geoip token|IP)|empty or malformed rest/;
   for (const [name, tok] of [
@@ -1875,6 +1876,86 @@ const echDialer = (cfg, tag) => {
       throws(() => P.compileRoutingRules(
         [{ ip: [tok], outboundTag: 'direct' }]),
         /bad geoip token/)));
+  /* BUILD 2067 FB (adversarial Low ADV-3): a ':' inside
+   * a code/attr segment refuses by name in judging —
+   * every shape built in custom before, editor already
+   * refused the geosite/geoip spellings (ext family is
+   * editor-refused as bad domain/IP, narrow ext stays
+   * custom-only as before). Folded colon lookalikes
+   * reach the segment check as ':' and refuse alike;
+   * the file:code separator and repeated kind
+   * separators are not segment colons and build. */
+  for (const [name, tok] of [
+      ['ext double-colon code', 'ext:geosite.dat::cn'],
+      ['ext colon extra', 'ext:geosite.dat:cn:extra'],
+      ['ext-domain double-colon code',
+        'ext-domain:geosite.dat::cn'],
+      ['ext-site colon extra', 'ext-site:geosite.dat:cn:extra'],
+      ['geosite colon attr', 'geosite:cn@:ads'],
+      ['geosite attr colon extra', 'geosite:cn@ads:extra'],
+      ['geosite code colon extra', 'geosite:cn:extra'],
+      ['geosite fullwidth colon attr', 'geosite:cn@\uff1aads'],
+      ['geosite ratio colon code', 'geosite:cn\u2236extra'],
+      ['geosite modifier colon attr',
+        'geosite:cn@ads\u02d0extra'],
+      ['ext folded double-colon code',
+        'ext:geosite.dat\uff1a\uff1acn']]) {
+    check('2067 FB ADV-3 colon segment refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), EDITOR_NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        EDITOR_NAMED) &&
+      throws(() => buildCustom([tok]), EMPTY_NAMED));
+  }
+  for (const [name, tok] of [
+      ['geoip colon attr', 'geoip:cn@:ads'],
+      ['geoip code colon extra', 'geoip:cn:extra'],
+      ['ext-ip double-colon code', 'ext-ip:geoip.dat::cn'],
+      ['ext-ip colon extra', 'ext-ip:geoip.dat:cn:extra'],
+      ['ext ip double-colon code', 'ext:geoip.dat::cn'],
+      ['geoip modifier colon attr', 'geoip:cn@\u02d0ads']]) {
+    check('2067 FB ADV-3 colon segment refused ' +
+      'editor+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ ip: [tok], outboundTag: 'direct' }]), EDITOR_NAMED) &&
+      throws(() => buildCustomIp([tok]), EMPTY_NAMED));
+  }
+  check('2067 FB ADV-3 colon segment refuses port-narrowed/' +
+    'beside-narrow custom (not coverage)',
+    throws(() => buildCustomRules([{ type: 'field',
+      domain: ['geosite:cn@:ads'], port: '443',
+      outboundTag: 'direct' }]), EMPTY_NAMED) &&
+    throws(() => buildCustom(['geosite:cn@ads:extra',
+      'domain:example.com']), EMPTY_NAMED) &&
+    throws(() => buildCustomRules([{ type: 'field',
+      ip: ['ext-ip:geoip.dat::cn'], port: '443',
+      outboundTag: 'direct' }]), EMPTY_NAMED));
+  for (const [name, tok] of [
+      ['geosite cn@ads', 'geosite:cn@ads'],
+      ['geosite cn@!cn attr narrows', 'geosite:cn@!cn'],
+      ['ext cn', 'ext:geosite.dat:cn'],
+      ['ext folded file:code separator',
+        'ext:geosite.dat\uff1acn'],
+      ['geosite repeated kind separator', 'geosite::cn'],
+      ['geosite folded kind separator', 'geosite\uff1acn@ads'],
+      ['IDN domain', 'domain:\u4e2d\u6587.example.com'],
+      ['dotless empty legit', 'dotless:']]) {
+    check('2067 FB ADV-3 narrow neighbour builds custom: ' + name,
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2067 FB ADV-3 narrow neighbours build editor+custom',
+    editorOk(['geosite:cn@ads']) &&
+    buildCustom(['geosite:cn@ads']).config.routing.rules.length === 2 &&
+    P.compileRoutingRules([{ ip: ['geoip:cn'], outboundTag: 'direct' }])
+      .rules.length === 1 &&
+    buildCustomIp(['geoip:cn']).config.routing.rules.length === 2 &&
+    buildCustomIp(['geoip::cn']).config.routing.rules.length === 2 &&
+    buildCustomIp(['ext-ip:geoip.dat:cn'])
+      .config.routing.rules.length === 2 &&
+    buildCustomIp(['ext-ip:geoip.dat\uff1acn'])
+      .config.routing.rules.length === 2);
   check('2067 B-1 malformed refuses port-narrowed/proxy/' +
     'beside-narrow custom (not coverage)',
     throws(() => buildCustomRules([{ type: 'field',

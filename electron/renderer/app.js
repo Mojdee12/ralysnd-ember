@@ -2529,6 +2529,23 @@ async function paintMozillaAccount(opts) {
   if (!card) return;
   const paintGen = ++mozillaAccountPaintGen;
   const paintCurrent = () => paintGen === mozillaAccountPaintGen;
+  /* BUILD 2067 FB (adversarial Low ADV-4): capture the
+   * screen at paint start. setHeroSub stores its suffix
+   * under currentScreen, so a held paint resolving after
+   * navigating away wrote the Mozilla suffix under the
+   * navigated-to screen. The hero suffix is per-screen:
+   * write it only while still on the captured screen
+   * (away-and-back is that screen's own suffix, correct
+   * to write; the epoch above still drops superseded
+   * paints). Card/state paint is unchanged — account
+   * state is global truth, wherever it lands. The other
+   * setHeroSub callers are synchronous (paintEnginePage,
+   * the engine-state re-compose) under the current
+   * screen by construction, so this is the only class. */
+  const paintScreen = currentScreen;
+  const setHeroSubIfCurrent = suffix => {
+    if (currentScreen === paintScreen) setHeroSub(suffix);
+  };
   // BUILD 2044 (F2): the card always offers the real sign-in
   // action — including when the core is down (starting the core
   // is part of the action). Rebuilt here because the account
@@ -2567,11 +2584,11 @@ async function paintMozillaAccount(opts) {
       setCard(card, 'Signed in', acct,
         'Guardian pass ' + (exp ? (fresh ? 'is fresh (expires ' + new Date(exp * 1000).toLocaleString() + ')' : 'is not fresh enough — the next connect bootstraps first, or Prepare renews it now') : 'state not reported by the core') +
         '. Sign-in tokens stay in the protected vault, never in plain files.');
-      setHeroSub('signed in as ' + acct + ' — Guardian pass ' + (fresh ? 'fresh.' : 'not fresh.'));
+      setHeroSubIfCurrent('signed in as ' + acct + ' — Guardian pass ' + (fresh ? 'fresh.' : 'not fresh.'));
     } else {
       setCard(card, 'Not signed in', 'Not signed in',
         'The core reports no active account. Sign-in tokens stay in the protected vault, never in plain files.');
-      setHeroSub('not signed in — the core reports no active account.');
+      setHeroSubIfCurrent('not signed in — the core reports no active account.');
     }
     // G5 (contract): bootstrap / connect failure reasons from
     // GET /api/status are surfaced on the page in the core's own
@@ -2592,7 +2609,7 @@ async function paintMozillaAccount(opts) {
     setCard(card, 'Unknown', 'Account state unknown',
       'The Mozilla core did not answer: ' + (e.message || e) +
       ' Sign in starts the core and opens Mozilla\u2019s own sign-in page; this app verifies the sign-in itself.');
-    setHeroSub('account state unknown — the core did not answer.');
+    setHeroSubIfCurrent('account state unknown — the core did not answer.');
     paintMozillaSignedOutControls(); // last known state governs; unknown alone disables nothing
   }
 }
@@ -7800,6 +7817,13 @@ async function paintAccountMozilla() {
   if (!pill || !title) return;
   const paintGen = ++mozillaAccountPaintGen;
   const paintCurrent = () => paintGen === mozillaAccountPaintGen;
+  /* BUILD 2067 FB (ADV-4): screen captured at paint start
+   * like paintMozillaAccount. This painter writes no hero
+   * suffix — card/state only, unchanged wherever it lands
+   * — so there is no per-screen write to gate here; the
+   * capture keeps the pair symmetric if one is ever added. */
+  const paintScreen = currentScreen;
+  void paintScreen;
   const set = (el, txt) => { if (el) el.textContent = txt; };
   try {
     await CTRLS.mozilla.ensureCoreRunning();
