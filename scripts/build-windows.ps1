@@ -417,7 +417,10 @@ $stubSuites = @(
     # BUILD 2067 PA/PB: adversarial round-11 session paint
     # + watcher toggle re-read locks.
     'build2067-pa-stub-test.cjs',
-    'build2067-pb-stub-test.cjs'
+    'build2067-pb-stub-test.cjs',
+    # BUILD 2067 QB: adversarial round-12 boot-refresh
+    # membership + watcher post-probe counter locks.
+    'build2067-qb-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

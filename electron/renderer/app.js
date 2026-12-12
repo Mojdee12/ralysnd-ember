@@ -1058,8 +1058,27 @@ async function refreshSubscriptionsOnBoot() {
      * awaited fetches — turning subscriptionAutoUpdate
      * off mid-loop stops the remaining boot refresh. */
     if (settingGet('subscriptionAutoUpdate') !== true) break;
+    /* ADV12-4: the loop iterates a snapshot taken before
+     * sequential awaited fetches — a subscription deleted
+     * while an earlier fetch ran was still fetched next
+     * iteration, re-importing its profiles as orphans
+     * under a dead subId. Same identity recheck
+     * subAutoTick carries (normalizeSubscription returns
+     * the live record, so includes() is exact; a
+     * delete-then-re-add is a different record and is not
+     * this loop's to refresh). Per-sub autoUpdate is not
+     * a boot opt-out by design — the global toggle above
+     * governs — so only membership is rechecked. */
+    if (!(store.subscriptions || []).includes(s)) continue;
     if (now - (s.lastFetchedAt || 0) < intervalMs) continue;
-    try { await importSubscription(await subscriptionUrl(s), s); }
+    try {
+      const url = await subscriptionUrl(s);
+      /* ADV12-4: subscriptionUrl awaits the vault — a
+       * delete landing in that window must not start the
+       * import either. */
+      if (!(store.subscriptions || []).includes(s)) continue;
+      await importSubscription(url, s);
+    }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
   }
 }
@@ -1113,7 +1132,13 @@ async function autoUpdateOneSubscription(rec) {
     await S.updateSubscription(rec.id);
     await syncOneSubToStore(rec.id);
   } else {
-    await importSubscription(await subscriptionUrl(rec), rec);
+    const url = await subscriptionUrl(rec);
+    /* ADV12-4 sibling: subAutoTick rechecks membership
+     * before this call, but subscriptionUrl awaits the
+     * vault — a delete landing there must not start the
+     * import (same guard as the boot refresh). */
+    if (!(store.subscriptions || []).includes(rec)) return;
+    await importSubscription(url, rec);
   }
 }
 async function subAutoTick() {
@@ -8667,7 +8692,30 @@ const blockedWatcher = {
       const dnsServerNow = chainNow.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServerNow !== probedDnsServer) return;
     }
-    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs, downlinkGrowth: growth, probeOk });
+    /* ADV12-5: growth/connectedMs were captured before
+     * the probe await (up to 10 s) — downlink resuming
+     * during the probe was invisible, so a failed probe
+     * still counted and alerted "no traffic is passing"
+     * over a tunnel demonstrably passing traffic. Re-read
+     * the counters now and judge the verdict on current
+     * inputs: window growth recomputed against the same
+     * base sample (max() so a counter that merely held
+     * still never shrinks the evidence; the probe's own
+     * bytes stay inside the epsilon). Resumed traffic
+     * makes the verdict false, so the cleared-verdict
+     * path below resets failedProbes, re-arms dismissal
+     * and clears any standing alert immediately. A
+     * counter reset in the window (downNow below the
+     * pre-probe read or below the base sample) invalidates
+     * the growth evidence — drop the verdict untouched;
+     * once the base sample rolls past the reset the
+     * window is coherent again and ticks re-judge. */
+    const downNow = this.downlink(eng);
+    if (toggleOnNow && probedDnsServer &&
+        (downNow < down || downNow < base.down)) return;
+    const growthNow = Math.max(growth, downNow - base.down);
+    const connectedMsNow = Date.now() - this.since;
+    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs: connectedMsNow, downlinkGrowth: growthNow, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)
     // needs TWO consecutive failed probes before the alert; a
