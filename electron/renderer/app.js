@@ -2442,8 +2442,35 @@ async function startV2rayDonorFace() {
     EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
+  /* ADV9-3: the entry check above is check-to-issue stale
+   * across this path's two awaits (the lanPass vault read,
+   * the ByeDPI hop start — both opt-in, default off). A
+   * user connect landing in either window used to meet an
+   * unconditional spawn: beside a live sing-box session
+   * (two cores, one word), or JOINING the user's Xray
+   * flight (start() single-flights) and stamping
+   * borrowed=false, so the handoff owned and stopped the
+   * user's session — the exact harm the borrowed mark
+   * exists to prevent. Recheck both faces after EACH
+   * await, immediately before issue: a live face is the
+   * user's session, borrowed and returned untouched (no
+   * spawn, no trafficSession overwrite); an active-but-
+   * not-live face refuses honestly instead of joining or
+   * spawning beside it. The sing-box donor path needs no
+   * recheck: entry-to-startWithConfig is synchronous and
+   * it registers its connect op in the same tick. */
+  const recheckFacesAtIssue = () => {
+    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+    if (live) { live.borrowed = true; return live; }
+    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
+      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+    }
+    return null;
+  };
   const lanPass = settingGet('lanSharing')
     ? await secretsGet('lanAuthPass').catch(() => null) : null;
+  let issueFace = recheckFacesAtIssue();
+  if (issueFace) return issueFace;
   const donorSocksPort = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
   /* BUILD 2064 (M-1): custom profiles build verbatim through
    * the shared plan (named refusals before anything starts);
@@ -2459,6 +2486,21 @@ async function startV2rayDonorFace() {
     v2rayHopActive = true;
     hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
   }
+  /* ADV9-3: second recheck, after the hop await and
+   * OUTSIDE the spawn try — a borrow returns and a refuse
+   * throws without the catch stopping the hop: the user's
+   * Xray attempt may be chained through this very hop
+   * (startForHop single-flights, the funnel chains the
+   * same port), and stopping it would kill their connect
+   * (the ADV4-3 class). v2rayHopActive stays set, so the
+   * user's own disconnect/cancel stops the hop; beside a
+   * borrowed sing-box session it rides until that same
+   * disconnect. Only synchronous config build sits
+   * between this recheck and start() being issued, and
+   * start() registers its flight synchronously, so no
+   * user attempt can interleave or be joined. */
+  issueFace = recheckFacesAtIssue();
+  if (issueFace) return issueFace;
   try {
     if (customBuilt) {
       await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
@@ -2478,7 +2520,11 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
-  CTRLS.v2ray.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
+  /* ADV8-1 + ADV9-3: freshly spawned by the handoff —
+   * owned. Truthful only because the issue recheck proved
+   * no live/active face and start() was issued
+   * synchronously after it, so this spawn joined nobody. */
+  CTRLS.v2ray.borrowed = false;
   return CTRLS.v2ray;
 }
 /* The donor stop (WS-C, H-6): stops the SAME object the start

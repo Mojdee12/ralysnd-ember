@@ -2924,7 +2924,12 @@ const firstIdxAfter = (method, idx) =>
         ok(ec.engineState.get('v2ray') === 'Failed',
           'MA-13 (ADV8-1 MUTATION) sibling guard removed: zombie exit Failed over live Xray — proving MA-6b bites');
       }
-      /* MA-14 MUTATION: donor active-face wait removed. */
+      /* MA-14 MUTATION: donor active-face wait removed.
+       * BUILD 2067 NB (ADV9-3) re-pin: the issue recheck is
+       * now the second line — with the entry wait mutated
+       * out the donor refuses at issue instead of spawning
+       * beside the connecting sing-box, so MA-7a still
+       * bites (no wait, no borrow) via the refuse. */
       {
         const mutated = appSrc.replace(
           'const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);',
@@ -2933,10 +2938,11 @@ const firstIdxAfter = (method, idx) =>
         const h = makeDonor(mutated);
         const hold = deferred();
         h.CTRLS.singbox._unsettledOps.add({ kind: 'connect', settledPromise: hold.promise });
-        const face = await h.startV2rayDonorFace();
+        const r = await settle(h.startV2rayDonorFace());
         hold.resolve();
-        ok(face === h.CTRLS.v2ray && h.D.startCalls === 1,
-          'MA-14 (ADV8-1 MUTATION) donor wait removed: second core spawns beside connecting sing-box — proving MA-7a bites');
+        ok(!!r.e && /still connecting/.test(r.e.message) &&
+           h.D.startCalls + h.D.sbStartCalls === 0,
+          'MA-14 (ADV8-1 MUTATION, NB re-pin) donor wait removed: issue recheck refuses, no second core — proving MA-7a bites');
       }
       /* MA-15 MUTATION: pre-paint back to Xray-running only. */
       {
