@@ -219,8 +219,8 @@ function resetWord(e) { EC.engineState.set(e, 'Idle'); }
    * gone — its CONNECT/DISCONNECT flip lives in the row kebab now. */
   ok(!/function renderInspector\(\)/.test(appSrc) && !/\.insp/.test(appSrc) && !/insp-ping|insp-dnsping|insp-reset|insp-speed/.test(appSrc),
     'F-17 (FIX2): renderInspector() is removed — dead code since the B-5 grouped view (zero callers, no .insp element, no insp-* buttons)');
-  ok(/label: liveConnected \? 'Disconnect' : 'Connect'/.test(appSrc) && /isConnectedWord\(engineState\.get\(p\.engine === 'singbox'/.test(appSrc),
-    'F-17 (FIX2): the row kebab Connect item flips to Disconnect while its engine is connected (the inspector behaviour, kept)');
+  ok(/label: liveConnected \? 'Disconnect' : 'Connect'/.test(appSrc) && /const liveConnected = isConnectedWord\(engineState\.get\(word\)\)/.test(appSrc) && /const word = profileWord\(p\)/.test(appSrc),
+    'F-17 (FIX2) [2067 OA re-pin: face->word]: the row kebab Connect item flips to Disconnect while its engine is connected (the inspector behaviour, kept)');
   ok(!/stopDaemon/.test(ctrlSrc), 'F-17 dead code: LanternEngine.stopDaemon removed (full-tree grep: zero callers)');
   ok(!/sessionBudget\s*:/.test(appSrc) && !/sessionBudget\s*:/.test(mainSrc) &&
      !/batteryReport\s*:/.test(appSrc) && !/batteryReport\s*:/.test(mainSrc) &&

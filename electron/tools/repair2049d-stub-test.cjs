@@ -141,6 +141,7 @@ function extractFn(src, marker) {
 }
 const funnelSrc = [
   /* BUILD 2067 ADV2-1: funnel attempt-token state + helpers */
+  extractFn(appSrc, 'function wordOfFace'),
   'let toggleAttemptSeq = {};',
   extractFn(appSrc, 'function claimToggleAttempt'),
   extractFn(appSrc, 'function toggleAttemptCurrent'),

@@ -674,8 +674,8 @@ const HY2 = 'hysteria2://passw0rd@hy.example.net:443?sni=hy.example.net#Fixture%
      /applyShortcutRoute/.test(httpApiSrc) &&
      /subscribePush\('app\.shortcutToggle'/.test(appSrc),
     'E Global shortcut: POST /api/shortcut routes to applyShortcutRoute in main, and the renderer subscribes to the app.shortcutToggle push event');
-  ok(/subscribePush\('app\.shortcutToggle', \(\) => \{ toggleConnect\(store\.selectedEngine \|\| 'mozilla'\); \}\)/.test(appSrc),
-    'E Global shortcut: the renderer answers app.shortcutToggle by toggle-connecting the selected engine');
+  ok(/subscribePush\('app\.shortcutToggle', \(\) => \{ toggleConnect\(selectedWordEngine\(\)\); \}\)/.test(appSrc),
+    'E Global shortcut [2067 OA re-pin: selectedWordEngine]: the renderer answers app.shortcutToggle by toggle-connecting the selected engine');
   ok(sliceOf(mainSrc, 'function applyShortcutRoute(opts)', 'function storeGet').includes('saveState();') &&
      sliceOf(mainSrc, 'function applyShortcutRoute(opts)', 'function storeGet').includes('applyShortcut();'),
     'E Global shortcut: applyShortcutRoute persists the flag and re-applies registration in main');
