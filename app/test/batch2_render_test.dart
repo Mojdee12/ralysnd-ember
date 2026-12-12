@@ -48,7 +48,15 @@ CoreController _deadCore() {
 XrayController _sampleXray() {
   final xray = XrayController();
   addTearDown(xray.dispose);
-  final now = DateTime.now();
+  // Build 2190: pin the seed instant itself, not just the
+  // UI clock — the band also renders the absolute expiry
+  // date ("expires 2027-01-01"), which rolled daily off
+  // DateTime.now() and broke the golden every midnight.
+  // 2026-12-11 + 21 days = 2027-01-01, the golden's date.
+  // "Updated N h ago" reads the real clock, so lastUpdatedMs
+  // below stays relative to DateTime.now(), not to `now`.
+  final now = DateTime(2026, 12, 11, 12);
+  final realNow = DateTime.now();
   // Build 2183 (W-SCANZERO): pin the UI clock to the seed
   // instant — the Subscriptions band renders "N days left"
   // from `remainingDaysAt(nowForUi())`, and the seed expiry
@@ -132,7 +140,7 @@ XrayController _sampleXray() {
       totalBytes: 100 << 30,
       expireEpochSec:
           now.add(const Duration(days: 21)).millisecondsSinceEpoch ~/ 1000,
-      lastUpdatedMs: now
+      lastUpdatedMs: realNow
           .subtract(const Duration(hours: 3))
           .millisecondsSinceEpoch,
       profileCount: 24,
@@ -146,7 +154,7 @@ XrayController _sampleXray() {
       totalBytes: 50 << 30,
       expireEpochSec:
           now.add(const Duration(days: 6)).millisecondsSinceEpoch ~/ 1000,
-      lastUpdatedMs: now
+      lastUpdatedMs: realNow
           .subtract(const Duration(days: 1))
           .millisecondsSinceEpoch,
       profileCount: 9,

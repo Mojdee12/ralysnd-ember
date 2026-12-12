@@ -12127,6 +12127,7 @@ class XrayController extends ChangeNotifier {
         socksPort: settings.socksPort,
         socksUser: _lanUser,
         socksPass: _lanPass,
+        ipv6Route: settings.ipv6Route,
       );
       if (r == null) return null;
       if (r.error == 'no-vpn') return null;
@@ -13697,6 +13698,7 @@ class XrayController extends ChangeNotifier {
       socksPort: settings.socksPort,
       socksUser: _lanUser,
       socksPass: _lanPass,
+      ipv6Route: settings.ipv6Route,
     );
     checkAlive();
     _lastProofFetchError = (r == null || r.ok) ? '' : r.error;

@@ -1740,10 +1740,15 @@ class MainActivity : FlutterActivity() {
                     val socksPort = call.argument<Int>("socksPort") ?: 10808
                     val socksUser = call.argument<String>("socksUser") ?: ""
                     val socksPass = call.argument<String>("socksPass") ?: ""
+                    // Build 2190 (S-1): the IPv6-route setting;
+                    // absent keeps the 2189 A-only behaviour.
+                    val ipv6Route =
+                        call.argument<Boolean>("ipv6Route") ?: false
                     inBackground(result) {
                         XrayTester.realPathFetch(
                             this, url, minBytes, timeoutMs,
                             socksPort, socksUser, socksPass,
+                            ipv6Route,
                         )
                     }
                 }

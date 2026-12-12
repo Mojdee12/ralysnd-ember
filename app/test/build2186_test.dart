@@ -37,8 +37,8 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
   group('H-1 — build number derives from pubspec', () {
-    test('pubspec is 2.2.0+2189', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2189'));
+    test('pubspec is 2.2.0+2190', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2190'));
     });
 
     test('guard script parses pubspec and fails on mismatch', () {

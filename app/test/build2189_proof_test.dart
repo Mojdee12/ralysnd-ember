@@ -123,11 +123,19 @@ void main() {
     test('the fetch binds its socket to the VPN network and '
         'connects to the resolved IP literal', () {
       expect(fetch, contains('network.bindSocket(socket)'));
+      // Build 2190 (S-1): the validated literal (v4 or v6)
+      // is parsed via getByName — never a hostname.
       expect(
         fetch,
-        contains('InetSocketAddress(address, port)'),
+        contains(
+          'InetSocketAddress( '
+          'java.net.InetAddress.getByName(address), port, )',
+        ),
       );
-      expect(fetch, contains('resolveViaCoreDoh(host, socksPort)'));
+      expect(
+        fetch,
+        contains('resolveViaCoreDoh(host, socksPort, ipv6Route)'),
+      );
     });
 
     test('no system-resolver lookup survives in the fetch path', () {
@@ -180,7 +188,8 @@ void main() {
         fetch,
         contains(
           'network.bindSocket(socket) socket.connect( '
-          'InetSocketAddress(address, port),',
+          'InetSocketAddress( '
+          'java.net.InetAddress.getByName(address), port, ),',
         ),
       );
       // SNI + endpoint identification actually applied.
@@ -207,13 +216,18 @@ void main() {
     });
 
     test('the DoH query shape is pinned (2189 review L-16)', () {
+      // Build 2190 (S-1): the query suffix is selected by
+      // the ipv6Route gate (A first, AAAA fallback); the
+      // A filter is unchanged.
       expect(
         resolve,
-        contains(r'URL("$endpoint?name=$host&type=A")'),
+        contains(r'URL("$endpoint?name=$host&$query")'),
       );
       expect(
         resolve,
-        contains('if (answer.optInt("type") != 1) continue'),
+        contains(
+          'if (answer.optInt("type") != 1) { continue }',
+        ),
       );
     });
 
@@ -253,6 +267,7 @@ void main() {
           'fun realPathFetch( context: Context, url: String, '
           'minBytes: Int, timeoutMs: Int, socksPort: Int, '
           'socksUser: String = "", socksPass: String = "", '
+          'ipv6Route: Boolean = false, '
           '): Map<String, Any> { val start = '
           'SystemClock.elapsedRealtime()',
         ),
@@ -270,14 +285,32 @@ void main() {
         resolve,
         contains(
           'private fun resolveViaCoreDoh( host: String, '
-          'socksPort: Int, remainingMs: () -> Int, '
-          '): List<String> { for (endpoint in listOf(',
+          'socksPort: Int, ipv6Route: Boolean, '
+          'remainingMs: () -> Int, '
+          '): List<String> { val out = mutableListOf<String>() '
+          'val queries = if (ipv6Route) { '
+          'listOf("type=A", "type=AAAA") } else { '
+          'listOf("type=A") } for (query in queries) { '
+          // Build 2190 review R-1: the AAAA phase cap
+          // construction sits between the query loop head
+          // and the endpoint loop (pinned in full by the
+          // 2190 lock); re-pointed, not loosened.
+          'val sharedRemainingMs = remainingMs '
+          'val aaaaReserveMs = if (query == "type=AAAA") { '
+          'val remainingAtStart = sharedRemainingMs() '
+          'remainingAtStart - remainingAtStart / 2 '
+          '} else { 0 } '
+          'val remainingMs: () -> Int = { '
+          'sharedRemainingMs() - aaaaReserveMs } '
+          'for (endpoint in listOf(',
         ),
       );
       expect(resolve, contains('optString("data")'));
       expect(
         resolve,
-        contains('if (out.isNotEmpty()) return out'),
+        contains(
+          'if (found.isNotEmpty()) { out.addAll(found) break }',
+        ),
       );
     });
 
@@ -416,7 +449,7 @@ void main() {
           "part.all { it in '0'..'9' } && "
           '(part.length == 1 || !part.startsWith("0")) && '
           '(part.toIntOrNull() ?: 256) <= 255 } ) { '
-          'out.add(data) }',
+          'found.add(data) }',
         ),
       );
       expect(resolve, contains('body.write(buffer, 0, read)'));
@@ -431,7 +464,7 @@ void main() {
       expect(fetchMiddle, isNot(contains('return')));
       final resolveMiddle = resolve.substring(
         resolve.indexOf('for (endpoint in listOf('),
-        resolve.indexOf('if (remainingMs() <= 0) return emptyList()'),
+        resolve.indexOf('if (remainingMs() <= 0) return out'),
       );
       expect(resolveMiddle, isNot(contains('return')));
     });
@@ -473,9 +506,11 @@ void main() {
       expect(count(fetch, 'return'), 16);
       expect(count(fetch, 'continue'), 1);
       expect(count(fetch, 'break'), 3);
-      expect(count(resolve, 'return'), 3);
-      expect(count(resolve, 'continue'), 6);
-      expect(count(resolve, 'break'), 3);
+      // Build 2190 (S-1): resolve gains the AAAA branch +
+      // isIpv6Literal helper in this region.
+      expect(count(resolve, 'return'), 10);
+      expect(count(resolve, 'continue'), 7);
+      expect(count(resolve, 'break'), 4);
     });
 
     test('honesty tokens chained (2189 review L-27)', () {
@@ -525,7 +560,8 @@ void main() {
             'var tls: javax.net.ssl.SSLSocket? = null '
             'try { val socket = Socket() plain = socket '
             'network.bindSocket(socket) socket.connect( '
-            'InetSocketAddress(address, port), '
+            'InetSocketAddress( '
+            'java.net.InetAddress.getByName(address), port, ), '
             'remaining().coerceAtLeast(1), )',
         'true, ) as javax.net.ssl.SSLSocket tls = ssl '
             'val params = ssl.sslParameters '
@@ -534,7 +570,7 @@ void main() {
         'ssl.soTimeout = remaining().coerceAtLeast(1) '
             'val handshakeWatchdog = armWatchdog(remaining())',
         r'val request = "GET $path HTTP/1.1\r\n" + '
-            r'"Host: $host\r\n" +',
+            r'"Host: $hostHeader\r\n" +',
         'ssl.outputStream.write( '
             'request.toByteArray(Charsets.US_ASCII), ) '
             'ssl.outputStream.flush() '
@@ -575,11 +611,11 @@ void main() {
         'val text = body.toString("UTF-8") '
             'val answers = org.json.JSONObject(text) '
             '.optJSONArray("Answer") ?: continue '
-            'val out = mutableListOf<String>() '
+            'val found = mutableListOf<String>() '
             'for (i in 0 until answers.length()) { '
-            'val answer = answers.optJSONObject(i) ?: continue',
-        'val data = answer.optString("data") '
-            'val octets = data.split(".") '
+            'val answer = answers.optJSONObject(i) ?: continue '
+            'val data = answer.optString("data")',
+        'val octets = data.split(".") '
             'if (octets.size == 4 &&',
       ]) {
         expect(resolve, contains(chain), reason: chain);
@@ -605,7 +641,8 @@ void main() {
         fetch,
         contains(
           'setSocksAuth(socksUser, socksPass, socksPort) '
-          'resolveViaCoreDoh(host, socksPort) { remaining() } '
+          'resolveViaCoreDoh(host, socksPort, ipv6Route) { '
+          'remaining() } '
           '} finally { setSocksAuth("", "", socksPort) }',
         ),
       );

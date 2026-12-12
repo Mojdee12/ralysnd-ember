@@ -1845,6 +1845,14 @@ object XrayTester {
      * blanket "io". Every read is deadline- and size-
      * bounded: configs are untrusted and this runs on the
      * single worker thread.
+     *
+     * Build 2190 (S-1): with [ipv6Route] on (the IPv6-route
+     * setting, default OFF) resolution also queries AAAA
+     * and the fetch tries v6 literals after v4 within the
+     * same deadline — an IPv6-only exit (no v4 dial-out)
+     * previously false-failed a working tunnel. Off, the
+     * behaviour is exactly 2189: no AAAA query, no v6
+     * attempts into a TUN with no v6 route.
      */
     fun realPathFetch(
         context: Context,
@@ -1854,6 +1862,7 @@ object XrayTester {
         socksPort: Int,
         socksUser: String = "",
         socksPass: String = "",
+        ipv6Route: Boolean = false,
     ): Map<String, Any> {
         val start = SystemClock.elapsedRealtime()
         fun remaining(): Int =
@@ -1883,12 +1892,15 @@ object XrayTester {
             val port = if (target.port > 0) target.port else 443
             val path = target.file.ifEmpty { "/" }
             // Resolve through the core (see the doc above):
-            // DoH JSON over the loopback SOCKS, first answer
-            // set that yields an IPv4 literal wins. Auth is
+            // DoH JSON over the loopback SOCKS; IPv4 literals
+            // first, IPv6 literals appended as fallback when
+            // the IPv6 route is on (build 2190, S-1). Auth is
             // clear-after-probe like tunnelCheck/exitInfo.
             val addresses = try {
                 setSocksAuth(socksUser, socksPass, socksPort)
-                resolveViaCoreDoh(host, socksPort) { remaining() }
+                resolveViaCoreDoh(host, socksPort, ipv6Route) {
+                    remaining()
+                }
             } finally {
                 setSocksAuth("", "", socksPort)
             }
@@ -1904,7 +1916,10 @@ object XrayTester {
                     plain = socket
                     network.bindSocket(socket)
                     socket.connect(
-                        InetSocketAddress(address, port),
+                        InetSocketAddress(
+                            java.net.InetAddress.getByName(address),
+                            port,
+                        ),
                         remaining().coerceAtLeast(1),
                     )
                     val factory =
@@ -1934,8 +1949,25 @@ object XrayTester {
                     } finally {
                         handshakeWatchdog.cancel(false)
                     }
+                    // Build 2190 (S-1): a v6-literal target
+                    // host is bracketed in Host, and an
+                    // explicit port is appended; the common
+                    // hostname/default-port form is unchanged.
+                    val bareHost = host.removePrefix("[")
+                        .removeSuffix("]")
+                    val hostHeader = if (bareHost.contains(":")) {
+                        if (target.port > 0) {
+                            "[$bareHost]:${target.port}"
+                        } else {
+                            "[$bareHost]"
+                        }
+                    } else if (target.port > 0) {
+                        "$bareHost:${target.port}"
+                    } else {
+                        bareHost
+                    }
                     val request = "GET $path HTTP/1.1\r\n" +
-                        "Host: $host\r\n" +
+                        "Host: $hostHeader\r\n" +
                         "User-Agent: Mozilla/5.0 (Windows NT 10.0; " +
                         "Win64; x64) AppleWebKit/537.36 (KHTML, like " +
                         "Gecko) Chrome/131.0.0.0 Safari/537.36\r\n" +
@@ -2070,109 +2102,224 @@ object XrayTester {
     }
 
     /**
-     * Build 2189: resolve [host] to IPv4 literals through
+     * Build 2189: resolve [host] to IP literals through
      * the live core — a DoH JSON query over the loopback
      * SOCKS (the SOCKS handshake carries the DoH hostname,
      * the core resolves and dials it at the exit, TLS
      * authenticates the answer). Two well-known endpoints,
-     * first answer set with an A record wins; empty when
-     * neither answers within the caller's remaining budget.
-     * Never the system resolver: from this disallowed UID
-     * it silently answers from the carrier network (see
-     * [realPathFetch]). Reads are deadline- and size-
-     * bounded (64 KiB): an untrusted exit dripping the
-     * response must not wedge the single worker thread.
-     * Answers are validated as canonical dotted quads —
-     * anything else would be treated as a hostname and
-     * resolved by the system resolver at connect time.
+     * first answer set with a record of the queried type
+     * wins for that type; empty when neither answers within
+     * the caller's remaining budget. Never the system
+     * resolver: from this disallowed UID it silently answers
+     * from the carrier network (see [realPathFetch]). Reads
+     * are deadline- and size-bounded (64 KiB): an untrusted
+     * exit dripping the response must not wedge the single
+     * worker thread. Answers are validated as canonical
+     * literals — anything else would be treated as a
+     * hostname and resolved by the system resolver at
+     * connect time.
+     *
+     * Build 2190 (S-1): A answers first; when [ipv6Route]
+     * is on, AAAA is also queried (same endpoints, budget
+     * and SOCKS auth) and its validated v6 literals are
+     * appended as fallback, so the fetch can fall through
+     * to v6 when the exit has no v4 dial-out. When off, no
+     * AAAA query is made and the result is exactly 2189's.
+     *
+     * Build 2190 review R-1: the optional AAAA phase is
+     * capped at half of the budget remaining when it
+     * starts, reserving the rest for the fetch's
+     * connect/handshake/body — a stalled AAAA DoH must not
+     * starve a working v4 tunnel into a false "timeout".
+     * The cap is a phase deadline (a reserve subtracted
+     * from the shared budget), so it bounds the AAAA
+     * phase's whole endpoint loop: a stalled first
+     * endpoint cannot hand the fallback endpoint a fresh
+     * slice of the reserve. The A phase is uncapped,
+     * exactly as 2189.
      */
     private fun resolveViaCoreDoh(
         host: String,
         socksPort: Int,
+        ipv6Route: Boolean,
         remainingMs: () -> Int,
     ): List<String> {
-        for (endpoint in listOf(
-            "https://cloudflare-dns.com/dns-query",
-            "https://dns.google/resolve",
-        )) {
-            if (remainingMs() <= 0) return emptyList()
-            try {
-                val conn = openViaSocks(
-                    URL("$endpoint?name=$host&type=A"),
-                    socksPort,
-                )
-                conn.connectTimeout = remainingMs().coerceAtLeast(1)
-                conn.readTimeout = remainingMs().coerceAtLeast(1)
-                conn.setRequestProperty(
-                    "Accept",
-                    "application/dns-json",
-                )
-                val dohWatchdog = armWatchdog(remainingMs()) {
-                    conn.disconnect()
-                }
-                if (remainingMs() <= 0) {
-                    // disconnect() before the engine exists is
-                    // a no-op on Android; never enter the
-                    // header phase with an expired budget.
-                    dohWatchdog.cancel(false)
-                    conn.disconnect()
-                    continue
-                }
-                val responseCode = try {
-                    conn.responseCode
-                } finally {
-                    dohWatchdog.cancel(false)
-                }
-                if (responseCode != 200) {
-                    conn.disconnect()
-                    continue
-                }
-                val body = java.io.ByteArrayOutputStream()
-                val buffer = ByteArray(8192)
-                val input = conn.inputStream
-                var capped = false
-                while (true) {
-                    if (remainingMs() <= 0) {
-                        capped = true
-                        break
-                    }
+        val out = mutableListOf<String>()
+        val queries = if (ipv6Route) {
+            listOf("type=A", "type=AAAA")
+        } else {
+            listOf("type=A")
+        }
+        for (query in queries) {
+            // Build 2190 review R-1: shadow remainingMs for
+            // this query phase so every budget check below
+            // (endpoint entry, connect/read timeouts, the
+            // DoH watchdog, the body-read refresh) inherits
+            // the phase cap. AAAA may spend at most half of
+            // what remains at its start; the reserve
+            // (the other half, rounded up) stays for the
+            // fetch. Subtracting a fixed reserve from the
+            // shared budget makes the cap a phase deadline
+            // across both endpoints, not a per-endpoint
+            // timeout. For A the reserve is 0: uncapped.
+            val sharedRemainingMs = remainingMs
+            val aaaaReserveMs = if (query == "type=AAAA") {
+                val remainingAtStart = sharedRemainingMs()
+                remainingAtStart - remainingAtStart / 2
+            } else {
+                0
+            }
+            val remainingMs: () -> Int = {
+                sharedRemainingMs() - aaaaReserveMs
+            }
+            for (endpoint in listOf(
+                "https://cloudflare-dns.com/dns-query",
+                "https://dns.google/resolve",
+            )) {
+                if (remainingMs() <= 0) return out
+                try {
+                    val conn = openViaSocks(
+                        URL("$endpoint?name=$host&$query"),
+                        socksPort,
+                    )
+                    conn.connectTimeout =
+                        remainingMs().coerceAtLeast(1)
                     conn.readTimeout = remainingMs().coerceAtLeast(1)
-                    val read = input.read(buffer)
-                    if (read == -1) break
-                    if (body.size() + read > 65536) {
-                        capped = true
+                    conn.setRequestProperty(
+                        "Accept",
+                        "application/dns-json",
+                    )
+                    val dohWatchdog = armWatchdog(remainingMs()) {
+                        conn.disconnect()
+                    }
+                    if (remainingMs() <= 0) {
+                        // disconnect() before the engine exists
+                        // is a no-op on Android; never enter the
+                        // header phase with an expired budget.
+                        dohWatchdog.cancel(false)
+                        conn.disconnect()
+                        continue
+                    }
+                    val responseCode = try {
+                        conn.responseCode
+                    } finally {
+                        dohWatchdog.cancel(false)
+                    }
+                    if (responseCode != 200) {
+                        conn.disconnect()
+                        continue
+                    }
+                    val body = java.io.ByteArrayOutputStream()
+                    val buffer = ByteArray(8192)
+                    val input = conn.inputStream
+                    var capped = false
+                    while (true) {
+                        if (remainingMs() <= 0) {
+                            capped = true
+                            break
+                        }
+                        conn.readTimeout =
+                            remainingMs().coerceAtLeast(1)
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        if (body.size() + read > 65536) {
+                            capped = true
+                            break
+                        }
+                        body.write(buffer, 0, read)
+                    }
+                    conn.disconnect()
+                    if (capped) continue
+                    val text = body.toString("UTF-8")
+                    val answers = org.json.JSONObject(text)
+                        .optJSONArray("Answer") ?: continue
+                    val found = mutableListOf<String>()
+                    for (i in 0 until answers.length()) {
+                        val answer = answers.optJSONObject(i)
+                            ?: continue
+                        val data = answer.optString("data")
+                        if (query == "type=AAAA") {
+                            if (answer.optInt("type") != 28) {
+                                continue
+                            }
+                            if (isIpv6Literal(data)) {
+                                found.add(data)
+                            }
+                        } else {
+                            if (answer.optInt("type") != 1) {
+                                continue
+                            }
+                            val octets = data.split(".")
+                            if (octets.size == 4 &&
+                                octets.all { part ->
+                                    part.isNotEmpty() &&
+                                        part.all {
+                                            it in '0'..'9'
+                                        } &&
+                                        (part.length == 1 ||
+                                            !part.startsWith("0")) &&
+                                        (part.toIntOrNull()
+                                            ?: 256) <= 255
+                                }
+                            ) {
+                                found.add(data)
+                            }
+                        }
+                    }
+                    if (found.isNotEmpty()) {
+                        out.addAll(found)
                         break
                     }
-                    body.write(buffer, 0, read)
+                } catch (e: Exception) {
+                    // Try the next endpoint; empty is the
+                    // verdict for this query type.
                 }
-                conn.disconnect()
-                if (capped) continue
-                val text = body.toString("UTF-8")
-                val answers = org.json.JSONObject(text)
-                    .optJSONArray("Answer") ?: continue
-                val out = mutableListOf<String>()
-                for (i in 0 until answers.length()) {
-                    val answer = answers.optJSONObject(i) ?: continue
-                    if (answer.optInt("type") != 1) continue
-                    val data = answer.optString("data")
-                    val octets = data.split(".")
-                    if (octets.size == 4 && octets.all { part ->
-                            part.isNotEmpty() &&
-                                part.all { it in '0'..'9' } &&
-                                (part.length == 1 ||
-                                    !part.startsWith("0")) &&
-                                (part.toIntOrNull() ?: 256) <= 255
-                        }
-                    ) {
-                        out.add(data)
-                    }
-                }
-                if (out.isNotEmpty()) return out
-            } catch (e: Exception) {
-                // Try the next endpoint; empty is the verdict.
             }
         }
-        return emptyList()
+        return out
+    }
+
+    /**
+     * Build 2190 (S-1): canonical IPv6-literal validation
+     * for AAAA answers, the v6 twin of the dotted-quad
+     * check — hex/colon charset only (no zone id, no
+     * embedded-v4 dots), "::" at most once, groups of 1-4
+     * hex digits (8 uncompressed, at most 7 beside "::"),
+     * then parsed via InetAddress.getByName on that literal
+     * only (never a hostname: the charset/structure checks
+     * above mean no name can reach it) and required to be
+     * an Inet6Address other than the unspecified address.
+     * Anything else is dropped, never resolved.
+     */
+    private fun isIpv6Literal(data: String): Boolean {
+        if (!data.contains(":") || data.contains("%")) {
+            return false
+        }
+        if (!data.all {
+                it in '0'..'9' || it in 'a'..'f' ||
+                    it in 'A'..'F' || it == ':'
+            }
+        ) {
+            return false
+        }
+        val halves = data.split("::")
+        if (halves.size > 2) return false
+        fun groups(part: String): List<String> =
+            if (part.isEmpty()) emptyList() else part.split(":")
+        val all = groups(halves[0]) +
+            if (halves.size == 2) groups(halves[1]) else emptyList()
+        if (all.any { it.isEmpty() || it.length > 4 }) {
+            return false
+        }
+        if (halves.size == 1 && all.size != 8) return false
+        if (halves.size == 2 && all.size > 7) return false
+        val parsed = try {
+            java.net.InetAddress.getByName(data)
+        } catch (e: Exception) {
+            return false
+        }
+        return parsed is java.net.Inet6Address &&
+            !parsed.isAnyLocalAddress
     }
 
     /**

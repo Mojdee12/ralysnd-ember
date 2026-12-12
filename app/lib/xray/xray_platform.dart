@@ -636,10 +636,14 @@ class XrayPlatform {
   /// falls back to the carrier resolver and its DPI
   /// block-page answers, which false-failed every proof
   /// and Lab real check on the owner's carrier while real
-  /// traffic flowed.
-  static Future<RealPathFetchResult?> realPathFetch({required String url, required int minBytes, required int timeoutMs, required int socksPort, String socksUser = '', String socksPass = ''}) async {
+  /// traffic flowed. Build 2190 (S-1): [ipv6Route] (the
+  /// IPv6-route setting, default OFF) also resolves AAAA
+  /// through the core and tries v6 literals after v4, so an
+  /// IPv6-only exit no longer false-fails; OFF is exactly
+  /// the 2189 A-only behaviour.
+  static Future<RealPathFetchResult?> realPathFetch({required String url, required int minBytes, required int timeoutMs, required int socksPort, String socksUser = '', String socksPass = '', bool ipv6Route = false}) async {
     try {
-      final m = await _channel.invokeMapMethod<String, dynamic>('xrayRealPathFetch', {'url': url, 'minBytes': minBytes, 'timeoutMs': timeoutMs, 'socksPort': socksPort, 'socksUser': socksUser, 'socksPass': socksPass});
+      final m = await _channel.invokeMapMethod<String, dynamic>('xrayRealPathFetch', {'url': url, 'minBytes': minBytes, 'timeoutMs': timeoutMs, 'socksPort': socksPort, 'socksUser': socksUser, 'socksPass': socksPass, 'ipv6Route': ipv6Route});
       if (m == null) return null;
       return RealPathFetchResult(ok: (m['ok'] as num?)?.toInt() == 1, ms: (m['ms'] as num?)?.toInt() ?? -1, bytes: (m['bytes'] as num?)?.toInt() ?? 0, status: (m['status'] as num?)?.toInt() ?? -1, error: m['error'] is String ? m['error'] as String : '');
     } catch (_) { return null; }
