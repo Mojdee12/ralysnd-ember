@@ -29,7 +29,8 @@ const panel = app.slice(panelStart, panelEnd);
 // L-2065-1 auto-ping on open, arman stale rule
 ok(/MOZILLA_PING_STALE_MS = 10 \* 60 \* 1000/.test(app), 'stale bound is arman 10 min');
 ok(/const stale = !pingedAtMs \|\| \(Date\.now\(\) - pingedAtMs\) > MOZILLA_PING_STALE_MS/.test(panel), 'auto-test when pinged_at null or stale');
-ok(/if \(!noAccounts && \(stale \|\| \(opts && opts\.freshTest\)\)\)/.test(panel), 'auto-test gated on account only');
+ok(/if \(!noAccounts && \(\(opts && opts\.freshTest\) \|\| \(accountKnown && stale\)\)\)/.test(panel),
+  'auto-test gated on a KNOWN account (2066 A-M3: transient status failure must not auto-run into the gate banner); manual freshTest still runs when unknown');
 ok(/runPing\(current\.map\(l => l\.code\)\.filter\(Boolean\), !!\(opts && opts\.freshTest\), !\(opts && opts\.freshTest\)\)/.test(panel), 'auto run measures ALL codes, fresh:false + auto:true unless header Test');
 
 // L-2065-2 the 2064 error: no forced prepare gate (negative control)
@@ -49,7 +50,9 @@ ok(/toLowerCase\(\) === String\(country\)\.toLowerCase\(\)\) return;/.test(panel
 // L-2065-5 single-flight supersede by run-id (negative: refusal note gone)
 ok(/const runId = \+\+mozillaPingRunId;/.test(panel), 'run-id supersede');
 ok(!/A ping run is already in progress/.test(panel), 'NEGATIVE: second-run refusal gone');
-ok(/if \(runId !== mozillaPingRunId\) return;/.test(panel), 'late records of a superseded run dropped');
+ok(/const runCurrent = \(\) => !runClosed && runId === mozillaPingRunId && paintCurrent\(\);/.test(panel) &&
+   /if \(!runCurrent\(\) \|\| !rec \|\| !rec\.code\) return;/.test(panel),
+  'late records of a superseded run dropped (2066 A-M2: run-id + paint epoch + run-closed)');
 
 // L-2065-6 fresh flag reaches the wire shape
 ok(/async pingLocations\(codes, onPing, opts\)/.test(ctrls), 'adapter pingLocations takes opts');
@@ -118,7 +121,8 @@ ok(!/req\.on\('close', onClientClose\)/.test(httpApiSrc),
   'NEGATIVE Moz-4: req close (fires on body-complete) does not cancel every ping');
 ok(/Saving…/.test(panel) && /mozilla-choose-busy/.test(panel) && /aria-disabled/.test(panel),
   'Moz-4: choose-busy visual state (Saving… + dimmed + aria-disabled)');
-ok(/counted = current\.filter\(l => !isRec\(l\)\)/.test(panel) && /c !== 'REC'/.test(panel), 'Moz-4: summary+progress exclude REC from the total');
+ok(/const tested = new Set\(\(codes \|\| \[\]\)\.map\(c => String\(c\)\.toUpperCase\(\)\)\.filter\(c => c !== 'REC'\)\)/.test(panel) && /c !== 'REC'/.test(panel),
+  'Moz-4: summary+progress exclude REC from the total (2066 A-M3: summary scoped to tested codes)');
 ok(/Stopped — partial results shown/.test(panel), 'Moz-4: Stop summary is honest about partial results');
 // A2-1/A2-4 CSS, A2-2 stale copy, A2-5 signed-out controls
 ok(/\.mozilla-ping-progress\{[^}]*font-size:12\.5px[^}]*color:var\(--dim\)/.test(css),
