@@ -304,16 +304,37 @@ for (const [label, outbound, sentinels] of [
   const order = [];
   let stopFails = false, deleteFails = false, startFails = false;
   const logs = [];
+  /* BUILD 2067 HA: SingboxEngine registers unsettled ops and
+   * gates startWithConfig — fake carries the real helpers. */
+  const regStart = ctrlSrc.indexOf('function registerUnsettledOp');
+  const regEnd = ctrlSrc.indexOf('\n}\n', regStart) + 3;
+  const awaitStart = ctrlSrc.indexOf('async function awaitPriorUnsettledOps');
+  const awaitEnd = ctrlSrc.indexOf('\n}\n', awaitStart) + 3;
   class FakeProcEngine {
-    constructor(engine, cfg) { this.engine = engine; this.cfg = cfg; }
+    constructor(engine, cfg) { this.engine = engine; this.cfg = cfg;
+      this._unsettledOps = new Set(); this._gen = { bump: () => 1, stale: () => false }; }
+    _registerOp(kind) { return registerUnsettledOp(this._unsettledOps, kind); }
+    async _awaitPriorOps(gen, exclude) {
+      return awaitPriorUnsettledOps(this._unsettledOps, exclude,
+        { stale: () => false, label: this.engine, logLabel: this.engine, budgetMs: 5000, pollMs: 10 });
+    }
     async stop() { order.push('stop'); if (stopFails) throw new Error('proc.stop refused'); }
     async start() { order.push('start'); if (startFails) throw new Error('connect proof failed'); }
   }
   const sctx = { console, ENGINE_CFG: { singbox: {} }, ProcEngine: FakeProcEngine,
     apiDelete: async () => { order.push('delete'); if (deleteFails) throw new Error('file locked'); return { deleted: true }; },
     apiPost: async () => { order.push('write'); return { path: 'C:\\cfg\\singbox-config.json' }; },
-    shellLogSvc: line => logs.push(String(line)) };
+    shellLogSvc: line => logs.push(String(line)),
+    sleep: ms => new Promise(r => setTimeout(r, ms)),
+    engineState: { set() {}, get() { return 'Idle'; } },
+    connectCancelledError: label => { const e = new Error(label + ' cancelled'); e.cancelled = true; return e; } };
   vm.createContext(sctx);
+  vm.runInContext(ctrlSrc.slice(regStart, regEnd), sctx);
+  vm.runInContext(ctrlSrc.slice(awaitStart, awaitEnd), sctx);
+  sctx.registerUnsettledOp = vm.runInContext('registerUnsettledOp', sctx);
+  sctx.awaitPriorUnsettledOps = vm.runInContext('awaitPriorUnsettledOps', sctx);
+  globalThis.registerUnsettledOp = sctx.registerUnsettledOp;
+  globalThis.awaitPriorUnsettledOps = sctx.awaitPriorUnsettledOps;
   const SingboxEngine = vm.runInContext(ctrlSrc.slice(cStart, cEnd) + '\n;SingboxEngine', sctx);
 
   order.length = 0;

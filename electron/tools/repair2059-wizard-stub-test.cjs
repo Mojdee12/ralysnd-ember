@@ -364,7 +364,7 @@ function sectionWizard() {
    * sweep = 62. BUILD 2065: +1 build2065-lan-stub-test = 63
    * (mozilla2065-pingflow-test.cjs is also registered but,
    * like the contract test, does not match the pattern). */
-  ok(entries === 63, 'WIZ: the stub list holds 63 stub suites (51 + 11 BUILD 2064-registered 2062/2063/2064 sentinels + 1 BUILD 2065 lantern sentinel; a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
+  ok(entries === 64, 'WIZ: the stub list holds 64 stub suites (51 + 11 BUILD 2064-registered 2062/2063/2064 sentinels + 1 BUILD 2065 lantern sentinel + 1 BUILD 2067 HA sentinel; a silently dropped suite defeats the ran==listed assertion)', 'found ' + entries);
 
   /* G6-3 (BUILD 2059 Phase 6 scan): the uninstall-registration
    * AppId GUID lives as a literal in THREE places — the .iss
