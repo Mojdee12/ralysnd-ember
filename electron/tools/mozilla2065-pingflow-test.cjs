@@ -192,11 +192,13 @@ ok(/btn\.classList\.remove\('dis'\); btn\.removeAttribute\('title'\);/.test(app)
   const { createHttpApi } = require(path.join(ROOT, 'host', 'http-api.js'));
   const os = require('node:os');
   let cancelCalls = 0; let mode = 'hang';
+  let settingsConfig = null;
   const apiSrv = createHttpApi({
     rendererDir: path.join(ROOT, 'renderer'),
     portFilePath: path.join(os.tmpdir(), 'ember-f2c-' + process.pid + '.json'),
     mozillaValidate: () => ({}),
     mozillaDriverApi: async () => ({
+      settings: async () => settingsConfig,
       pingLocationsLive: (codes, { onEvent }) => {
         onEvent({ code: 'DE', ping_ms: 42 });
         if (mode === 'done') return { promise: Promise.resolve({ pingedAt: null, measured: 1 }), cancel: () => { cancelCalls++; } };
@@ -230,6 +232,45 @@ ok(/btn\.classList\.remove\('dis'\); btn\.removeAttribute\('title'\);/.test(app)
     await new Promise(r => setTimeout(r, 200));
     assert.strictEqual(cancelCalls, 0);
     ok(true, 'NEGATIVE Moz-4 unit: normal completion does not cancel a finished ping');
+    // BUILD 2066 A-M1 unit: host settings route — explicit ''
+    // Recommended / 'fastest' / code pass; missing/malformed
+    // country refuses by name (Moz-3 unknown at the host
+    // layer), never maps to '' Recommended. Only
+    // proxy.country crosses (a secret beside it stays host-side).
+    const postSettings = async () => {
+      const r = await fetch(base + '/api/mozilla/settings', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-ember-api-token': tok, origin: base, connection: 'close' },
+        body: '{}',
+      });
+      return r.json();
+    };
+    for (const [cfg, want] of [
+        [{ proxy: { country: '', relaySecret: 'SENTINEL' } }, ''],
+        [{ proxy: { country: 'fastest' } }, 'fastest'],
+        [{ proxy: { country: 'DE' } }, 'DE'],
+        [{ proxy: { country: 'de' } }, 'de'],
+        [{ proxy: { country: 'REC' } }, ''],
+        [{ proxy: { country: 'recommended' } }, '']]) {
+      settingsConfig = cfg;
+      const env = await postSettings();
+      assert.strictEqual(env.ok, true, JSON.stringify(env));
+      assert.deepStrictEqual(env.result.json, { proxy: { country: want } });
+      assert.ok(!JSON.stringify(env).includes('SENTINEL'));
+    }
+    ok(true, 'A-M1 unit: explicit Recommended/fastest/code pass, only proxy.country crosses');
+    for (const cfg of [null, undefined, {}, { proxy: null }, { proxy: {} },
+        { proxy: { country: null } }, { proxy: { country: 42 } },
+        { proxy: { country: ['DE'] } }, { proxy: { country: ' ' } },
+        { proxy: { country: ' DE ' } }, { proxy: { country: 'D' } },
+        { proxy: { country: 'DEU' } }, { proxy: { country: 'Germany' } }]) {
+      settingsConfig = cfg;
+      const env = await postSettings();
+      assert.strictEqual(env.ok, false, JSON.stringify({ cfg, env }));
+      assert.match(String(env.error),
+        /proxy\.country is missing or malformed.*Moz-3.*not Recommended/);
+    }
+    ok(true, 'A-M1 unit: missing/malformed country refuses named, never fakes Recommended');
   } finally { await apiSrv.stop(); }
   console.log('\nALL', n, 'CHECKS PASS');
 })().catch(e => { console.error('FAIL', e); process.exit(1); });

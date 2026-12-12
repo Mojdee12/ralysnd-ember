@@ -2154,12 +2154,127 @@ function translateRe2Regexp(pat) {
 }
 const RE2_COMPILED_CACHE = new Map();
 const RE2_MATCH_CACHE = new Map();
+/* BUILD 2066 (2065 strict Low, H-1R3-L class): the FV-3
+ * guard judges a regexp by its INTENT, widening the two
+ * spellings that are dead in the core only by accident of
+ * its matcher, so a sole-direct catch-all spelled that way
+ * refuses like the plain spelling. Compiled output is
+ * never touched — this is guard-side judging only.
+ *  (1) Case: the core lowercases the DOMAIN before the
+ *      regex match (router condition.go MatchAny(
+ *      strings.ToLower(domain))) and compiles the pattern
+ *      verbatim, so \.[A-Z]{2}$ / [[:upper:]] / \p{Lu}
+ *      match nothing. Fold positive uppercase literals
+ *      and class members to lowercase for judging
+ *      (example\.DE$ stays narrow). NOT a blanket i flag:
+ *      that would NARROW [^A-Z] (which matches the
+ *      lowercased domain in the core and must keep
+ *      matching probes), so negated classes and escapes
+ *      (\S, \W, \B…) pass through verbatim.
+ *  (2) Dead whitespace: a mandatory literal-whitespace /
+ *      \s / zero-width atom (leading 'regexp: \.[a-z]{2}$',
+ *      internal '\. [a-z]{2}$', '[\s]\.…') can never match
+ *      a hostname. Widen such an atom (quantifier included)
+ *      to optional for judging; a genuinely narrow pattern
+ *      carrying one (foo bar\.example\.com) stays narrow,
+ *      and one narrowed by another group (port 443) still
+ *      builds. Mixed classes ([a-z ], [^ ]) are untouched:
+ *      their other members already face the probes.
+ * Enumeration judging strips the same atoms instead
+ * (regexpEnumerationLabels), so '\. (de|fr|…12)$' counts. */
+function widenDeadWhitespaceAtoms(source, strip) {
+  const src = String(source);
+  let out = '', i = 0;
+  const quantifierAt = j => {
+    const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})\??/.exec(src.slice(j));
+    return m ? m[0].length : 0;
+  };
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '[') {
+      /* Whole class, respecting escapes and a class-fresh
+       * literal ']' (the translator renders it escaped). */
+      let j = i + 1;
+      if (src[j] === '^') j++;
+      if (src[j] === ']') j++;
+      while (j < src.length && src[j] !== ']') {
+        if (src[j] === '\\') j++;
+        j++;
+      }
+      const cls = src.slice(i, Math.min(j + 1, src.length));
+      const inner = cls.slice(1, -1);
+      if (!inner.startsWith('^') &&
+          /^(\s|\\[stnrvf])+$/.test(inner)) {
+        const q = quantifierAt(j + 1);
+        out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
+        i = j + 1 + q;
+      } else {
+        out += cls;
+        i = j + 1;
+      }
+      continue;
+    }
+    if (c === '\\' && src[i + 1] !== 's') {
+      out += src.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (c === '\\' || /[\s\u200b-\u200d\ufeff]/.test(c)) {
+      const atomLen = c === '\\' ? 2 : 1;
+      const q = quantifierAt(i + atomLen);
+      out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
+      i += atomLen + q;
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out;
+}
+function foldRegexpCaseForGuard(source) {
+  const src = String(source);
+  const fold = ch => {
+    const lo = ch.toLowerCase();
+    return lo.length === 1 ? lo : ch;
+  };
+  let out = '', i = 0;
+  while (i < src.length) {
+    const c = src[i];
+    if (c === '\\') {
+      out += src.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
+    if (c === '[') {
+      let j = i + 1;
+      const negated = src[j] === '^';
+      if (negated) j++;
+      if (src[j] === ']') j++;
+      while (j < src.length && src[j] !== ']') {
+        if (src[j] === '\\') j++;
+        j++;
+      }
+      const cls = src.slice(i, Math.min(j + 1, src.length));
+      out += negated ? cls : cls.replace(/\\[\s\S]|[^\\]/g,
+        m => m.length === 2 ? m : fold(m));
+      i = j + 1;
+      continue;
+    }
+    out += fold(c);
+    i++;
+  }
+  return out;
+}
 function compiledRe2Regexp(pat) {
   if (RE2_COMPILED_CACHE.has(pat)) return RE2_COMPILED_CACHE.get(pat);
   const tr = translateRe2Regexp(pat);
   let re = null;
   if (!tr.error) {
-    try { re = new RegExp(tr.source, tr.flags); } catch { re = null; }
+    try {
+      re = new RegExp(
+        foldRegexpCaseForGuard(widenDeadWhitespaceAtoms(tr.source)),
+        tr.flags);
+    } catch { re = null; }
   }
   if (RE2_COMPILED_CACHE.size > 512) RE2_COMPILED_CACHE.clear();
   RE2_COMPILED_CACHE.set(pat, re);
@@ -3031,7 +3146,7 @@ function regexpEnumerationLabels(pat) {
       target.add(m[2]);
     }
   };
-  process(tr.source.toLowerCase(), 0);
+  process(widenDeadWhitespaceAtoms(tr.source, true).toLowerCase(), 0);
   if (RE2_ENUM_CACHE.size > 512) RE2_ENUM_CACHE.clear();
   RE2_ENUM_CACHE.set(pat, labels);
   return labels;
@@ -3049,8 +3164,38 @@ const DOMAIN_SLD_TEMPLATES = (() => {
 })();
 const DOMAIN_SLD_CORE_TEMPLATES =
   ['kxmprtv', 'www.kxmprtv', 'kxm.co', '1234567', 'kxm-prtv'];
+/* BUILD 2066 (2065 strict Low, H-1R3-L class): judge a
+ * domain token by the kind it NAMES, not only the exact
+ * lowercase prefix the core honours. Core prefix parsing
+ * is case-sensitive (geodata rule_parser.go HasPrefix), so
+ * a custom-config REGEXP:\.[a-z]{2}$ / KEYWORD:. / 'regexp :…'
+ * / 'domain: de' falls to the default suffix type and
+ * matches nothing — dead, but a catch-all in intent that
+ * the guard accepted. Normalizing case-variant prefixes
+ * and whitespace around the colon for JUDGING ONLY (the
+ * compiled token is verbatim) closes them; a narrow
+ * REGEXP:example\.com$ still accepts.
+ * dotless: is the core's own expansion, judged exactly:
+ * dotless: -> ^[^.]*$ and dotless:<substr> ->
+ * ^[^.]*<substr>[^.]*$ with substr inserted RAW into the
+ * regex (rule_parser.go) — so dotless: / dotless:foo stay
+ * legit single-label narrow rules, while the alternation
+ * injection dotless:x|[\s\S]* (universal in the core, not
+ * merely fail-safe) refuses like regexp:.* does. */
+function normalizeDomainTokenForGuard(tok) {
+  const m = /^\s*(regexp|domain|full|keyword|geosite|dotless)[\s\u200b-\u200d\ufeff]*:([\s\S]*)$/i
+    .exec(String(tok));
+  if (!m) return tok;
+  const kind = m[1].toLowerCase();
+  const rest = m[2].replace(/^[\s\u200b-\u200d\ufeff]+/, '');
+  if (kind === 'dotless') {
+    return 'regexp:' + (rest ? '^[^.]*' + rest + '[^.]*$' : '^[^.]*$');
+  }
+  return kind + ':' + rest;
+}
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
+  tokens = tokens.map(normalizeDomainTokenForGuard);
   /* A <=1-char keyword matches nearly every host (the old
    * bar) even if a probe happens to lack that character. */
   if (tokens.some(t => t.startsWith('keyword:') && t.length <= 9)) return true;
