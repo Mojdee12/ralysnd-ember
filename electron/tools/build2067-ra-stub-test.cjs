@@ -59,6 +59,8 @@ const region = (src) =>
     '/* ---------- import (B-3) ---------- */') +
   sliceOf(src, 'async function importSubscription',
     '/* Boot refresh (task 5)') +
+  sliceOf(src, 'function dedupeProfilesById',
+    'async function syncSubsProfilesToStore()') + // ADV16-1 helper
   sliceOf(src, 'async function syncOneSubToStore',
     'async function subAutoTick()');
 

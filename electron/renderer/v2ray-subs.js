@@ -383,11 +383,32 @@
     var list = Array.isArray(profiles) ? profiles : [];
     var recs = Array.isArray(subscriptions) ? subscriptions : [];
     var hydrated = 0;
+    /* ADV16-1: adoption dedupes by profile id (identity
+     * too) — a store already holding duplicate copies
+     * (pre-fix failed Update-alls) adopted every copy,
+     * so counts/ping doubled and the next sync doubled
+     * again. The adopted set spans subscriptions: one
+     * id is one profile, so a second sub sharing the
+     * group name (or a live member with that id) does
+     * not adopt it again. Distinct id-less profiles
+     * are never collapsed. */
+    var adoptedIds = new Set(), adoptedRefs = new Set();
+    Object.keys(members).forEach(function (k) {
+      ((members[k] && members[k].profiles) || []).forEach(function (p) {
+        if (!p) return;
+        adoptedRefs.add(p);
+        if (p.id) adoptedIds.add(p.id);
+      });
+    });
     allSubscriptions().forEach(function (sub) {
       var m = members[sub.id];
       if (m && m.profiles && m.profiles.length) return; // live fetch wins
       var mine = list.filter(function (p) {
-        return p && (p.subId === sub.id || (!p.subId && p.group === sub.name));
+        if (!p || adoptedRefs.has(p) || (p.id && adoptedIds.has(p.id))) return false;
+        if (!(p.subId === sub.id || (!p.subId && p.group === sub.name))) return false;
+        adoptedRefs.add(p);
+        if (p.id) adoptedIds.add(p.id);
+        return true;
       });
       if (!mine.length) return;
       var rec = null;
@@ -409,6 +430,23 @@
       hydrated += mine.length;
     });
     return hydrated;
+  }
+
+  /* ADV16-1 delete sibling: a profile deleted from the
+   * store must leave the member lists too, or the next
+   * failed Update-all sync pushes it back (resurrection
+   * with its credential already deleted). */
+  function forgetProfile(id) {
+    if (!id) return 0;
+    var removed = 0;
+    Object.keys(members).forEach(function (k) {
+      var m = members[k];
+      if (!m || !Array.isArray(m.profiles)) return;
+      var before = m.profiles.length;
+      m.profiles = m.profiles.filter(function (p) { return !p || p.id !== id; });
+      removed += before - m.profiles.length;
+    });
+    return removed;
   }
 
   function scratchPort() {
@@ -1125,6 +1163,7 @@
     updateAllSubscriptions: updateAllSubscriptions,
     profilesOf: profilesOf,
     hydrateFromStore: hydrateFromStore,
+    forgetProfile: forgetProfile,
     pingProfile: pingProfile,
     pingSubscription: pingSubscription,
     requestStop: requestStop,

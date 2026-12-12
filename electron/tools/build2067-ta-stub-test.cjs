@@ -310,8 +310,8 @@ function makeWorld(src, opts) {
    * are destroyed again. */
   {
     const mutated = appSrc.replace(
-      '  const keep = oldProfiles.filter((p) => !p.subId ||\n' +
-      '    (storeSubIds.has(p.subId) && !registryIds.has(p.subId)));',
+      '  const keep = dedupeProfilesById(oldProfiles.filter((p) => !p.subId ||\n' +
+      '    (storeSubIds.has(p.subId) && !registryIds.has(p.subId))));',
       '  const keep = oldProfiles.filter((p) => !p.subId);');
     ok(mutated !== appSrc, 'TA-6a harness: store-only-keep mutation applied');
     const W = makeWorld(mutated);
