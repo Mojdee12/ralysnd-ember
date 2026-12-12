@@ -51,7 +51,17 @@ function createSysproxyRun(opts) {
   const exePath = o.exePath || (o.corePaths ? sysproxyExePath(o.corePaths) : null);
   const execFileImpl = o.execFileImpl || execFile;
   const timeoutMs = o.timeoutMs || SYSPROXY_TIMEOUT_MS;
-  return function sysproxyRun(verb, target) {
+  /* BUILD 2067 fix ADV8-3 (adversarial round-8 Low): every
+   * spawned helper child is tracked from the synchronous
+   * spawn until its callback, so the quit-deadline sync
+   * path can terminate a still-held set helper BEFORE its
+   * sync restore (terminateInFlightSync below) instead of
+   * racing it. The helper is one native Go exe with no
+   * shell wrapper and no children of its own
+   * (core/cmd/ember-sysproxy), so killing the tracked
+   * child kills the only writer. */
+  const inFlight = new Set();
+  function sysproxyRun(verb, target) {
     return new Promise((resolve, reject) => {
       if (!exePath) {
         reject(new Error('sysproxy: the system proxy helper path is not wired in this build'));
@@ -70,8 +80,9 @@ function createSysproxyRun(opts) {
           ' (want set, restore, clear or state)'));
         return;
       }
-      execFileImpl(exePath, args, { timeout: timeoutMs, windowsHide: true },
+      const child = execFileImpl(exePath, args, { timeout: timeoutMs, windowsHide: true },
         (err, stdout, stderr) => {
+          if (child) inFlight.delete(child);
           if (err) {
             const text = String(stderr || '').replace(/[\r\n]+$/, '');
             if (text) { reject(new Error(text)); return; }
@@ -108,8 +119,64 @@ function createSysproxyRun(opts) {
             reject(new Error('ember-sysproxy: ' + verb + ' printed an unreadable result: ' + line.trim()));
           }
         });
+      /* Track synchronously at spawn (same tick as the
+       * execFile call — no await can interleave a quit
+       * settle between spawn and tracking). */
+      if (child && typeof child.kill === 'function') inFlight.add(child);
     });
+  }
+  /* ADV8-3: terminate every in-flight helper and wait,
+   * synchronously and bounded, until each is provably
+   * dead — the quit-deadline / session-end sync path runs
+   * this BEFORE its sync restore, so a set helper held
+   * past the settle deadline cannot land the system proxy
+   * after quit: any registry write it made before dying
+   * is removed by the restore that follows, and a dead
+   * helper writes nothing after. Liveness is read from
+   * the OS (process.kill(pid, 0); libuv on Windows checks
+   * STILL_ACTIVE), never from child.exitCode alone — the
+   * sync wait blocks the event loop that would set it.
+   * Returns true when every tracked helper is dead (or
+   * none was in flight); false when the bound expires
+   * with a helper still alive (unkillable/EPERM) — the
+   * caller still runs its sync restore, and the
+   * converge-on-start stranded release remains the
+   * backstop for that residue. Never throws. */
+  sysproxyRun.terminateInFlightSync = function terminateInFlightSync(waitMs) {
+    try {
+      const bound = waitMs != null ? waitMs : 1000;
+      const children = [...inFlight];
+      if (!children.length) return true;
+      for (const child of children) {
+        try { child.kill(); } catch { /* already gone / EPERM — the poll decides */ }
+      }
+      const dead = (child) => {
+        if (child.exitCode != null || child.signalCode != null) return true;
+        if (!child.pid) return true;
+        try { process.kill(child.pid, 0); return false; }
+        catch (e) { return !!(e && e.code === 'ESRCH'); }
+      };
+      const deadline = Date.now() + bound;
+      for (;;) {
+        if (children.every(dead)) {
+          for (const child of children) inFlight.delete(child);
+          return true;
+        }
+        if (Date.now() >= deadline) return false;
+        /* Bounded sync sleep; busy-loop fallback if
+         * Atomics.wait is unavailable in this context. */
+        try {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+        } catch {
+          const until = Date.now() + 10;
+          while (Date.now() < until) { /* spin */ }
+        }
+      }
+    } catch { return false; }
   };
+  /* Test seam: how many helper children are tracked. */
+  sysproxyRun.inFlightCount = function inFlightCount() { return inFlight.size; };
+  return sysproxyRun;
 }
 
 /* The synchronous restore for the session-end settle —

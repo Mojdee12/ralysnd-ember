@@ -343,6 +343,23 @@ async function __wsRereadEngineStates() {
             isConnectedWord(real.word)) break;
         if (engineState.wordSeq(eng) !== seq) continue;
         if (eng === 'lantern' && controllers.lantern) controllers.lantern.daemonRunning = false;
+        /* ADV8-1: a genuine demotion also clears each V2Ray
+         * face's stale `running` from the merged reading's
+         * per-face truth — a dead sing-box session must not
+         * leave sb.running=true behind the demoted word. A
+         * face with a connect flight/op owns its flag (its
+         * attempt sets it on settle), so it is never written
+         * mid-connect. */
+        if (eng === 'v2ray' && real.faces) {
+          for (const key of Object.keys(real.faces)) {
+            const face = controllers[key];
+            if (face && !face._connectFlight &&
+                !(face._unsettledOps && [...face._unsettledOps]
+                  .some(op => op.kind === 'connect'))) {
+              face.running = !!real.faces[key];
+            }
+          }
+        }
         engineState.set(eng, real.word);
         break;
       }
@@ -3025,6 +3042,11 @@ class ByeDpiController {
   /* ADV7-4: a hop session rides ciadpi when it owns it OR
    * shares the Lab's — the scan must refuse/stop for both. */
   get hopInUse() { return this.hopOwned || this._hopShared; }
+  /* ADV8-2: public read of the scan claim for the Lab card
+   * (disable-with-reason at render, incl. a re-render that
+   * lands mid-scan) — the claim itself stays controller-
+   * owned (begin/endDpiScan). */
+  get dpiScanActive() { return this._dpiScanActive; }
   /* ADV7-4: claim the scan synchronously at entry (the
    * scan's first await comes later, so no hop claim can
    * interleave), refusing a second scan and any hop in
@@ -3293,7 +3315,41 @@ class ByeDpiController {
     } catch { return false; }
   }
   async state() { return svc('proc.state', { name: this.proc }); }
-  async toggle(strategyId) { return this.running ? this.stop() : this.start(strategyId); }
+  /* BUILD 2067 fix ADV8-2 (adversarial round-8 Low): the Lab
+   * Start/Stop toggle consulted neither ownership flag
+   * ADV7-4 added — Stop killed ciadpi under a live V2Ray hop
+   * session (fail-closed, ownership flag left true over a
+   * dead proc), and a Stop during the strategy scan landed
+   * (running=false) only for the scan to start the remaining
+   * strategies anyway, overriding the user's stop. The
+   * toggle now refuses synchronously, before issuing
+   * anything, while a hop rides ciadpi (owned or shared —
+   * disconnect V2Ray first) or a scan is active (the scan's
+   * own Cancel button is the honoured stop; a toggle Start
+   * between strategies would equally compete with the
+   * scan). The card disables the button with the same
+   * reason; this refusal is the door itself, so no caller
+   * shape can bypass it. Direct stop() callers are
+   * stopForHop and the scan's stopVerified only — both are
+   * the owners, deliberately unguarded. */
+  async toggle(strategyId) {
+    if (this.hopInUse) {
+      throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before starting or stopping the DPI Lab.');
+    }
+    /* stopForHop clears the ownership flags at issue, before
+     * its stop settles — a toggle in that window would race
+     * the hop teardown, so an unsettled hop-stop refuses
+     * too (the hop session is ending; retry once it lands). */
+    for (const op of this._unsettledOps) {
+      if (op.kind === 'hop-stop') {
+        throw new Error('The V2Ray ByeDPI hop is stopping — wait for it to finish before starting or stopping the DPI Lab.');
+      }
+    }
+    if (this._dpiScanActive) {
+      throw new Error('The DPI strategy scan is running — cancel the scan before starting or stopping the DPI Lab.');
+    }
+    return this.running ? this.stop() : this.start(strategyId);
+  }
 }
 
 /* Mozilla Guardian / Prepare (UI-S-B2 task 1) — LIVE via the
@@ -3574,7 +3630,7 @@ class MozillaController extends ProcEngine {
       getBootstrapChoice: () => self._bootstrapChoice(),
       donorStart: (donor) => self._donorStart(donor),
       donorStop: (donor, face) => self._donorStop(donor, face),
-      donorSocksAddress: (donor) => self.donorSocksAddress(donor),
+      donorSocksAddress: (donor, face) => self.donorSocksAddress(donor, face),
       tcpProbe: (host, port) => self._tcpProbe(host, port),
       trafficProof: () => self._trafficProofConnect(),
       clearSignInStorage: () => apiPost('/api/mozilla/clear-signin-storage', {}),
@@ -3812,10 +3868,21 @@ class MozillaController extends ProcEngine {
    * address) from the engine the handoff actually starts.
    * V2Ray's is the live xray.settings.socksPort (the canonical
    * settings' socksPort, default 10808). */
-  donorSocksAddress(donor) {
+  donorSocksAddress(donor, face) {
     const s = this.bootstrapSettings || (typeof window !== 'undefined' ? window.__emberSettings : {}) || {};
     switch (donor || this._bootstrapChoice()) {
-      case 'v2ray': return '127.0.0.1:' + (Number(s.socksPort) || 10808);
+      case 'v2ray': {
+        /* ADV8-1 audit sibling: the donor face may be
+         * sing-box, whose SOCKS is 20862 — always answering
+         * the Xray port made the donor wait probe a dead
+         * port for a sing-box donor and bootstrap always
+         * timed out. The started face's own cfg port wins;
+         * the Xray face keeps the settings-derived port. */
+        if (face && face.cfg && face.cfg.proc === 'singbox' && face.cfg.socksPort) {
+          return '127.0.0.1:' + face.cfg.socksPort;
+        }
+        return '127.0.0.1:' + (Number(s.socksPort) || 10808);
+      }
       default: return null;
     }
   }
@@ -3845,7 +3912,15 @@ class MozillaController extends ProcEngine {
      * a face that lacks it. Regression lock: repair2049's
      * ordering leg (donor start -> prepare {socks} -> stop). */
     if (typeof face.isUp !== 'function') face.isUp = () => !!(face && face.running === true);
-    face.borrowed = wasRunning;
+    /* ADV8-1 audit sibling: a face that was CONNECTING (not
+     * yet running) when the donor start began is the user's
+     * own attempt — the hook marks it borrowed when it
+     * returns that pre-existing face, and that mark must
+     * survive: overwriting it with wasRunning=false made
+     * the handoff OWN (and stop) the user's session. The
+     * hook assigns borrowed on every return path (fresh
+     * spawn = false), so no stale mark can leak. */
+    face.borrowed = wasRunning || face.borrowed === true;
     return face;
   }
   async _donorStop(donor, face) {
@@ -5050,6 +5125,68 @@ async function readMozillaRealState(opts) {
   if (st) return { word: 'Idle', running: false, detail: 'the core answers but the proxy is off' };
   return { word: 'Idle', running: false };
 }
+/* BUILD 2067 fix ADV8-1 (adversarial round-8 Medium): the
+ * 'v2ray' word has TWO faces — Xray (controllers.v2ray) and
+ * sing-box (controllers.singbox) — and the re-read dispatch
+ * always read the Xray face. A live sing-box session read
+ * back as the idle Xray face: the WS-reconnect re-read
+ * demoted Connected to Idle over the live tunnel (observers
+ * fired: sysproxy restore, session close) on every socket
+ * drop, and the funnel's failure resolution painted the
+ * Xray reading over the sing-box session and wrote
+ * `running` on the wrong face. The dispatch is face-aware
+ * now: BOTH faces are read (the active face first — running,
+ * a connect flight, or an unsettled connect/stop op, the
+ * app.js v2rayFaceActive predicate), and the merged reading
+ * is Connected when EITHER face proves Connected, else
+ * Connecting when either reads Connecting, else null
+ * (unconfirmed) when either surface did not answer, else
+ * Idle — a genuine demotion requires both faces dead. The
+ * reading names its owning face (`face`, the controller
+ * key) and carries each face's proved-running truth
+ * (`faces`) so the funnel writes `running` on the face it
+ * belongs to, never on CTRLS[engine] blindly. */
+function procFaceActive(c) {
+  return !!(c && (c.running || c._connectFlight ||
+    (c._unsettledOps && [...c._unsettledOps]
+      .some(op => op.kind === 'connect' || op.kind === 'stop'))));
+}
+async function readV2rayRealState(opts) {
+  const entries = [['v2ray', controllers.v2ray], ['singbox', controllers.singbox]]
+    .filter(([, c]) => c instanceof ProcEngine);
+  if (!entries.length) return null;
+  /* Active face(s) first: the reading's detail/attribution
+   * then names the session's own face, and a future
+   * short-circuit can never read the idle sibling first. */
+  const ordered = [...entries.filter(([, c]) => procFaceActive(c)),
+    ...entries.filter(([, c]) => !procFaceActive(c))];
+  const readings = [];
+  for (const [key, c] of ordered) {
+    readings.push({ key, rs: await readProcRealState(c, opts) });
+  }
+  const faces = {};
+  for (const [key] of entries) faces[key] = false;
+  for (const { key, rs } of readings) {
+    if (rs && rs.word === 'Connected') faces[key] = true;
+  }
+  const pick = word => readings.find(({ rs }) => rs && rs.word === word);
+  const connected = pick('Connected');
+  if (connected) {
+    return { word: 'Connected', running: true, face: connected.key, faces,
+      detail: 'the ' + connected.key + ' face proved Connected' };
+  }
+  const connecting = pick('Connecting');
+  if (connecting) {
+    return { word: 'Connecting', running: false, face: connecting.key, faces,
+      detail: 'the ' + connecting.key + ' face: ' +
+        (connecting.rs.detail || 'the process is running but unproven') };
+  }
+  if (readings.some(({ rs }) => !rs)) return null;
+  const active = ordered.find(([, c]) => procFaceActive(c));
+  return { word: 'Idle', running: false,
+    face: active ? active[0] : 'v2ray', faces,
+    detail: 'both V2Ray faces read Idle' };
+}
 /* The funnel's one re-read entry (app.js resolveFromRealState
  * calls this): dispatch by engine to its §3 surface. */
 async function readRealState(engine, opts) {
@@ -5057,6 +5194,7 @@ async function readRealState(engine, opts) {
   if (!c) return null;
   if (engine === 'lantern') return readLanternRealState();
   if (engine === 'mozilla') return readMozillaRealState(opts);
+  if (engine === 'v2ray') return readV2rayRealState(opts);
   if (c instanceof ProcEngine) return readProcRealState(c, opts);
   return null;
 }
@@ -5204,9 +5342,26 @@ function wireServiceEvents() {
         seenExit.add(c);
         if (c.cfg && ev.data && ev.data.name === c.cfg.proc && c.running) {
           c.running = false;
-          const word = (exitCause === 'host-stop' || ev.data.code === 0) ? 'Idle' : 'Failed';
-          engineState.set(name, word);
-          if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== name) engineState.set(f, word);
+          /* ADV8-1 audit sibling: the paint key is the
+           * controller's ENGINE word, never its registry key
+           * — the sing-box face is registered as 'singbox'
+           * but paints 'v2ray', so its core dying mid-session
+           * painted a phantom 'singbox' word and left the
+           * stale v2ray Connected standing. And the paint is
+           * skipped while a SIBLING face of the same word is
+           * active (running, connecting, or stopping): that
+           * face owns the word — a zombie core's exit must
+           * not paint Failed over the live/connecting
+           * session. Own `running` clears first, so two
+           * near-simultaneous exits still paint on the
+           * second handler. */
+          const siblingActive = Object.values(controllers).some(other =>
+            other && other !== c && other.engine === c.engine && procFaceActive(other));
+          if (!siblingActive) {
+            const word = (exitCause === 'host-stop' || ev.data.code === 0) ? 'Idle' : 'Failed';
+            engineState.set(c.engine, word);
+            if (Array.isArray(c.faceEngines)) for (const f of c.faceEngines) if (f !== c.engine) engineState.set(f, word);
+          }
           /* BUILD 2059 (Phase 3, Mozilla — failedFast): the
            * controller hears its own proc's exit, so a fast
            * death is recorded even when the paint above says

@@ -68,6 +68,19 @@
  * supersede a teardown window: it refuses while
  * connecting/in-flight and awaits a choose flight first.
  *
+ * BUILD 2067 fix round MA extends it with round-8 ADV8-1
+ * (Medium: readRealState('v2ray') always read the Xray face
+ * while sing-box paints the same word — WS reconnect demoted
+ * a live sing-box session to Idle, funnel resolution painted
+ * and wrote `running` on the wrong face). Face-aware
+ * dispatch reads both faces (active first) and merges
+ * Connected>Connecting>null>Idle with per-face truth;
+ * audit siblings: proc.exit phantom 'singbox' paint +
+ * sibling-active guard, funnel pre-paint, donor spawn beside
+ * a connecting face + borrowed mark, donor SOCKS port.
+ * MA-* below: exact shapes, genuine NEGs, mutation per
+ * mechanism.
+ *
  * Method: the REAL renderer/controllers.js under the stub
  * host (lantern2060 shape), scriptable proc/TUN state, held
  * spawns/proofs/inner-connect/pick. Exact probe shapes:
@@ -116,6 +129,7 @@ function resetS() {
   S.configExists = false;
   S.configWrites = 0;
   S.configDeletes = 0;
+  S.failProcState = null;  // MA-4f: proc name whose proc.state throws
 }
 resetS();
 async function hostCall(method, params) {
@@ -130,7 +144,10 @@ async function hostCall(method, params) {
       return { name, running: true, pid: 4242 };
     }
     case 'proc.stop': S.procRunning[name] = false; return { name, running: false, pid: 0 };
-    case 'proc.state': return { name, running: !!S.procRunning[name], pid: S.procRunning[name] ? 4242 : 0, exitCode: S.procRunning[name] ? null : 0 };
+    case 'proc.state': {
+      if (S.failProcState === name) throw new Error('proc.state unavailable for ' + name);
+      return { name, running: !!S.procRunning[name], pid: S.procRunning[name] ? 4242 : 0, exitCode: S.procRunning[name] ? null : 0 };
+    }
     case 'proc.write': case 'proc.close-stdin': return { ok: true };
     case 'tun.start': S.tunUp = true; return { ok: true };
     case 'tun.stop': S.tunUp = false; return { ok: true };
@@ -2431,10 +2448,12 @@ const firstIdxAfter = (method, idx) =>
       }
       /* LA-16 MUTATION: host quit seal removed — a set
        * issuing during the settle reaches the helper after
-       * the quit restore queued. */
+       * the quit restore queued. BUILD 2067 MB (ADV8-3)
+       * added the execution-time seal recheck, so the
+       * mutation removes BOTH seal checks. */
       {
         const mutated = wrapFn.replace(
-          "if (verb === 'set' && sysproxySealed) {", 'if (false) {');
+          /if \(verb === 'set' && sysproxySealed\) \{/g, 'if (false) {');
         ok(mutated !== wrapFn, 'LA-16 harness: seal mutation applied');
         const { H, ctx } = makeHost(mutated);
         H.holdSet = deferred();
@@ -2477,6 +2496,470 @@ const firstIdxAfter = (method, idx) =>
         ok(ec.engineState.get('v2ray') === 'Idle' && reads.v2ray === 1,
           'LA-17 (ADV7-2 MUTATION) seq guard removed: stale Idle over B — proving LA-9 bites',
           'word=' + ec.engineState.get('v2ray'));
+      }
+    }
+    /* ---- MA (ADV8-1): face-aware V2Ray re-read dispatch.
+     * readRealState('v2ray') read only the Xray face while
+     * sing-box paints the same word: WS reconnect demoted a
+     * live sing-box session to Idle, funnel resolution
+     * painted/wrote the Xray face. Both faces are read now
+     * (active first), merged Connected>Connecting>null>Idle,
+     * per-face truth in `faces`. Audit siblings: proc.exit
+     * phantom 'singbox' paint, funnel pre-paint face-blind,
+     * donor spawn beside a connecting face + borrowed mark,
+     * donor SOCKS port always the Xray port. ---- */
+    {
+      const vm = require('vm');
+      const wsStart = ctrlSrc.indexOf('async function __wsRereadEngineStates() {');
+      const wsFn = ctrlSrc.slice(wsStart, ctrlSrc.indexOf('\nfunction subscribePush'));
+      const makeWsReal = (src) => {
+        const ec = loadControllers(src);
+        const ctx = vm.createContext({
+          console,
+          engineState: ec.engineState,
+          isConnectedWord: ec.isConnectedWord,
+          controllers: ec.controllers,
+          readRealState: async (eng, opts) =>
+            eng === 'v2ray' ? ec.readRealState(eng, opts) : { word: 'Connected' },
+        });
+        vm.runInContext(wsFn + '\nthis.__reread = __wsRereadEngineStates;', ctx);
+        const hist = [];
+        ec.engineState.on((eng, w) => hist.push(eng + ':' + w));
+        return { ec, ctx, hist };
+      };
+      ok(wsStart >= 0 && ctrlSrc.includes('async function readV2rayRealState(opts) {'),
+        'MA-0 harness: real WS re-read + face-aware dispatch present');
+
+      /* MA-1 ADV8-1 exact: live sing-box session, WS
+       * reconnect re-read — Connected survives, no demotion
+       * paint, sb.running intact. */
+      {
+        resetS();
+        const { ec, ctx, hist } = makeWsReal(ctrlSrc);
+        S.procRunning = { singbox: true }; S.tunUp = true;
+        ec.controllers.singbox.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        await ctx.__reread();
+        ok(ec.engineState.get('v2ray') === 'Connected' &&
+           ec.controllers.singbox.running === true &&
+           hist.join('>') === 'v2ray:Connected',
+          'MA-1 (ADV8-1) WS re-read over live sing-box session: Connected survives, no Idle paint',
+          'word=' + ec.engineState.get('v2ray') + ' hist=' + hist.join('>'));
+      }
+      /* MA-2 genuine dead sing-box still demotes, and the
+       * stale running flag clears with the word. */
+      {
+        resetS();
+        const { ec, ctx, hist } = makeWsReal(ctrlSrc);
+        S.procRunning = {}; S.tunUp = false;
+        ec.controllers.singbox.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        await ctx.__reread();
+        ok(ec.engineState.get('v2ray') === 'Idle' &&
+           ec.controllers.singbox.running === false &&
+           ec.controllers.v2ray.running === false &&
+           hist.join('>') === 'v2ray:Connected>v2ray:Idle',
+          'MA-2 (ADV8-1 NEG) both faces dead: genuine demotion to Idle, stale running cleared',
+          'word=' + ec.engineState.get('v2ray') + ' hist=' + hist.join('>'));
+      }
+      /* MA-3 NEG other face: live Xray survives the re-read
+       * with sing-box dead. */
+      {
+        resetS();
+        const { ec, ctx } = makeWsReal(ctrlSrc);
+        S.procRunning = { xray: true }; S.tunUp = true;
+        ec.controllers.v2ray.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        await ctx.__reread();
+        ok(ec.engineState.get('v2ray') === 'Connected' &&
+           ec.controllers.v2ray.running === true,
+          'MA-3 (ADV8-1 NEG) WS re-read over live Xray session: Connected survives');
+      }
+      /* MA-4 merged reading shapes, direct dispatch. */
+      {
+        resetS();
+        const ec = loadControllers(ctrlSrc);
+        S.procRunning = { singbox: true }; S.tunUp = true;
+        ec.controllers.singbox.running = true;
+        const a = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        ok(a && a.word === 'Connected' && a.running === true &&
+           a.face === 'singbox' && a.faces.singbox === true && a.faces.v2ray === false,
+          'MA-4a (ADV8-1) sing-box-only live: Connected, face=singbox, per-face truth exact',
+          JSON.stringify(a));
+        S.procRunning = {}; S.tunUp = false;
+        ec.controllers.singbox.running = false;
+        const b = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        ok(b && b.word === 'Idle' && b.running === false &&
+           b.faces.singbox === false && b.faces.v2ray === false,
+          'MA-4b (ADV8-1 NEG) both faces dead: Idle, both faces false', JSON.stringify(b));
+        S.procRunning = { singbox: true }; S.tunUp = false;
+        const c = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        ok(c && c.word === 'Connecting' && c.face === 'singbox' && c.running === false,
+          'MA-4c (ADV8-1) sing-box proc up unproven: Connecting owned by singbox face',
+          JSON.stringify(c));
+        S.procRunning = { xray: true, singbox: true }; S.tunUp = true;
+        ec.controllers.v2ray.running = true;
+        const d = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        ok(d && d.word === 'Connected' && d.face === 'v2ray' &&
+           d.faces.v2ray === true && d.faces.singbox === true,
+          'MA-4d (ADV8-1) both cores proving: Connected, active face owns, both faces true',
+          JSON.stringify(d));
+        /* Active-but-dead Xray (stop op unsettled) must not
+         * dominate a live sing-box session. */
+        S.procRunning = { singbox: true }; S.tunUp = true;
+        ec.controllers.v2ray.running = false;
+        ec.controllers.v2ray._unsettledOps.add({ kind: 'stop' });
+        const e = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        ec.controllers.v2ray._unsettledOps.clear();
+        ok(e && e.word === 'Connected' && e.face === 'singbox',
+          'MA-4e (ADV8-1) active dead Xray stop op does not dominate live sing-box',
+          JSON.stringify(e));
+        S.procRunning = {}; S.tunUp = false; S.failProcState = 'singbox';
+        ec.controllers.singbox.running = false;
+        const f = await ec.readRealState('v2ray', { sessionEngine: 'v2ray' });
+        S.failProcState = null;
+        ok(f === null,
+          'MA-4f (ADV8-1) one face surface unanswered + other Idle: null unconfirmed, never a guessed Idle',
+          JSON.stringify(f));
+      }
+      /* MA-5 funnel resolution writes running per face. */
+      const makeResolve = (src) => {
+        const s = src.indexOf('async function resolveFromRealState(engine, phase, stillCurrent) {');
+        const e = src.indexOf('/* BUILD 2067 fix ADV4-2', s);
+        const region = src.slice(s, e);
+        const words = { v2ray: 'Connected' };
+        const engineState = { get: (eng) => words[eng] || 'Idle',
+          set: (eng, w) => { words[eng] = w; } };
+        const face = (running) => ({ running, _connectFlight: null, _unsettledOps: new Set() });
+        const CTRLS = { v2ray: face(true), singbox: face(false), lantern: {} };
+        let reading = null;
+        const window = { EmberControllers: { readRealState: async () => reading } };
+        const isConnectedWord = (w) => String(w || '').trim().toLowerCase() === 'connected';
+        const shellLog = () => {};
+        // eslint-disable-next-line no-eval
+        const fn = eval(region + '\n;resolveFromRealState');
+        return { fn, CTRLS, words, setReading: (r) => { reading = r; } };
+      };
+      {
+        const h = makeResolve(appSrc);
+        h.setReading({ word: 'Connected', running: true, face: 'singbox',
+          faces: { v2ray: false, singbox: true } });
+        await h.fn('v2ray', 'disconnect', () => true);
+        ok(h.CTRLS.singbox.running === true && h.CTRLS.v2ray.running === false &&
+           h.words.v2ray === 'Connected',
+          'MA-5a (ADV8-1) resolution writes running on the sing-box face, clears stale Xray');
+        h.setReading({ word: 'Idle', running: false, face: 'singbox',
+          faces: { v2ray: false, singbox: false } });
+        await h.fn('v2ray', 'disconnect', () => true);
+        ok(h.CTRLS.singbox.running === false && h.words.v2ray === 'Idle',
+          'MA-5b (ADV8-1 NEG) genuine dead resolution clears both faces, paints Idle');
+        h.CTRLS.singbox._connectFlight = {};
+        h.CTRLS.singbox.running = false;
+        h.setReading({ word: 'Connected', running: true, face: 'singbox',
+          faces: { v2ray: false, singbox: true } });
+        await h.fn('v2ray', 'connect', () => true);
+        ok(h.CTRLS.singbox.running === false,
+          'MA-5c (ADV8-1) face mid-connect owns its running flag: resolution does not stamp it early');
+      }
+      /* MA-6 proc.exit face paint + sibling-active guard,
+       * real controllers over a fake WS socket. */
+      const makeExit = (src) => {
+        const ec = loadControllers(src);
+        let sock = null;
+        global.WebSocket = class {
+          constructor() { this.readyState = 1; sock = this; }
+          close() {}
+        };
+        global.WebSocket.OPEN = 1;
+        ec.wireServiceEvents();
+        if (sock && sock.onopen) sock.onopen();
+        const fire = (name, code) => sock.onmessage({ data: JSON.stringify(
+          { event: 'proc.exit', data: { name, code } }) });
+        return { ec, fire };
+      };
+      {
+        const { ec, fire } = makeExit(ctrlSrc);
+        ec.controllers.singbox.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        fire('singbox', 1);
+        ok(ec.engineState.get('v2ray') === 'Failed' &&
+           ec.controllers.singbox.running === false &&
+           ec.engineState.map.singbox === undefined,
+          'MA-6a (ADV8-1 audit) sing-box core death demotes the v2ray word, no phantom singbox word',
+          'word=' + ec.engineState.get('v2ray'));
+      }
+      {
+        const { ec, fire } = makeExit(ctrlSrc);
+        ec.controllers.singbox.running = true;
+        ec.controllers.v2ray.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        fire('singbox', 1);
+        const afterSb = ec.engineState.get('v2ray');
+        fire('xray', 1);
+        ok(afterSb === 'Connected' && ec.engineState.get('v2ray') === 'Failed',
+          'MA-6b (ADV8-1 audit) zombie sing-box exit paints nothing over live Xray; Xray exit then demotes');
+      }
+      {
+        const { ec, fire } = makeExit(ctrlSrc);
+        ec.controllers.singbox.running = true;
+        ec.controllers.v2ray._connectFlight = {};
+        ec.engineState.set('v2ray', 'Starting');
+        fire('singbox', 1);
+        ok(ec.engineState.get('v2ray') === 'Starting',
+          'MA-6c (ADV8-1 audit) sing-box exit paints nothing over a connecting Xray attempt');
+      }
+      /* MA-7 donor face: connecting face is awaited/borrowed,
+       * never spawned beside; settled-dead falls through;
+       * bound expiry refuses honestly. */
+      const makeDonor = (src) => {
+        const slice = (a, b) => {
+          const s = src.indexOf(a); const e = src.indexOf(b, s);
+          if (s < 0 || e < 0) throw new Error('donor slice not found: ' + a);
+          return src.slice(s, e);
+        };
+        const D = { startCalls: 0, sbStartCalls: 0 };
+        const face = (port) => ({ running: false, _connectFlight: null,
+          _unsettledOps: new Set(), cfg: { socksPort: port } });
+        const CTRLS = { v2ray: face(10808), singbox: face(20862) };
+        CTRLS.v2ray.start = async () => { D.startCalls++; CTRLS.v2ray.running = true; };
+        CTRLS.singbox.startWithConfig = async () => { D.sbStartCalls++; CTRLS.singbox.running = true; };
+        const selectedProfile = () => ({ engine: 'v2ray', protocol: 'vless', name: 'p', id: 'p1' });
+        const selectedProfileFor = () => null;
+        const settingGet = () => undefined;
+        const EP = { isCustomProfile: () => false, buildSingboxConfig: () => ({}),
+          buildXrayConfig: () => ({}), CUSTOM_PROTOCOL: 'custom', CUSTOM_OUTBOUND_PROTOCOL: 'custom-out' };
+        const newClashSecret = () => 'x';
+        const singboxConnectOpts = () => ({});
+        const v2rayProofOpts = () => ({});
+        const xrayConnectOpts = () => ({});
+        const customConnectPlan = () => null;
+        const noteCustomConnected = () => {};
+        const noteMetricsPortConnected = () => {};
+        const perAppOpts = () => ({});
+        const secretsGet = async () => null;
+        const BYEDPI = { startForHop: async () => {}, stopForHop: async () => {}, socksPort: 20864 };
+        let v2rayHopActive = false;
+        let trafficSession = null;
+        const region = slice('function v2rayFaceActive(face) {', 'async function stopV2rayFaces()') +
+          slice('let v2rayDonorFaceWaitMs', '/* The donor stop');
+        // eslint-disable-next-line no-eval
+        const api = eval(region +
+          '\n;({ startV2rayDonorFace, setWait: (ms) => { v2rayDonorFaceWaitMs = ms; } })');
+        return { ...api, D, CTRLS };
+      };
+      {
+        const h = makeDonor(appSrc);
+        const hold = deferred();
+        const op = { kind: 'connect', settledPromise: hold.promise };
+        h.CTRLS.singbox._unsettledOps.add(op);
+        let settled = false;
+        const p = h.startV2rayDonorFace().then((f) => { settled = true; return f; });
+        await sleep(60);
+        const spawnedBeside = h.D.startCalls + h.D.sbStartCalls;
+        const pendingBeforeRelease = !settled;
+        h.CTRLS.singbox.running = true;
+        h.CTRLS.singbox._unsettledOps.delete(op);
+        hold.resolve();
+        const face = await p;
+        ok(pendingBeforeRelease && spawnedBeside === 0 && face === h.CTRLS.singbox &&
+           face.borrowed === true,
+          'MA-7a (ADV8-1 audit) donor waits for connecting sing-box, returns it borrowed, spawns nothing beside',
+          'spawnedBeside=' + spawnedBeside);
+      }
+      {
+        const h = makeDonor(appSrc);
+        const hold = deferred();
+        const op = { kind: 'connect', settledPromise: hold.promise };
+        h.CTRLS.singbox._unsettledOps.add(op);
+        const p = h.startV2rayDonorFace();
+        await sleep(30);
+        h.CTRLS.singbox._unsettledOps.delete(op);
+        hold.resolve();
+        const face = await p;
+        ok(face === h.CTRLS.v2ray && face.borrowed === false && h.D.startCalls === 1,
+          'MA-7b (ADV8-1 audit NEG) connecting face settles dead: donor spawns its own, owned');
+      }
+      {
+        const h = makeDonor(appSrc);
+        h.setWait(50);
+        const hold = deferred();
+        h.CTRLS.singbox._unsettledOps.add({ kind: 'connect', settledPromise: hold.promise });
+        const r = await settle(h.startV2rayDonorFace());
+        hold.resolve();
+        ok(!!r.e && /still connecting/.test(r.e.message) &&
+           h.D.startCalls + h.D.sbStartCalls === 0,
+          'MA-7c (ADV8-1 audit) donor wait bound expiry refuses honestly, no second core');
+      }
+      /* MA-8 donor SOCKS address follows the started face. */
+      {
+        const ec = loadControllers(ctrlSrc);
+        ec.controllers.mozilla.bootstrapSettings = { socksPort: 10899 };
+        ok(ec.controllers.mozilla.donorSocksAddress('v2ray', ec.controllers.singbox) === '127.0.0.1:20862' &&
+           ec.controllers.mozilla.donorSocksAddress('v2ray', ec.controllers.v2ray) === '127.0.0.1:10899' &&
+           ec.controllers.mozilla.donorSocksAddress('v2ray') === '127.0.0.1:10899',
+          'MA-8 (ADV8-1 audit) donor SOCKS: sing-box face 20862, Xray/no-face settings port');
+      }
+      /* MA-9 funnel pre-paint: sing-box session under a
+       * non-Connected word pre-paints Stopping. */
+      const makePrepaint = (src) => {
+        const slice = (a, b) => {
+          const s = src.indexOf(a); const e = src.indexOf(b, s);
+          if (s < 0 || e < 0) throw new Error('prepaint slice not found: ' + a);
+          return src.slice(s, e);
+        };
+        const words = { v2ray: 'Failed' };
+        const hist = [];
+        const engineState = { get: (eng) => words[eng] || 'Idle',
+          set: (eng, w) => { words[eng] = w; hist.push(w); } };
+        const face = () => ({ running: false, _connectFlight: null,
+          _unsettledOps: new Set(), cfg: { socksPort: 10808 },
+          stop: async function () { this.running = false; engineState.set('v2ray', 'Idle'); } });
+        const CTRLS = { v2ray: face(), singbox: face() };
+        CTRLS.singbox.running = true;
+        const selectedProfileFor = () => null;
+        const selectedProfile = () => null;
+        const selectedProfileFromPicker = () => null;
+        const shellLog = () => {};
+        const isConnectedWord = (w) => String(w || '').trim().toLowerCase() === 'connected';
+        const isInFlightWord = (w) => ['connecting', 'starting', 'registering', 'stopping', 'reconnecting']
+          .includes(String(w || '').trim().toLowerCase());
+        const settingGet = () => undefined;
+        const showSvcNote = () => {};
+        const showSvcError = () => {};
+        const ENGINE_LABEL = { v2ray: 'V2Ray' };
+        const autoReconnectState = { timer: null, attempts: 0, engine: null };
+        const userStoppedEngine = {};
+        let mozillaSigningOut = false;
+        let mozillaConnectFlight = null;
+        const mozillaPrepareTracked = async () => ({ verdict: 'proceed' });
+        const refreshRailStates = () => {};
+        const refreshConnectBar = () => {};
+        const perAppOpts = () => ({});
+        const killSwitchUserDisconnected = async () => {};
+        const resolveFromRealState = async () => null;
+        const store = {};
+        const EP = {};
+        const secretsGet = async () => null;
+        const BYEDPI = { stopForHop: async () => {}, startForHop: async () => {} };
+        let v2rayHopActive = false;
+        let trafficSession = null;
+        const endTrafficSession = async () => { trafficSession = null; };
+        const showEmergencyAlternatives = () => {};
+        const userFacingFailureText = () => '';
+        const newClashSecret = () => 'x';
+        const singboxConnectOpts = () => ({});
+        const v2rayProofOpts = () => ({});
+        const xrayConnectOpts = () => ({});
+        const customConnectPlan = () => null;
+        const noteCustomConnected = () => {};
+        const noteMetricsPortConnected = () => {};
+        const region = slice('let toggleAttemptSeq', '/* BUILD 2049 (Item 4, D-2)') +
+          slice('function v2rayFaceActive(face) {',
+            '/* BUILD 2062 (appearance/H-4): auto-reconnect policy') +
+          slice('async function toggleConnect(engine)', '/* ---------- note/error bar');
+        // eslint-disable-next-line no-eval
+        const toggleConnect = eval(region + '\n;toggleConnect');
+        return { toggleConnect, CTRLS, words, hist };
+      };
+      {
+        const h = makePrepaint(appSrc);
+        await h.toggleConnect('v2ray');
+        ok(h.hist[0] === 'Stopping' && h.words.v2ray === 'Idle' &&
+           h.CTRLS.singbox.running === false,
+          'MA-9 (ADV8-1 audit) sing-box session tap pre-paints Stopping, disconnects the face',
+          'hist=' + h.hist.join('>'));
+      }
+      /* MA-10 MUTATION: dispatch back to Xray-only — MA-1
+       * shape demotes the live sing-box session. */
+      {
+        const mutated = ctrlSrc.replace(
+          "if (engine === 'v2ray') return readV2rayRealState(opts);",
+          "if (engine === 'v2ray') return readProcRealState(c, opts);");
+        ok(mutated !== ctrlSrc, 'MA-10 harness: dispatch mutation applied');
+        resetS();
+        const { ec, ctx } = makeWsReal(mutated);
+        S.procRunning = { singbox: true }; S.tunUp = true;
+        ec.controllers.singbox.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        await ctx.__reread();
+        ok(ec.engineState.get('v2ray') === 'Idle',
+          'MA-10 (ADV8-1 MUTATION) Xray-only dispatch: Idle over live sing-box — proving MA-1 bites');
+      }
+      /* MA-11 MUTATION: resolution faces write removed. */
+      {
+        const mutated = appSrc.replace(
+          "} else if (engine === 'v2ray' && rs.faces) {", '} else if (false) {');
+        ok(mutated !== appSrc, 'MA-11 harness: resolve-faces mutation applied');
+        const h = makeResolve(mutated);
+        h.setReading({ word: 'Connected', running: true, face: 'singbox',
+          faces: { v2ray: false, singbox: true } });
+        await h.fn('v2ray', 'disconnect', () => true);
+        ok(h.CTRLS.singbox.running === false && h.CTRLS.v2ray.running === true,
+          'MA-11 (ADV8-1 MUTATION) faces write removed: Xray stamped, sing-box stale — proving MA-5 bites');
+      }
+      /* MA-12 MUTATION: proc.exit paints registry key again. */
+      {
+        const mutated = ctrlSrc.replace(
+          '            engineState.set(c.engine, word);',
+          '            engineState.set(name, word);');
+        ok(mutated !== ctrlSrc, 'MA-12 harness: exit-paint-key mutation applied');
+        const { ec, fire } = makeExit(mutated);
+        ec.controllers.singbox.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        fire('singbox', 1);
+        ok(ec.engineState.get('v2ray') === 'Connected' &&
+           ec.engineState.map.singbox === 'Failed',
+          'MA-12 (ADV8-1 MUTATION) exit paints phantom singbox word, stale Connected — proving MA-6a bites');
+      }
+      /* MA-13 MUTATION: sibling-active guard removed. */
+      {
+        const mutated = ctrlSrc.replace(
+          '          if (!siblingActive) {', '          if (true) {');
+        ok(mutated !== ctrlSrc, 'MA-13 harness: sibling-guard mutation applied');
+        const { ec, fire } = makeExit(mutated);
+        ec.controllers.singbox.running = true;
+        ec.controllers.v2ray.running = true;
+        ec.engineState.set('v2ray', 'Connected');
+        fire('singbox', 1);
+        ok(ec.engineState.get('v2ray') === 'Failed',
+          'MA-13 (ADV8-1 MUTATION) sibling guard removed: zombie exit Failed over live Xray — proving MA-6b bites');
+      }
+      /* MA-14 MUTATION: donor active-face wait removed. */
+      {
+        const mutated = appSrc.replace(
+          'const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);',
+          'const activeFaces = [];');
+        ok(mutated !== appSrc, 'MA-14 harness: donor-wait mutation applied');
+        const h = makeDonor(mutated);
+        const hold = deferred();
+        h.CTRLS.singbox._unsettledOps.add({ kind: 'connect', settledPromise: hold.promise });
+        const face = await h.startV2rayDonorFace();
+        hold.resolve();
+        ok(face === h.CTRLS.v2ray && h.D.startCalls === 1,
+          'MA-14 (ADV8-1 MUTATION) donor wait removed: second core spawns beside connecting sing-box — proving MA-7a bites');
+      }
+      /* MA-15 MUTATION: pre-paint back to Xray-running only. */
+      {
+        const mutated = appSrc.replace(
+          "const faceLive = c.running || isConnectedWord(engineState.get(engine)) ||\n    (engine === 'v2ray' && (v2rayFaceActive(CTRLS.v2ray) || v2rayFaceActive(CTRLS.singbox)));",
+          'const faceLive = c.running || isConnectedWord(engineState.get(engine));');
+        ok(mutated !== appSrc, 'MA-15 harness: pre-paint mutation applied');
+        const h = makePrepaint(mutated);
+        await h.toggleConnect('v2ray');
+        ok(h.hist[0] === 'Connecting',
+          'MA-15 (ADV8-1 MUTATION) face-blind pre-paint: Connecting for a disconnect — proving MA-9 bites',
+          'hist=' + h.hist.join('>'));
+      }
+      /* MA-16 MUTATION: donor SOCKS sing-box branch removed. */
+      {
+        const mutated = ctrlSrc.replace(
+          "if (face && face.cfg && face.cfg.proc === 'singbox' && face.cfg.socksPort) {",
+          'if (false) {');
+        ok(mutated !== ctrlSrc, 'MA-16 harness: donor-socks mutation applied');
+        const ec = loadControllers(mutated);
+        ec.controllers.mozilla.bootstrapSettings = { socksPort: 10899 };
+        ok(ec.controllers.mozilla.donorSocksAddress('v2ray', ec.controllers.singbox) === '127.0.0.1:10899',
+          'MA-16 (ADV8-1 MUTATION) sing-box donor probes Xray port — proving MA-8 bites');
       }
     }
   } finally {

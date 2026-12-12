@@ -563,7 +563,7 @@ class MozillaArmanController {
       if (cancelled()) result = { status: 'cancelled' };
       else {
         const socks = typeof this.deps.donorSocksAddress === 'function'
-          ? this.deps.donorSocksAddress(donor)
+          ? this.deps.donorSocksAddress(donor, face)
           : null;
         if (!socks) result = { status: 'failed', message: `Bootstrap via ${donor} failed.` };
         else {

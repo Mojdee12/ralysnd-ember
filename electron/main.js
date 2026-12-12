@@ -219,8 +219,10 @@ let sysproxyServer = null;
  * helper (a set issued before the seal is already queued
  * ahead of the quit restore and is removed by it). Leaves
  * behind after quit: no system proxy on the held-settle
- * path; the deadline sync fallback and converge-on-start
- * stranded release remain the last-resort backstops. */
+ * path; the deadline sync path is sealed the same way
+ * (ADV8-3, at the settle wiring below) and the
+ * converge-on-start stranded release remains the
+ * last-resort backstop. */
 let sysproxyChain = Promise.resolve();
 let sysproxySetSeq = 0;
 let sysproxySealed = false;
@@ -237,10 +239,29 @@ async function sysproxyRun(verb, target) {
    * the quit restore reads the tracker, and a cleared tracker
    * would no-op while the queued set lands after quit. */
   const setSeqAtIssue = sysproxySetSeq;
-  const run = sysproxyChain.then(() => sysproxyRunRaw(verb, target));
+  /* BUILD 2067 fix ADV8-3: the seal is rechecked at chain
+   * EXECUTION time, in the same synchronous block that
+   * spawns the helper — a set queued before the seal but
+   * not yet spawned (held behind an earlier verb) must
+   * never spawn after the quit restore, or it would land
+   * the proxy after quit exactly like the held-helper
+   * race. Restore/clear/state links still run (idempotent
+   * or read-only). */
+  let sealedAtExecution = false;
+  const run = sysproxyChain.then(() => {
+    if (verb === 'set' && sysproxySealed) {
+      sealedAtExecution = true;
+      return { enabled: false, server: '', ours: false, taken: false, takenBy: '' };
+    }
+    return sysproxyRunRaw(verb, target);
+  });
   sysproxyChain = run.then(() => {}, () => {});
   const r = await run;
-  if (verb === 'set' && target && target.server) sysproxyServer = String(target.server);
+  /* A set refused at execution never landed — do not
+   * resurrect the tracker the sync restore just cleared. */
+  if (verb === 'set' && target && target.server && !sealedAtExecution) {
+    sysproxyServer = String(target.server);
+  }
   /* BUILD 2062 FIX (review R2-W1): a restore/clear that RESOLVES
    * with ours:true (the system proxy still points at our server)
    * is a FAILED restore — the tracker must be KEPT so the quit
@@ -272,7 +293,33 @@ const quitSettle = new QuitSettle({ proc: procManager, lantern: lanternManager, 
       try { clearStaleEngineConfigs(); } catch {} } },
   killswitch: { disarm: () => killswitchRun('disarm'), disarmSync: () => killswitchDisarmSync(killswitchExe) },
   sysproxy: { restore: () => { sysproxySealed = true; return sysproxyServer ? sysproxyRun('restore', { server: sysproxyServer }) : Promise.resolve({ restored: true, ours: false }); },
-    restoreSync: () => (sysproxyServer ? sysproxyRestoreSync(sysproxyExe, sysproxyServer) : true) } });
+    /* BUILD 2067 fix ADV8-3 (adversarial round-8 Low): the
+     * deadline/session-end sync path was unsealed against
+     * an in-flight helper — set helper held past the 10 s
+     * settle deadline, async restore queued behind it,
+     * sync restore no-oped (nothing landed yet), quit
+     * proceeded, and the held set could land the system
+     * proxy after quit. The sync path now seals first
+     * (queued sets never spawn — execution-time check
+     * above), terminates every in-flight helper and waits
+     * bounded (1 s, OS liveness) for death, and only then
+     * runs the sync restore: a write made before death is
+     * removed by that restore, a dead helper writes
+     * nothing after it. Leaves behind: no system proxy
+     * after quit on either settle path; the sole residue
+     * is a helper that survives kill+wait (unkillable) or
+     * a sync restore that itself fails — both bounded,
+     * both cleaned by the converge-on-start stranded
+     * release at next launch. Nothing resident is added:
+     * the seal/tracker are in-memory only. */
+    restoreSync: () => {
+      sysproxySealed = true;
+      try { sysproxyRunRaw.terminateInFlightSync(); } catch {}
+      if (!sysproxyServer) return true;
+      const ok = sysproxyRestoreSync(sysproxyExe, sysproxyServer);
+      if (ok) sysproxyServer = null;
+      return ok;
+    } } });
 installUncaughtPolicy({ log: hostLog, settle: () => { try { quitSettle.syncSettle(); } catch {} } });
 
 /* ---------- BUILD 2060: Mozilla core, driver-owned ----------
