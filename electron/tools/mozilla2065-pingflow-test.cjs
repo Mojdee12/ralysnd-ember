@@ -35,7 +35,8 @@ ok(/runPing\(current\.map\(l => l\.code\)\.filter\(Boolean\), !!\(opts && opts\.
 
 // L-2065-2 the 2064 error: no forced prepare gate (negative control)
 ok(!/prepareIfNeeded\(\{ force: true \}\)/.test(panel), 'NEGATIVE: forced bootstrap gate absent from ping path');
-ok(/const verdict = await CTRLS\.mozilla\.prepareIfNeeded\(\);/.test(panel), 'non-forced prepareIfNeeded (donor off / fresh pass proceeds)');
+ok(/const verdict = await mozillaPrepareTracked\(\);/.test(panel),
+  'non-forced prepare via tracked wrapper (donor off / fresh pass proceeds; 2066 GA M-1R flight tracking)');
 
 // L-2065-3 Test delay / Stop + header button is a real fresh test
 ok(/mozilla-test-delay/.test(panel) && /'Stop' : 'Test delay'/.test(panel), 'Test delay button becomes Stop while running');

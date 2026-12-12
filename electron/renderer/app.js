@@ -2612,9 +2612,24 @@ function paintRouteBar(barEng) {
   const connected = isConnectedWord(word);
   const inFlight = isInFlightWord(word);
   const btn = document.getElementById('route-connect');
+  /* BUILD 2066 GA (M-1R): the hero Connect is disabled while a
+   * Mozilla sign-out delete is in flight — connecting against
+   * an account being deleted must not even look tappable. A
+   * settled Connected session keeps its Disconnect live (a
+   * deliberate disconnect during sign-out is always allowed);
+   * toggleConnect's own guard is the enforcement, this is the
+   * honest face. mozillaSigningOut is declared with the panel
+   * state below; this painter only runs after boot. */
+  const signOutBlocksConnect = barEng === 'mozilla' && mozillaSigningOut && !connected;
   if (btn) {
     btn.classList.toggle('lit', connected);
     btn.classList.toggle('connecting', inFlight);
+    btn.classList.toggle('dis', signOutBlocksConnect);
+    if (typeof btn.setAttribute === 'function') {
+      if (signOutBlocksConnect) btn.setAttribute('aria-disabled', 'true');
+      else if (typeof btn.removeAttribute === 'function') btn.removeAttribute('aria-disabled');
+    }
+    if (btn.style) btn.style.pointerEvents = signOutBlocksConnect ? 'none' : '';
   }
   const w = document.getElementById('route-connect-word');
   if (w) w.textContent = connected ? 'Disconnect' : (inFlight ? 'Connecting…' : (barEng === 'lantern' ? 'Connect with Lantern' : 'Connect'));
@@ -2624,7 +2639,9 @@ function paintRouteBar(barEng) {
     /* BUILD 2060 win-fresh (P21): the approved Lantern sample has no
      * sub-line under its button — a bare engine label reads as a
      * stray word, so Lantern with no profile shows nothing there. */
-    s.textContent = p ? (ENGINE_LABEL[barEng] || barEng) + ' · ' + p.name : (barEng === 'lantern' ? '' : (ENGINE_LABEL[barEng] || barEng));
+    s.textContent = signOutBlocksConnect
+      ? 'Sign-out in progress — Connect waits for it to finish'
+      : p ? (ENGINE_LABEL[barEng] || barEng) + ' · ' + p.name : (barEng === 'lantern' ? '' : (ENGINE_LABEL[barEng] || barEng));
   }
   /* BUILD 2060 win-fresh: the Home status pill + panel follow the
    * same proof word — full orange only on Connected. */
@@ -3999,6 +4016,12 @@ async function mozillaSignIn() {
     });
     showSvcNote('Mozilla sign-in verified in the app' +
       (st && st.email ? ' — account ' + st.email : '') + '.');
+    /* BUILD 2066 GA (L-2R bound): the account context just
+     * changed — a stale-handler intent recorded against the
+     * pre-sign-in panel (choice/Test/Stop) must not carry into
+     * the new account's paints; the post-sign-in load paints
+     * and auto-measures on its own (arman _load). */
+    mozillaPendingIntent = null;
     await paintMozillaAccount();
     await paintMozillaLocations();
     return st;
@@ -4116,6 +4139,35 @@ function supersedeMozillaPing() {
 let mozillaSigningOut = false;
 let mozillaSignOutFlight = null;
 let mozillaChooseFlight = null;
+/* BUILD 2066 GA (M-1R): first-started-wins ordering between
+ * sign-out and the account-creating/using flows. Sign-out
+ * REFUSES while a sign-in, a Guardian-pass prepare, or a
+ * connect is in flight (awaiting a sign-in could hang on the
+ * browser indefinitely, and a sign-in completing after the
+ * delete would recreate the removed account); symmetrically,
+ * sign-in/prepare/connect refuse to START during the delete
+ * (fb guards + toggleConnect's Mozilla branch). Every
+ * prepareIfNeeded call in this file goes through the tracked
+ * wrapper so sign-out can see it; registration and the
+ * sign-out flag set are both synchronous in their tick, so
+ * the check-then-start ordering cannot interleave. */
+let mozillaPrepareFlights = new Set();
+let mozillaConnectFlight = null;
+function mozillaPrepareTracked(opts) {
+  if (mozillaSigningOut) {
+    throw new Error('Sign-out is still in progress — wait for it to finish, then prepare.');
+  }
+  /* Token registered BEFORE the prepare is invoked: its
+   * synchronous prefix must never observe an empty flight set
+   * (a reentrant sign-out from a synchronous paint/handler in
+   * that prefix would otherwise pass the refusal check). */
+  const token = {};
+  mozillaPrepareFlights.add(token);
+  const p = (async () => CTRLS.mozilla.prepareIfNeeded(opts))();
+  const settle = () => { mozillaPrepareFlights.delete(token); };
+  p.then(settle, settle);
+  return p;
+}
 let mozillaPendingIntent = null; // {gen, freshTest, pingCodes, chooseCountry, stop}
 let mozillaLatestPaintRows = null;
 let mozillaChosenWriteGen = 0;
@@ -4173,14 +4225,37 @@ async function paintMozillaLocations(opts) {
   supersedeMozillaPing();
   const paintCurrent = () => paintGen === mozillaLocationsPaintGen;
   /* BUILD 2066 FB (M-1/L-2/L-3): this paint is the live one —
-   * clear any sign-out disable, drop a pending intent keyed to
-   * a superseded paint (or adopt the one retry this paint was
-   * started to carry), and remember the chosen-write generation
-   * so a save landing during the fetch is not overwritten by
-   * this paint's older settings read. */
+   * clear any sign-out disable and remember the chosen-write
+   * generation so a save landing during the fetch is not
+   * overwritten by this paint's older settings read.
+   * BUILD 2066 GA (L-2R): a pending stale-handler intent is
+   * CARRIED across a superseding repaint (re-keyed to this
+   * paint's gen), never dropped at paint start — a second
+   * plain repaint (header refresh-status render, navigation
+   * re-render) used to silently lose a preserved choice/Test
+   * and resurrect an auto-ping past a stale Stop, the exact
+   * L-2 harm one repaint later. The intent is still consumed
+   * exactly once at this paint's decision (takeMozillaIntent),
+   * its retry flag carries with it so the empty/error
+   * retry-once bound holds, and sign-out still clears it. An
+   * explicit retry intent this paint was started to carry is
+   * MERGED with any pending intent, never wholesale-replacing
+   * it: a carried stop wins over a retry's freshTest, so no
+   * interleaving can resurrect a measurement past a Stop. */
   setMozillaPanelSigningOut(panel, false);
   mozillaPendingIntent = (opts && opts.intent)
-    ? { ...opts.intent, gen: paintGen } : null;
+    ? {
+        gen: paintGen,
+        freshTest: !!(opts.intent.freshTest || (mozillaPendingIntent && mozillaPendingIntent.freshTest)),
+        pingCodes: (mozillaPendingIntent && mozillaPendingIntent.pingCodes) || opts.intent.pingCodes || null,
+        chooseCountry: mozillaPendingIntent && mozillaPendingIntent.chooseCountry !== undefined
+          ? mozillaPendingIntent.chooseCountry : opts.intent.chooseCountry,
+        stop: !!(opts.intent.stop || (mozillaPendingIntent && mozillaPendingIntent.stop)),
+        retried: !!(opts.intent.retried || (mozillaPendingIntent && mozillaPendingIntent.retried)),
+      }
+    : mozillaPendingIntent
+      ? { ...mozillaPendingIntent, gen: paintGen }
+      : null;
   const chosenWriteGenAtStart = mozillaChosenWriteGen;
   let pingErrorText = '';
   let fetchErrorText = '';
@@ -4279,7 +4354,11 @@ async function paintMozillaLocations(opts) {
      * (delta2049 shape) still runs, now single-flight-joined
      * with any connect prepare instead of cancelling it. */
     if (auto) return;
-    const verdict = await CTRLS.mozilla.prepareIfNeeded();
+    /* BUILD 2066 GA (M-1R): tracked, so sign-out refuses
+     * while this prepare is in flight instead of deleting
+     * under it; the wrapper also refuses to start during
+     * sign-out. Still the non-forced prepare (Moz-2). */
+    const verdict = await mozillaPrepareTracked();
     if (verdict && verdict.verdict === 'failed') {
       throw new Error(verdict.message || 'The Guardian pass prepare did not confirm a pass — ping did not run.');
     }
@@ -4668,6 +4747,31 @@ async function mozillaSignOut() {
   /* BUILD 2066 FB (M-1): single-flight — a second Sign out tap
    * joins this flight instead of double-firing the delete. */
   if (mozillaSignOutFlight) return mozillaSignOutFlight;
+  /* BUILD 2066 GA (M-1R): first-started-wins — sign-out
+   * REFUSES while a sign-in, prepare, or connect is in
+   * flight, instead of deleting under it (a sign-in
+   * completing after the delete recreates the removed
+   * account; a connect landing after it paints Connected
+   * over the signed-out state). Awaiting is not the shape:
+   * a sign-in can wait on the browser indefinitely, so the
+   * honest UI is a named refusal the caller paints, with
+   * nothing disabled and no flag set. The checks and the
+   * flag set inside the flight below are one synchronous
+   * tick, and sign-in/prepare/connect register their flights
+   * synchronously before their first await, so neither side
+   * can slip between the other's check and registration.
+   * The connecting word is belt-and-braces for a connect
+   * whose flight already settled into the failure re-read. */
+  if (mozillaSignInFlight) {
+    throw new Error('A Mozilla sign-in is still in progress — finish or cancel it, then sign out.');
+  }
+  if (mozillaPrepareFlights.size) {
+    throw new Error('A Guardian pass prepare is still in progress — wait for it to finish, then sign out.');
+  }
+  if (mozillaConnectFlight ||
+      (isInFlightWord(engineState.get('mozilla')) && !isConnectedWord(engineState.get('mozilla')))) {
+    throw new Error('Mozilla is still connecting — wait for it to finish or cancel the connect, then sign out.');
+  }
   const flight = (async () => {
     /* Guard the whole round-trip BEFORE anything async: bump
      * the paint epoch so the old closure is stale, drop any
@@ -4683,6 +4787,9 @@ async function mozillaSignOut() {
     mozillaPendingIntent = null;
     supersedeMozillaPing();
     setMozillaPanelSigningOut(document.getElementById('mozilla-locations'), true);
+    /* BUILD 2066 GA (M-1R): the hero Connect disables for the
+     * whole delete round-trip too, not just the panel. */
+    refreshConnectBar();
     let removed;
     try {
     try {
@@ -4698,18 +4805,21 @@ async function mozillaSignOut() {
        * surface the error. The flag clears only immediately
        * before that repaint, never earlier. */
       mozillaSigningOut = false;
+      refreshConnectBar();
       await paintMozillaLocations().catch(() => {});
       throw e;
     }
     showSvcNote('Mozilla sign-out complete — ' + removed + ' account(s) removed from the core.');
     await paintMozillaAccount();
     mozillaSigningOut = false;
+    refreshConnectBar();
     await paintMozillaLocations();
     return removed;
     } finally {
       /* Never leave the panel guarded forever if a post-delete
        * repaint itself throws. */
       mozillaSigningOut = false;
+      refreshConnectBar();
     }
   })();
   mozillaSignOutFlight = flight;
@@ -4727,7 +4837,9 @@ async function mozillaPrepare() {
   if (mozillaSigningOut) {
     throw new Error('Sign-out is still in progress — wait for it to finish, then prepare.');
   }
-  const verdict = await CTRLS.mozilla.prepareIfNeeded({ force: true });
+  /* BUILD 2066 GA (M-1R): tracked — sign-out refuses while
+   * this prepare is in flight. */
+  const verdict = await mozillaPrepareTracked({ force: true });
   if (verdict && verdict.verdict === 'failed') {
     throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
   }
@@ -8053,6 +8165,10 @@ function autoReconnectOnWord(eng, word) {
   if (!settingGet('autoReconnect')) return;
   if (!autoReconnectWasLive[eng]) return; // never connected here — nothing to re-dial
   if (userStoppedEngine[eng]) return;     // the user stopped it on purpose
+  /* BUILD 2066 GA (M-1R): never schedule a Mozilla re-dial
+   * into a sign-out delete — the account it would reconnect
+   * against is being removed. */
+  if (eng === 'mozilla' && mozillaSigningOut) return;
   if (autoReconnectState.timer) return;    // a retry is already scheduled
   const maxAttempts = Number(settingGet('reconnectAttempts')) || 3;
   if (autoReconnectState.attempts >= maxAttempts) {
@@ -8066,6 +8182,15 @@ function autoReconnectOnWord(eng, word) {
     autoReconnectState.timer = null;
     if (isConnectedWord(engineState.get(eng))) return; // connected meanwhile — never disconnect a live session
     if (userStoppedEngine[eng]) return;
+    /* BUILD 2066 GA (M-1R): sign-out began after this retry
+     * was scheduled — the re-dial must not fire into the
+     * delete. Dropped without consuming an attempt and
+     * without calling toggleConnect (whose own guard is the
+     * second line); after a completed sign-out there is no
+     * account to reconnect, and after a failed one the user
+     * connects manually with the honest state in front of
+     * them. */
+    if (eng === 'mozilla' && mozillaSigningOut) return;
     autoReconnectState.attempts++;
     toggleConnect(eng).catch(() => {});
   }, delayMs);
@@ -8335,6 +8460,21 @@ async function toggleConnect(engine) {
   // test could NEVER be true — tapping DISCONNECT re-connected.
   // The branch now tests this captured value.
   const wasConnected = isConnectedWord(engineState.get(engine));
+  /* BUILD 2066 GA (M-1R): a Mozilla CONNECT must not start
+   * during the sign-out delete — every funnel lands here
+   * (hero Connect, shortcut, emergency walk, auto-reconnect
+   * timer), so the guard lives in the funnel, not at call
+   * sites. Refused honestly with a note and NO state paint
+   * (a Connecting word or a Failed/emergency dialog would
+   * both lie); the auto-reconnect bookkeeping below is not
+   * touched either. A deliberate DISCONNECT (wasConnected)
+   * and the in-flight cancel above stay allowed during
+   * sign-out — stopping is always safe. */
+  if (engine === 'mozilla' && !wasConnected && mozillaSigningOut) {
+    showSvcNote('Mozilla sign-out is still in progress — wait for it to finish, then connect.');
+    shellLog('shell toggleConnect engine=mozilla ignored: sign-out in progress');
+    return;
+  }
   /* BUILD 2062 (appearance/H-4): the auto-reconnect flag — a
    * deliberate disconnect suppresses re-dial; starting a connect
    * clears it (and any pending retry timer for this engine). */
@@ -8437,25 +8577,50 @@ async function toggleConnect(engine) {
         trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
       }
     } else if (engine === 'mozilla' && !wasConnected) {
-      /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
-       * handoff — prepareIfNeeded runs BEFORE the core is told
-       * to connect; a failed verdict aborts the connect with
-       * the verdict's plain sentence, a cancelled verdict
-       * aborts quietly (mirrors ember_shell.dart _toggleMozilla). */
-      const verdict = await CTRLS.mozilla.prepareIfNeeded();
-      if (verdict && verdict.verdict === 'failed') {
-        throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
+      /* BUILD 2066 GA (M-1R): the whole connect branch is a
+       * tracked flight sign-out refuses to delete under. The
+       * token is registered BEFORE the branch body is invoked
+       * (its synchronous prefix must never observe no flight),
+       * and it spans prepare AND the core toggle, so sign-out
+       * cannot pass while either is mid-flight. */
+      const connectToken = {};
+      mozillaConnectFlight = connectToken;
+      try {
+        /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
+         * handoff — prepareIfNeeded runs BEFORE the core is told
+         * to connect; a failed verdict aborts the connect with
+         * the verdict's plain sentence, a cancelled verdict
+         * aborts quietly (mirrors ember_shell.dart _toggleMozilla).
+         * BUILD 2066 GA (M-1R): through the tracked wrapper, so
+         * sign-out sees the prepare flight too. */
+        const verdict = await mozillaPrepareTracked();
+        if (verdict && verdict.verdict === 'failed') {
+          throw new Error(verdict.message || 'Bootstrap via the chosen donor failed.');
+        }
+        if (verdict && verdict.verdict === 'cancelled') {
+          engineState.set(engine, 'Idle');
+          refreshRailStates(); refreshConnectBar();
+          return;
+        }
+        /* BUILD 2066 GA (M-1R) defense in depth: sign-out
+         * refuses during this flight, so this cannot trigger
+         * through the funnel — but the core is never told to
+         * connect against an account being deleted, whatever
+         * path set the flag. */
+        if (mozillaSigningOut) {
+          engineState.set(engine, 'Idle');
+          showSvcNote('Mozilla sign-out is in progress — the connect was not started.');
+          refreshRailStates(); refreshConnectBar();
+          return;
+        }
+        /* BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches
+         * Mozilla too — toggle forwards opts to ProcEngine.start,
+         * which forwards opts.mtu to tun.start. Without this the
+         * Settings row was dead for Mozilla (and for sing-box). */
+        await c.toggle(undefined, undefined, { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts() });
+      } finally {
+        if (mozillaConnectFlight === connectToken) mozillaConnectFlight = null;
       }
-      if (verdict && verdict.verdict === 'cancelled') {
-        engineState.set(engine, 'Idle');
-        refreshRailStates(); refreshConnectBar();
-        return;
-      }
-      /* BUILD 2062 FIX (review W-2): the Tunnel MTU choice reaches
-       * Mozilla too — toggle forwards opts to ProcEngine.start,
-       * which forwards opts.mtu to tun.start. Without this the
-       * Settings row was dead for Mozilla (and for sing-box). */
-      await c.toggle(undefined, undefined, { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts() });
     } else {
       // mozilla disconnect (ProcEngine family)
       const ksWasConnected = wasConnected;

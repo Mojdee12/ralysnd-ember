@@ -578,7 +578,12 @@ async function startHost() {
    * by the options object, not the closing paren. */
   ok(/emberPrompt\(label/.test(signInFn) && /\(s && s\.captcha\) \|\| undefined, \{ kind: 'signin' \}\)/.test(signInFn),
     'H4: app.js passes the state\'s captcha data-URL into the answer prompt (and marks it kind signin, A-9)');
-  const verifyFn = sliceOf(appSrc, 'function paintMozillaSignInVerify()', '/* The in-app Mozilla Locations panel');
+  /* BUILD 2066 GA re-pin: the old end marker no longer exists,
+   * so the slice ran to EOF and caught sign-out's legitimate
+   * mozillaSignInFlight refusal check far below. Slice to the
+   * locations-panel comment that actually follows the verify
+   * box — the lock still covers the whole verify function. */
+  const verifyFn = sliceOf(appSrc, 'function paintMozillaSignInVerify()', '/* BUILD 2065 (Mozilla full copy');
   /* BUILD 2060 (D-I6): the paste box is NEVER disabled by the
    * flow — the old flow-state gate is deleted (a paste can
    * only answer the current flow's own session, so there is

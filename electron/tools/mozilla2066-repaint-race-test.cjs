@@ -25,6 +25,12 @@
  * preserved; stale Stop never resurrects auto-ping), L-3
  * (choose-save finally must not supersede/downgrade a newer
  * fresh ping) and L-4 (summary dedupes fresh-list codes).
+ *
+ * BUILD 2066 GA extends it with round-2 M-1R (sign-out window
+ * covers Connect/hero/auto-reconnect; sign-out refuses while
+ * sign-in/prepare/connect is in flight — first-started-wins)
+ * and L-2R (pending intent carried across a superseding
+ * repaint, consumed once at the decision).
  */
 const assert = require('node:assert');
 const fs = require('node:fs');
@@ -51,7 +57,7 @@ ok(/const paintRows = \(\) => \{[\s\S]{0,400}if \(!paintCurrent\(\)\) return;/.t
   'A-M2: paintRows refuses a superseded paint closure');
 ok(/if \(runId === mozillaPingRunId && paintCurrent\(\)\)/.test(region),
   'A-M2: run finally repaints only for the current paint');
-ok(/mozillaSigningOut = true;\s*\n\s*mozillaLocationsPaintGen\+\+;[\s\S]{0,300}supersedeMozillaPing\(\);[\s\S]{0,400}CTRLS\.mozilla\.signOut\(\)/.test(region),
+ok(/mozillaSigningOut = true;\s*\n\s*mozillaLocationsPaintGen\+\+;[\s\S]{0,300}supersedeMozillaPing\(\);[\s\S]{0,700}CTRLS\.mozilla\.signOut\(\)/.test(region),
   'M-1: sign-out sets the guard flag, bumps the paint epoch and supersedes the ping before the delete');
 ok(/if \(mozillaSignOutFlight\) return mozillaSignOutFlight;/.test(region),
   'M-1: sign-out is single-flight (second tap joins, never double-fires)');
@@ -79,6 +85,30 @@ ok(/const tested = new Set\(/.test(region) && /tested\.size \+ ' locations answe
   'A-M3: summary denominator is the tested set, not all locations');
 ok(/\(accountKnown && stale\)/.test(region) && /e\.mozillaCoreUnreachable/.test(region),
   'A-M3: auto-ping needs a known account; auto gate-unreachable is swallowed');
+
+// --- BUILD 2066 GA source locks (M-1R / L-2R) ---
+ok(/if \(engine === 'mozilla' && !wasConnected && mozillaSigningOut\) \{[\s\S]{0,300}sign-out is still in progress/.test(app),
+  'M-1R: toggleConnect Mozilla connect refuses during sign-out (funnel guard, honest note)');
+ok(/const signOutBlocksConnect = barEng === 'mozilla' && mozillaSigningOut && !connected;/.test(app) &&
+   /btn\.classList\.toggle\('dis', signOutBlocksConnect\);/.test(app) &&
+   /Sign-out in progress — Connect waits for it to finish/.test(app),
+  'M-1R: hero Connect disabled (dis + aria + pointer-events + sub-line) during sign-out, Disconnect stays live');
+ok((app.match(/if \(eng === 'mozilla' && mozillaSigningOut\) return;/g) || []).length === 2,
+  'M-1R: auto-reconnect neither schedules nor fires during sign-out');
+ok(/if \(mozillaSignInFlight\) \{[\s\S]{0,160}finish or cancel it, then sign out/.test(region) &&
+   /if \(mozillaPrepareFlights\.size\) \{[\s\S]{0,160}Guardian pass prepare is still in progress/.test(region) &&
+   /if \(mozillaConnectFlight \|\|/.test(region),
+  'M-1R: sign-out refuses while sign-in / prepare / connect is in flight (first-started-wins)');
+ok((app.match(/CTRLS\.mozilla\.prepareIfNeeded\(/g) || []).length === 1 &&
+   /function mozillaPrepareTracked\(opts\)/.test(region) &&
+   (app.match(/mozillaPrepareTracked\(/g) || []).length >= 4,
+  'M-1R: every app.js prepare goes through the tracked wrapper (one direct call, inside it)');
+ok(/mozillaPendingIntent = \(opts && opts\.intent\)[\s\S]{0,700}: mozillaPendingIntent\s*\n\s*\? \{ \.\.\.mozillaPendingIntent, gen: paintGen \}/.test(region),
+  'L-2R: pending intent carried across a superseding repaint, re-keyed to the new gen');
+ok(/stop: !!\(opts\.intent\.stop \|\| \(mozillaPendingIntent && mozillaPendingIntent\.stop\)\)/.test(region),
+  'L-2R: explicit retry intent merges with carried intent, stop wins');
+ok(/mozillaPendingIntent = null;\s*\n\s*await paintMozillaAccount\(\);/.test(app),
+  'L-2R bound: sign-in settle clears pre-sign-in intent (account context changed)');
 
 // --- behavioural harness ---
 function makeHarness(src) {
@@ -120,6 +150,8 @@ function makeHarness(src) {
     signOutImpl: async () => 1, signOutSawAborted: null, signOutCalls: 0,
     setLocationImpl: async () => {}, setLocationCalls: [], order: [],
     paintErrors: [], notes: [],
+    prepareImpl: async () => ({ verdict: 'proceed' }), prepareCalls: 0,
+    refreshBarCalls: 0,
   };
   const dequeue = (queue, fallback) => {
     const item = queue.length ? queue.shift() : fallback;
@@ -131,7 +163,11 @@ function makeHarness(src) {
     locations: async () => { state.locationsCalls++; return dequeue(state.locationsQueue, { locations: [] }); },
     settingsCountry: async () => dequeue(state.settingsQueue, ''),
     guardianStatus: async () => { state.guardianCalls++; return dequeue(state.guardianQueue, account); },
-    prepareIfNeeded: async () => ({ verdict: 'proceed' }),
+    prepareIfNeeded: async opts => {
+      state.prepareCalls++;
+      state.order.push('prepare');
+      return state.prepareImpl(opts);
+    },
     pingLocations: (codes, onRec, opts) => new Promise((resolve, reject) => {
       state.pingCalls.push({ codes, onRec, opts, resolve, reject });
     }),
@@ -167,12 +203,19 @@ function makeHarness(src) {
     paintMozillaError: e => state.paintErrors.push(String((e && e.message) || e)),
     paintMozillaAccount: async () => {},
     engineState: new Map(),
-    isConnectedWord: () => false,
+    isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
+    isInFlightWord: w => ['connecting', 'starting', 'registering', 'stopping']
+      .includes(String(w || '').trim().toLowerCase()),
     openExternalUrl: async () => true,
+    /* BUILD 2066 GA: sign-in flight lives outside the extracted
+     * region in app.js; the sandbox global stands in for it. */
+    mozillaSignInFlight: null,
+    refreshConnectBar: () => { state.refreshBarCalls++; },
   };
   vm.createContext(sandbox);
-  const api = vm.runInContext(src + '\n;({ paintMozillaLocations, mozillaSignOut });', sandbox);
-  return { ...api, panel, testBtn, chip, recRow, fastestRow, deRow, nlRow, state, account };
+  const api = vm.runInContext(src +
+    '\n;({ paintMozillaLocations, mozillaSignOut, mozillaPrepareTracked });', sandbox);
+  return { ...api, panel, testBtn, chip, recRow, fastestRow, deRow, nlRow, state, account, sandbox };
 }
 const loc = (code, name, ping_ms) => ({ code, name, city: name, ping_ms: ping_ms || 0 });
 const listOf = (locs, pingedAt) => ({ locations: locs, fetch_error: '', pinged_at: pingedAt || null });
@@ -678,6 +721,364 @@ async function pingInFlight(src) {
       'L-4: duplicate DE rows in the fresh list report 1 of 1, never 3 of 1');
   }
 
+  // ===== BUILD 2066 GA: L-2R intent carried across a second repaint =====
+  /* Stale tap during repaint A's fetch, then plain repaint B
+   * supersedes A before A lands. FB dropped the intent at B's
+   * paint start; GA carries it to B's decision, consumed once. */
+  {
+    const h = await freshList();
+    const staleRow = h.deRow.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleRow(); // preserved DE choice, keyed to A
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations(); // B supersedes A
+    fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintB;
+    await flush();
+    assert.deepStrictEqual(h.state.setLocationCalls, ['DE']);
+    ok(true, 'L-2R: stale choice survives a second superseding repaint and applies once');
+    fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintA;
+    await flush();
+    assert.deepStrictEqual(h.state.setLocationCalls, ['DE']);
+    ok(true, 'L-2R: superseded repaint A landing late does not re-apply the choice');
+    h.state.locationsQueue.push(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await h.paintMozillaLocations(); // plain repaint C
+    await flush();
+    assert.deepStrictEqual(h.state.setLocationCalls, ['DE']);
+    ok(true, 'L-2R: consumed intent does not resurrect on a later repaint');
+  }
+  {
+    const h = await freshList();
+    const staleTest = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleTest();
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations();
+    fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 1 && h.state.pingCalls[0].opts.fresh === true,
+      'L-2R: stale Test survives a second repaint and measures fresh (figures were fresh)');
+    fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintA;
+    await flush();
+    ok(h.state.pingCalls.length === 1, 'L-2R: late A starts no second measurement');
+  }
+  {
+    const h = await pingInFlight(); // auto-ping running, figures stale
+    const staleStop = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleStop();
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations(); // plain B would auto-ping (stale)
+    fetchB.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')])); // still stale
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 1,
+      'L-2R: stale Stop carried across B never resurrects an auto-ping');
+    ok(h.panel.innerHTML.includes('Stopped — no new measurement was started.'),
+      'L-2R: carried stop honoured in words at B decision');
+    fetchA.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')]));
+    await repaintA;
+    await flush();
+    ok(h.state.pingCalls.length === 1, 'L-2R: late A does not resurrect past the carried stop');
+  }
+  {
+    /* Carried stop vs header freshTest on B: stop is the newer
+     * user intent than the measurement B was started for. */
+    const h = await pingInFlight();
+    const staleStop = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleStop();
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations({ freshTest: true });
+    fetchB.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 1, 'L-2R: carried stop wins over B header freshTest');
+    fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintA;
+    await flush();
+  }
+  {
+    /* Carried intent + B transient-empty: exactly one retry. */
+    const h = await freshList();
+    const staleTest = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleTest();
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations();
+    h.state.guardianQueue.push(h.account); // B empty-branch status
+    h.state.locationsQueue.push(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    fetchB.resolve({ locations: [], fetch_error: 'blip', pinged_at: null });
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 1 && h.state.pingCalls[0].opts.fresh === true,
+      'L-2R: carried Test retries once past B transient empty and measures fresh');
+    fetchA.resolve(listOf([loc('DE', 'Germany', 40), loc('NL', 'Netherlands', 60)], freshNow()));
+    await repaintA;
+    await flush();
+    ok(h.state.pingCalls.length === 1, 'L-2R: retry consumed once, late A adds nothing');
+  }
+
+  // ===== BUILD 2066 GA: M-1R sign-out refuses in-flight flows =====
+  {
+    const h = await freshList();
+    h.sandbox.mozillaSignInFlight = new Promise(() => {}); // sign-in waiting on browser
+    await assert.rejects(h.mozillaSignOut(), /sign-in is still in progress/);
+    ok(h.state.signOutCalls === 0, 'M-1R: sign-out refuses during sign-in, delete never issued');
+    ok(!h.panel.classList.contains('dis'), 'M-1R: refused sign-out disables nothing');
+    h.sandbox.mozillaSignInFlight = null;
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.state.signOutCalls === 1, 'M-1R: sign-out proceeds once sign-in has settled');
+  }
+  {
+    const h = await freshList();
+    const prep = deferred();
+    h.state.prepareImpl = () => prep.promise;
+    const preparing = h.mozillaPrepareTracked({ force: true });
+    await flush();
+    ok(h.state.prepareCalls === 1, 'M-1R setup: prepare in flight');
+    await assert.rejects(h.mozillaSignOut(), /Guardian pass prepare is still in progress/);
+    ok(h.state.signOutCalls === 0, 'M-1R: sign-out refuses during prepare, delete never issued');
+    prep.resolve({ verdict: 'proceed' });
+    await preparing;
+    await flush();
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.state.signOutCalls === 1, 'M-1R: sign-out proceeds once prepare has settled');
+  }
+  {
+    const h = await freshList();
+    h.sandbox.engineState.set('mozilla', 'Connecting');
+    await assert.rejects(h.mozillaSignOut(), /still connecting/);
+    ok(h.state.signOutCalls === 0, 'M-1R: sign-out refuses while Mozilla is connecting');
+    h.sandbox.engineState.set('mozilla', 'Idle');
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.state.signOutCalls === 1, 'M-1R: sign-out proceeds from Idle');
+  }
+  {
+    /* Prepare starting during sign-out refuses; hero repaints. */
+    const h = await freshList();
+    const gate = deferred();
+    h.state.signOutImpl = () => gate.promise;
+    const barBefore = h.state.refreshBarCalls;
+    const signingOut = h.mozillaSignOut();
+    await flush();
+    ok(h.state.refreshBarCalls > barBefore,
+      'M-1R: sign-out start repaints the hero Connect (disabled face)');
+    assert.throws(() => h.mozillaPrepareTracked(), /Sign-out is still in progress/);
+    ok(h.state.prepareCalls === 0, 'M-1R: prepare cannot start during sign-out');
+    const barDuring = h.state.refreshBarCalls;
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    gate.resolve(1);
+    await signingOut;
+    await flush();
+    ok(h.state.refreshBarCalls > barDuring,
+      'M-1R: sign-out settle repaints the hero Connect (enabled face)');
+  }
+
+  // ===== BUILD 2066 GA: M-1R toggleConnect / hero / auto-reconnect =====
+  const extractFn = (startMark, endMark) => {
+    const s = app.indexOf(startMark);
+    const e = app.indexOf(endMark, s);
+    assert.ok(s > 0 && e > s, 'extract located: ' + startMark);
+    return app.slice(s, e);
+  };
+  function toggleHarness(src) {
+    const st = { prepareCalls: 0, toggleCalls: 0, notes: [], flightDuringToggle: undefined,
+      prepareImpl: async () => ({ verdict: 'proceed' }), toggleImpl: async () => {} };
+    const sandbox = {
+      console, setTimeout, clearTimeout,
+      CTRLS: { mozilla: {
+        running: false,
+        toggle: async () => {
+          st.toggleCalls++;
+          st.flightDuringToggle = sandbox.mozillaConnectFlight;
+          return st.toggleImpl();
+        },
+      } },
+      engineState: new Map([['mozilla', 'Idle']]),
+      selectedProfileFor: () => null, selectedProfile: () => null,
+      shellLog: () => {},
+      isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
+      isInFlightWord: w => ['connecting', 'starting', 'registering', 'stopping']
+        .includes(String(w || '').trim().toLowerCase()),
+      settingGet: () => undefined,
+      showSvcNote: m => st.notes.push(m),
+      showSvcError: () => {},
+      ENGINE_LABEL: { mozilla: 'Mozilla' },
+      autoReconnectState: { timer: null, attempts: 0, engine: null },
+      userStoppedEngine: {},
+      mozillaSigningOut: false,
+      mozillaConnectFlight: null,
+      mozillaPrepareTracked: async () => { st.prepareCalls++; return st.prepareImpl(); },
+      refreshRailStates: () => {}, refreshConnectBar: () => {},
+      perAppOpts: () => ({}),
+      killSwitchUserDisconnected: async () => {},
+      cancelInFlightConnect: async () => {},
+    };
+    vm.createContext(sandbox);
+    const toggleConnect = vm.runInContext(src + '\n;toggleConnect;', sandbox);
+    return { toggleConnect, st, sandbox };
+  }
+  const toggleSrc = extractFn('async function toggleConnect(engine)', '/* ---------- note/error bar');
+  {
+    const h = toggleHarness(toggleSrc);
+    h.sandbox.mozillaSigningOut = true;
+    await h.toggleConnect('mozilla');
+    ok(h.st.prepareCalls === 0 && h.st.toggleCalls === 0,
+      'M-1R: hero Connect during sign-out issues no prepare and no toggle');
+    ok(h.st.notes.some(m => /sign-out is still in progress/.test(m)),
+      'M-1R: refused Connect says why, honestly');
+    ok(h.sandbox.engineState.get('mozilla') === 'Idle',
+      'M-1R: refused Connect paints no Connecting/Failed word');
+  }
+  {
+    const h = toggleHarness(toggleSrc);
+    await h.toggleConnect('mozilla');
+    ok(h.st.prepareCalls === 1 && h.st.toggleCalls === 1,
+      'M-1R: normal Connect still prepares then toggles');
+    ok(!!h.st.flightDuringToggle, 'M-1R: connect flight registered for the whole toggle');
+    ok(h.sandbox.mozillaConnectFlight === null, 'M-1R: connect flight cleared on settle');
+  }
+  {
+    const h = toggleHarness(toggleSrc);
+    h.sandbox.engineState.set('mozilla', 'Connected');
+    h.sandbox.mozillaSigningOut = true;
+    await h.toggleConnect('mozilla');
+    ok(h.st.toggleCalls === 1 && h.st.prepareCalls === 0,
+      'M-1R: deliberate Disconnect during sign-out stays allowed');
+  }
+  {
+    const h = toggleHarness(toggleSrc);
+    h.st.prepareImpl = async () => {
+      h.sandbox.mozillaSigningOut = true; // flag flips mid-prepare
+      return { verdict: 'proceed' };
+    };
+    await h.toggleConnect('mozilla');
+    ok(h.st.toggleCalls === 0,
+      'M-1R: core never told to connect if sign-out began during prepare');
+    ok(h.sandbox.engineState.get('mozilla') === 'Idle',
+      'M-1R: mid-prepare sign-out resolves the word to Idle');
+  }
+  function routeBarHarness(src) {
+    const mk = () => {
+      const classes = new Set(); const attrs = {};
+      return { style: {}, textContent: '', className: '', innerHTML: '',
+        classList: { toggle: (c, on) => { if (on) classes.add(c); else classes.delete(c); },
+          contains: c => classes.has(c) },
+        setAttribute: (k, v) => { attrs[k] = v; },
+        removeAttribute: k => { delete attrs[k]; },
+        getAttribute: k => (k in attrs ? attrs[k] : null) };
+    };
+    const els = { 'route-connect': mk(), 'route-connect-word': mk(), 'route-connect-sub': mk() };
+    const sandbox = {
+      console,
+      document: { getElementById: id => els[id] || null },
+      engineState: new Map([['mozilla', 'Idle']]),
+      isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
+      isInFlightWord: () => false,
+      selectedProfileFor: () => null,
+      ENGINE_LABEL: { mozilla: 'Mozilla' },
+      mozillaSigningOut: false,
+    };
+    vm.createContext(sandbox);
+    const paintRouteBar = vm.runInContext(src + '\n;paintRouteBar;', sandbox);
+    return { paintRouteBar, els, sandbox };
+  }
+  const routeBarSrc = extractFn('function paintRouteBar(barEng)', 'function refreshConnectBar()');
+  {
+    const h = routeBarHarness(routeBarSrc);
+    h.sandbox.mozillaSigningOut = true;
+    h.paintRouteBar('mozilla');
+    const btn = h.els['route-connect'];
+    ok(btn.classList.contains('dis') && btn.getAttribute('aria-disabled') === 'true' &&
+       btn.style.pointerEvents === 'none',
+      'M-1R: hero Connect visibly disabled during sign-out');
+    ok(/Sign-out in progress/.test(h.els['route-connect-sub'].textContent),
+      'M-1R: hero sub-line says why Connect waits');
+    h.sandbox.engineState.set('mozilla', 'Connected');
+    h.paintRouteBar('mozilla');
+    ok(!btn.classList.contains('dis') && btn.style.pointerEvents === '',
+      'M-1R: Disconnect stays enabled during sign-out');
+    h.sandbox.engineState.set('mozilla', 'Idle');
+    h.sandbox.mozillaSigningOut = false;
+    h.paintRouteBar('mozilla');
+    ok(!btn.classList.contains('dis') && btn.getAttribute('aria-disabled') === null,
+      'M-1R: hero Connect re-enabled after sign-out');
+  }
+  function reconnectHarness(src) {
+    const st = { toggleCalls: 0, notes: [], timerFn: null };
+    const sandbox = {
+      console,
+      setTimeout: fn => { st.timerFn = fn; return 1; },
+      clearTimeout: () => { st.timerFn = null; },
+      settingGet: k => (k === 'autoReconnect' ? true : k === 'reconnectAttempts' ? 3 : 1),
+      engineState: new Map([['mozilla', 'Failed']]),
+      isConnectedWord: w => String(w || '').trim().toLowerCase() === 'connected',
+      showSvcNote: m => st.notes.push(m),
+      ENGINE_LABEL: { mozilla: 'Mozilla' },
+      toggleConnect: async () => { st.toggleCalls++; },
+      mozillaSigningOut: false,
+    };
+    vm.createContext(sandbox);
+    const api = vm.runInContext(src +
+      '\n;({ autoReconnectOnWord, autoReconnectState, autoReconnectWasLive, userStoppedEngine });', sandbox);
+    api.autoReconnectWasLive.mozilla = true;
+    return { ...api, st, sandbox };
+  }
+  const reconnectSrc = extractFn('let autoReconnectState', '/* BUILD 2062 (H-6)');
+  {
+    const h = reconnectHarness(reconnectSrc);
+    h.sandbox.mozillaSigningOut = true;
+    h.autoReconnectOnWord('mozilla', 'Failed');
+    ok(h.st.timerFn === null && !h.st.notes.some(m => /reconnecting/.test(m)),
+      'M-1R: auto-reconnect does not schedule during sign-out');
+  }
+  {
+    const h = reconnectHarness(reconnectSrc);
+    h.autoReconnectOnWord('mozilla', 'Failed');
+    ok(typeof h.st.timerFn === 'function', 'M-1R setup: reconnect scheduled');
+    h.sandbox.mozillaSigningOut = true; // sign-out begins before it fires
+    h.st.timerFn();
+    await flush();
+    ok(h.st.toggleCalls === 0, 'M-1R: scheduled reconnect cannot fire during the delete');
+    ok(h.autoReconnectState.attempts === 0, 'M-1R: dropped reconnect consumes no attempt');
+  }
+  {
+    const h = reconnectHarness(reconnectSrc);
+    h.autoReconnectOnWord('mozilla', 'Failed');
+    h.st.timerFn();
+    await flush();
+    ok(h.st.toggleCalls === 1, 'M-1R: normal auto-reconnect still fires');
+  }
+
   // ===== Negative controls: removing each guard must fail =====
   const mutate = (src, from, to, label) => {
     assert.ok(src.includes(from), 'mutation anchor present: ' + label);
@@ -865,6 +1266,91 @@ async function pingInFlight(src) {
     await flush();
     ok(h.panel.innerHTML.includes('3 of 1 locations answered.'),
       'NEGATIVE CONTROL L-4: counting rows reports 3 of 1 (lock detects it)');
+  }
+
+  { // L-2R carry removed -> stale Stop resurrects auto-ping at B
+    const mut = mutate(region,
+      ': mozillaPendingIntent\n      ? { ...mozillaPendingIntent, gen: paintGen }\n      : null;',
+      ': null;', 'L-2R carry');
+    const h = await pingInFlight(mut);
+    const staleStop = h.testBtn.onclick;
+    const fetchA = deferred();
+    h.state.locationsQueue.push(() => fetchA.promise);
+    const repaintA = h.paintMozillaLocations();
+    staleStop();
+    const fetchB = deferred();
+    h.state.locationsQueue.push(() => fetchB.promise);
+    const repaintB = h.paintMozillaLocations();
+    fetchB.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')])); // stale
+    await repaintB;
+    await flush();
+    ok(h.state.pingCalls.length === 2,
+      'NEGATIVE CONTROL L-2R: without carry, second repaint resurrects auto-ping past stale Stop (lock detects it)');
+    fetchA.resolve(listOf([loc('DE', 'Germany'), loc('NL', 'Netherlands')]));
+    await repaintA;
+    await flush();
+  }
+  { // M-1R sign-in refusal removed -> delete under live sign-in
+    const mut = mutate(region, 'if (mozillaSignInFlight) {', 'if (false) {',
+      'M-1R sign-in refusal');
+    const h = await freshList(mut);
+    h.sandbox.mozillaSignInFlight = new Promise(() => {});
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.state.signOutCalls === 1,
+      'NEGATIVE CONTROL M-1R: without sign-in refusal, delete runs under a live sign-in (lock detects it)');
+  }
+  { // M-1R prepare refusal removed -> delete under live prepare
+    const mut = mutate(region, 'if (mozillaPrepareFlights.size) {', 'if (false) {',
+      'M-1R prepare refusal');
+    const h = await freshList(mut);
+    const prep = deferred();
+    h.state.prepareImpl = () => prep.promise;
+    const preparing = h.mozillaPrepareTracked({ force: true });
+    await flush();
+    h.state.locationsQueue.push(listOf([]));
+    h.state.guardianQueue.push(signedOutStatus);
+    await h.mozillaSignOut();
+    await flush();
+    ok(h.state.signOutCalls === 1,
+      'NEGATIVE CONTROL M-1R: without prepare refusal, delete runs under a live prepare (lock detects it)');
+    prep.resolve({ verdict: 'proceed' });
+    await preparing;
+    await flush();
+  }
+  { // M-1R toggleConnect guard removed -> prepare during sign-out
+    const mut = mutate(toggleSrc,
+      "if (engine === 'mozilla' && !wasConnected && mozillaSigningOut) {",
+      'if (false) {', 'M-1R toggle guard');
+    const h = toggleHarness(mut);
+    h.sandbox.mozillaSigningOut = true;
+    await h.toggleConnect('mozilla');
+    ok(h.st.prepareCalls === 1,
+      'NEGATIVE CONTROL M-1R: without funnel guard, Connect prepares during delete (lock detects it; post-prepare recheck still blocks the toggle)');
+  }
+  { // M-1R hero disable removed -> Connect looks tappable
+    const mut = mutate(routeBarSrc,
+      "const signOutBlocksConnect = barEng === 'mozilla' && mozillaSigningOut && !connected;",
+      'const signOutBlocksConnect = false;', 'M-1R hero disable');
+    const h = routeBarHarness(mut);
+    h.sandbox.mozillaSigningOut = true;
+    h.paintRouteBar('mozilla');
+    ok(!h.els['route-connect'].classList.contains('dis'),
+      'NEGATIVE CONTROL M-1R: without hero disable, Connect stays live-looking during delete (lock detects it)');
+  }
+  { // M-1R reconnect timer guard removed -> re-dial fires into delete
+    const mut = mutate(reconnectSrc,
+      "if (eng === 'mozilla' && mozillaSigningOut) return;\n    autoReconnectState.attempts++;",
+      'autoReconnectState.attempts++;', 'M-1R reconnect timer guard');
+    const h = reconnectHarness(mut);
+    h.autoReconnectOnWord('mozilla', 'Failed');
+    h.sandbox.mozillaSigningOut = true;
+    h.st.timerFn();
+    await flush();
+    ok(h.st.toggleCalls === 1,
+      'NEGATIVE CONTROL M-1R: without timer guard, reconnect fires during delete (lock detects it)');
   }
 
   console.log('\nALL', n, 'CHECKS PASS');
