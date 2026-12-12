@@ -2383,10 +2383,42 @@ function newClashSecret() {
     return s;
   }
 }
+/* ADV8-1 audit sibling: how long the donor start waits for
+ * a pre-existing V2Ray attempt (either face) to settle
+ * before refusing — the donor wait's own 60 s class. A seam
+ * so locks can compress it. */
+let v2rayDonorFaceWaitMs = 65000;
 async function startV2rayDonorFace() {
   const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
-  if (CTRLS.v2ray.running) return CTRLS.v2ray;
-  if (sb && sb.running) return sb;
+  if (CTRLS.v2ray.running) { CTRLS.v2ray.borrowed = true; return CTRLS.v2ray; }
+  if (sb && sb.running) { sb.borrowed = true; return sb; }
+  /* ADV8-1 audit sibling: a face CONNECTING (flight/ops,
+   * running still false) used to fall through and spawn the
+   * OTHER core beside the user's attempt — two cores, one
+   * word, TUN conflict. Wait (bounded) for the pre-existing
+   * attempt to settle: if it lands Connected it is the
+   * user's session, borrowed, never owned/stopped by the
+   * handoff; if it settles dead the spawn below proceeds;
+   * if it is still in flight at the bound, refuse honestly
+   * instead of spawning a second core. */
+  const activeFaces = [CTRLS.v2ray, sb].filter(v2rayFaceActive);
+  if (activeFaces.length) {
+    const ops = [];
+    for (const face of activeFaces) {
+      if (face._unsettledOps) ops.push(...face._unsettledOps);
+    }
+    let timer = null;
+    await Promise.race([
+      Promise.all(ops.map(op => op.settledPromise)),
+      new Promise(resolve => { timer = setTimeout(resolve, v2rayDonorFaceWaitMs); }),
+    ]);
+    if (timer) clearTimeout(timer);
+    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+    if (live) { live.borrowed = true; return live; }
+    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
+      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+    }
+  }
   const sel = selectedProfile();
   const p = (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) ? sel : selectedProfileFor('v2ray');
   if (!p) throw new Error('No V2Ray config selected — import one on the Servers page first.');
@@ -2403,6 +2435,7 @@ async function startV2rayDonorFace() {
     CTRLS.singbox.clashSecret = clashSecret;
     await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+    sb.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
     return sb;
   }
   if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
@@ -2445,6 +2478,7 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+  CTRLS.v2ray.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
   return CTRLS.v2ray;
 }
 /* The donor stop (WS-C, H-6): stops the SAME object the start
@@ -8441,6 +8475,21 @@ async function resolveFromRealState(engine, phase, stillCurrent) {
   if (engine === 'lantern') {
     // The Lantern controller's running accessor already tracks
     // the daemon word the re-read just refreshed.
+  } else if (engine === 'v2ray' && rs.faces) {
+    /* ADV8-1: the merged two-face reading carries each
+     * face's proved-running truth — write it on the face it
+     * belongs to (the old write stamped the Xray face for a
+     * sing-box session and left sb.running stale). A face
+     * with a connect flight/op owns its flag until its
+     * attempt settles, so it is never written mid-connect. */
+    for (const key of Object.keys(rs.faces)) {
+      const face = CTRLS[key];
+      if (face && !face._connectFlight &&
+          !(face._unsettledOps && [...face._unsettledOps]
+            .some(op => op.kind === 'connect'))) {
+        face.running = !!rs.faces[key];
+      }
+    }
   } else if (c) {
     c.running = !!rs.running;
   }
@@ -8972,7 +9021,14 @@ async function toggleConnect(engine) {
    * Idle paints below settle only while this token is
    * still current. */
   const attemptToken = claimToggleAttempt(engine);
-  engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');
+  /* ADV8-1 audit sibling: the Stopping/Connecting pre-paint
+   * keyed on CTRLS[engine].running (the Xray face) — a
+   * sing-box session with a non-Connected word pre-painted
+   * Connecting for what is a disconnect. Either V2Ray face
+   * active means this tap stops something. */
+  const faceLive = c.running || isConnectedWord(engineState.get(engine)) ||
+    (engine === 'v2ray' && (v2rayFaceActive(CTRLS.v2ray) || v2rayFaceActive(CTRLS.singbox)));
+  engineState.set(engine, faceLive ? 'Stopping' : 'Connecting');
   try {
     if (engine === 'lantern') {
       if (wasConnected) {

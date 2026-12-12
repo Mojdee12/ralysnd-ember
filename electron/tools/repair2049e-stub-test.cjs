@@ -332,6 +332,12 @@ function extractFn(src, marker) {
       extractFn(appSrc, 'function noteCustomConnected'),
       extractFn(appSrc, 'function v2rayProofOpts'),
       extractFn(appSrc, 'function newClashSecret'),
+      /* BUILD 2067 MA (ADV8-1 audit): the donor start now
+       * waits on a connecting face via v2rayFaceActive +
+       * the v2rayDonorFaceWaitMs seam (declared below) —
+       * pull the predicate verbatim too (H-6b/H-6c died
+       * with "Bootstrap via v2ray failed" without it). */
+      extractFn(appSrc, 'function v2rayFaceActive'),
       extractFn(appSrc, 'async function startV2rayDonorFace'),
       extractFn(appSrc, 'async function stopV2rayDonorFace'),
       extractFn(appSrc, 'function wireMozillaDonorHooks'),
@@ -369,6 +375,7 @@ function extractFn(src, marker) {
     const selectedProfileFor = () => selectedProf;
     let trafficSession = null;
     let v2rayHopActive = false;
+    let v2rayDonorFaceWaitMs = 65000; // BUILD 2067 MA donor-wait seam
   /* BUILD 2062 FIX (appearance/H-4): the funnel reads/writes the
    * auto-reconnect state (userStoppedEngine set on deliberate
    * disconnect/cancel, autoReconnectState timer cleared on
@@ -411,9 +418,13 @@ function extractFn(src, marker) {
     S.procRunning['mozilla'] = true; S.passExp = nowSec() - 10; S.prepareBodies = [];
     donorHooks.setProfile({ id: 'ps', engine: 'singbox', protocol: 'hysteria2', name: 'SB1' });
     const vH6b = await moz.prepareIfNeeded({ force: true });
+    /* BUILD 2067 MA (ADV8-1 audit): prepare must send the
+     * SING-BOX face's SOCKS (20862) — this lock previously
+     * asserted the Xray port 10808 for a sing-box donor,
+     * which was the face-blind bug itself. */
     ok(vH6b.verdict === 'proceed' && svcCalls('proc.start', 'singbox').length === 1 &&
        svcCalls('proc.stop', 'singbox').length >= 1 &&
-       JSON.stringify(S.prepareBodies[S.prepareBodies.length - 1]) === JSON.stringify({ socks: '127.0.0.1:10808' }),
+       JSON.stringify(S.prepareBodies[S.prepareBodies.length - 1]) === JSON.stringify({ socks: '127.0.0.1:20862' }),
       'H-6b: sing-box donor — the sing-box face starts, the wait reads THAT face up, prepare sends its SOCKS, the stop stops it',
       'verdict=' + JSON.stringify(vH6b) + ' sbStarts=' + svcCalls('proc.start', 'singbox').length);
 
