@@ -3994,15 +3994,29 @@ const DOMAIN_SLD_CORE_TEMPLATES =
  * spelled with dots and built sole-direct in the custom
  * path (editor/raw refuse the dotted rest as bad domain
  * in validateDomainToken). Judging strips one leading
- * and one trailing dot from those rests, so .de / de. /
- * .de. count and probe exactly like de; a narrow
+ * and one trailing dot from domain/bare rests, so .de /
+ * de. / .de. count and probe exactly like de; a narrow
  * domain:.example.com judges as domain:example.com and
  * keeps building, token compiled verbatim. A double dot
  * (domain:..de) strips once to .de — core-dead, still
  * not counted. keyword: rests keep their dots here
  * (substring semantics; the enumeration counter strips
- * keyword edge dots), geosite/ext codes are not host
- * rests (geosite:.cn is core-dead, never counted). */
+ * a keyword leading dot only), geosite/ext codes are
+ * not host rests (geosite:.cn is core-dead, never
+ * counted).
+ * BUILD 2068 round 2 (adversarial Low ADV2068-1): a
+ * plain full: rest is EXACT in the core (full:de routes
+ * the single label de only, rig-proven), so counting
+ * it refused 12 exact intranet names as "all traffic".
+ * Only the dotted spelling is a suffix: full:.de
+ * routes example.de + www.example.de (bare de no;
+ * full:.example.com routes subdomains, not the apex),
+ * so it judges as domain:de / domain:example.com —
+ * over-approximating only the bare/apex host, which
+ * keeps probe, template and enumeration judging
+ * fail-closed. full:de. / full:.de. route FQDN-dot
+ * hosts only (de. / www.example.de.) and stay exact
+ * full: rests, uncounted, like plain full:. */
 function guardStripEdgeDots(rest) {
   let s = rest;
   if (s.startsWith('.')) s = s.slice(1);
@@ -4046,9 +4060,22 @@ function normalizeDomainTokenForGuard(tok) {
   if (m.kind === 'keyword') {
     return m.kind + ':' + guardFoldStripGap(rest);
   }
-  if (m.kind === 'domain' || m.kind === 'full') {
-    return m.kind + ':' +
+  if (m.kind === 'domain') {
+    return 'domain:' +
       guardStripEdgeDots(guardFoldStripGap(rest));
+  }
+  if (m.kind === 'full') {
+    /* ADV2068-1: exactly one leading dot and no trailing
+     * dot is the core's suffix spelling — judge it as
+     * domain: so it probes/counts as a suffix. Every
+     * other full: rest (plain, trailing-dot, both-dots,
+     * double-dot) is exact/FQDN-dot/core-dead and keeps
+     * its exact full: judging, uncounted below. */
+    const r = guardFoldStripGap(rest);
+    if (/^\.[^.]/.test(r) && !r.endsWith('.')) {
+      return 'domain:' + r.slice(1);
+    }
+    return 'full:' + r;
   }
   return m.kind + ':' + rest;
 }
@@ -4095,12 +4122,17 @@ function domainTokensCoverAll(tokens) {
    *      evidence — keyword unions still face the probe
    *      fraction, the <=1-char bar and enumeration (c).
    *  (c) TLD enumeration: >= 12 distinct TLD-like
-   *      single-label suffixes (domain:<tld>, full:<tld>,
-   *      keyword:.<tld> / keyword:<tld>, bare <tld> on the
-   *      raw custom path — each with a single leading/
-   *      trailing dot stripped before counting, BUILD
-   *      2068 B2067-1 — or regexp alternation branches
-   *      under the grammar expanded in
+   *      single-label suffixes (domain:<tld> — including
+   *      full:.<tld>, judged domain:<tld> in
+   *      normalizeDomainTokenForGuard — keyword:.<tld> /
+   *      keyword:<tld>, bare <tld> on the raw custom
+   *      path; domain/bare rests lose one leading/
+   *      trailing dot before counting, BUILD 2068
+   *      B2067-1, while plain full:<tld> is exact-only
+   *      and a trailing-dot keyword:<tld>. matches
+   *      middle-label/FQDN-dot hosts only, so neither
+   *      counts, ADV2068-1 — or regexp alternation
+   *      branches under the grammar expanded in
    *      regexpEnumerationLabels:
    *      F1 alternation shapes, F2a trailing bare-end
    *      alternation groups (\.|$)/($|\.)/(\b|$) and
@@ -4146,18 +4178,23 @@ function domainTokensCoverAll(tokens) {
   for (const t of tokens) {
     const tok = String(t).toLowerCase();
     let label = null;
-    /* BUILD 2068 (B2067-1): full: rests count too — the
-     * core strips full:.de to the same live suffix as
-     * domain:.de (rig-proven), and plain full:de pools
-     * into the same bucket, so a mixed dotted/plain
-     * full: enumeration cannot halve its count.
-     * keyword: edge dots strip here (keyword:.de. /
-     * keyword:de. count as de); domain/full/bare rests
-     * already lost theirs in normalizeDomainTokenForGuard. */
+    /* BUILD 2068 (B2067-1 + ADV2068-1): the live suffix
+     * spelling full:.de already judged as domain:de in
+     * normalizeDomainTokenForGuard, so it counts here
+     * with domain: and a mixed dotted-full/domain pool
+     * cannot halve its count. Plain full:de is exact
+     * single-label only and never counts. keyword:
+     * strips a leading dot only (keyword:.de is a live
+     * suffix substring and counts); a trailing dot
+     * stays on the label (keyword:de. / keyword:.de.
+     * match middle-label/FQDN-dot hosts only, rig-
+     * proven, so "de." is not TLD-like and uncounted).
+     * domain:/bare rests already lost their edge dots
+     * in normalizeDomainTokenForGuard — domain:de.
+     * counting is the directed 2067 keep. */
     if (tok.startsWith('domain:')) label = tok.slice(7);
-    else if (tok.startsWith('full:')) label = tok.slice(5);
     else if (tok.startsWith('keyword:')) {
-      label = guardStripEdgeDots(tok.slice(8));
+      label = tok.slice(8).replace(/^\./, '');
     }
     else if (!tok.includes(':')) label = tok; // raw bare = suffix after L-7 normalization
     if (label && isTldLikeLabel(label)) tldSuffixes.add(label);

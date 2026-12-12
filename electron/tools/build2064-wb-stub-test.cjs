@@ -1978,7 +1978,13 @@ const echDialer = (cfg, tag) => {
    * refused plain enumeration must refuse named in the
    * custom path; editor/raw already refuse the dotted
    * rest as bad domain. Narrow dotted rules keep
-   * building, tokens verbatim. */
+   * building, tokens verbatim.
+   * Round 2 (adversarial Low ADV2068-1): plain full:cc
+   * is exact single-label only and keyword:cc. /
+   * keyword:.cc. match middle-label/FQDN-dot hosts only
+   * (rig-proven), so those pools build; only the live
+   * suffix spellings (domain:/bare/full:./keyword:.)
+   * count toward the bar. */
   const cc12 = 'de uk nl cn ru br au fr it ca jp es'.split(' ');
   const gt12 = 'com net org io co me tv cc biz info xyz top'
     .split(' ');
@@ -1986,14 +1992,20 @@ const echDialer = (cfg, tag) => {
       ['leading-dot domain:', cc12.map(x => 'domain:.' + x)],
       ['bare leading-dot', cc12.map(x => '.' + x)],
       ['leading-dot full:', cc12.map(x => 'full:.' + x)],
-      ['plain full: pools with dotted',
-        cc12.map(x => 'full:' + x)],
+      ['leading-dot full: gTLD',
+        gt12.map(x => 'full:.' + x)],
       ['mixed plain+leading 6+6',
         cc12.slice(0, 6).map(x => 'domain:' + x).concat(
           cc12.slice(6).map(x => 'domain:.' + x))],
-      ['mixed full: dotted+plain 6+6',
+      ['mixed full:. + domain: 6+6 distinct',
         cc12.slice(0, 6).map(x => 'full:.' + x).concat(
-          cc12.slice(6).map(x => 'full:' + x))],
+          cc12.slice(6).map(x => 'domain:' + x))],
+      ['11 dotted + dotted-full 12th',
+        cc12.slice(0, 11).map(x => 'domain:.' + x).concat(
+          ['full:.' + cc12[11]])],
+      ['uppercase leading-dot full:',
+        cc12.map(x => 'full:.' + x.toUpperCase())],
+      ['keyword leading-dot', cc12.map(x => 'keyword:.' + x)],
       ['mixed kinds domain/bare/full/keyword 3x4',
         cc12.slice(0, 3).map(x => 'domain:.' + x).concat(
           cc12.slice(3, 6).map(x => '.' + x),
@@ -2004,9 +2016,6 @@ const echDialer = (cfg, tag) => {
       ['both-dots domain:', cc12.map(x => 'domain:.' + x + '.')],
       ['uppercase leading-dot',
         cc12.map(x => 'domain:.' + x.toUpperCase())],
-      ['keyword trailing-dot', cc12.map(x => 'keyword:' + x + '.')],
-      ['keyword both-dots',
-        cc12.map(x => 'keyword:.' + x + '.')],
       ['fullwidth-dot domain:',
         cc12.map(x => 'domain:\uff0e' + x)],
       ['gap-padded leading-dot',
@@ -2058,6 +2067,30 @@ const echDialer = (cfg, tag) => {
         cc12.slice(0, 11).map(x => 'domain:.' + x)],
       ['11 leading-dot full: below bar',
         cc12.slice(0, 11).map(x => 'full:.' + x)],
+      ['ADV2068-1 plain full: x12 exact-only',
+        cc12.map(x => 'full:' + x)],
+      ['ADV2068-1 mixed full:. + plain full: 6+6 ' +
+        '(6 live suffixes)',
+        cc12.slice(0, 6).map(x => 'full:.' + x).concat(
+          cc12.slice(6).map(x => 'full:' + x))],
+      ['ADV2068-1 11 dotted domain: + 1 exact full:',
+        cc12.slice(0, 11).map(x => 'domain:.' + x).concat(
+          ['full:' + cc12[11]])],
+      ['ADV2068-1 11 dotted full: + 1 exact full:',
+        cc12.slice(0, 11).map(x => 'full:.' + x).concat(
+          ['full:' + cc12[11]])],
+      ['ADV2068-1 keyword trailing-dot x12',
+        cc12.map(x => 'keyword:' + x + '.')],
+      ['ADV2068-1 keyword both-dots x12',
+        cc12.map(x => 'keyword:.' + x + '.')],
+      ['ADV2068-1 full: trailing-dot x12 FQDN-only',
+        cc12.map(x => 'full:' + x + '.')],
+      ['ADV2068-1 full: both-dots x12 FQDN-only',
+        cc12.map(x => 'full:.' + x + '.')],
+      ['ADV2068-1 6 domain: + 6 keyword trailing-dot ' +
+        'distinct (6 live suffixes)',
+        cc12.slice(0, 6).map(x => 'domain:' + x).concat(
+          cc12.slice(6).map(x => 'keyword:' + x + '.'))],
       ['few dotted TLDs',
         ['domain:.de', 'domain:.uk', 'domain:.nl']],
       ['dotted com/org/net/io assessed keep',
@@ -2071,7 +2104,10 @@ const echDialer = (cfg, tag) => {
       ['geosite:.cn core-dead keep', ['geosite:.cn']]]) {
     check('2068 B2067-1 narrow dotted neighbour builds ' +
       'custom: ' + name,
-      buildCustom(dom).config.routing.rules.length === 2);
+      (() => { try {
+        return buildCustom(dom).config.routing.rules
+          .length === 2;
+      } catch (e) { return false; } })());
   }
   check('2068 B2067-1 narrow dotted token compiled verbatim',
     buildCustom(['domain:.example.com'])
@@ -2094,6 +2130,13 @@ const echDialer = (cfg, tag) => {
     editorOk(['domain:example.com']) &&
     editorOk(['full:example.com']) &&
     editorOk(['full:de']));
+  check('2068 ADV2068-1 editor plain full: x12 and ' +
+    '11 domain: + 1 exact full: build',
+    (() => { try {
+      return editorOk(cc12.map(x => 'full:' + x)) &&
+        editorOk(cc12.slice(0, 11).map(x => 'domain:' + x)
+          .concat(['full:' + cc12[11]]));
+    } catch (e) { return false; } })());
 
   /* BUILD 2068 B2067-1 real-binary leg (wa pattern):
    * refused shapes never reach the core (builder throws
@@ -2119,8 +2162,20 @@ const echDialer = (cfg, tag) => {
         ['full:.example.com', ['full:.example.com']],
         ['domain:example.com.', ['domain:example.com.']],
         ['11 leading-dot ccTLD',
-          cc12.slice(0, 11).map(x => 'domain:.' + x)]]) {
-      const r = runTest(buildCustom(dom).config);
+          cc12.slice(0, 11).map(x => 'domain:.' + x)],
+        ['ADV2068-1 plain full: x12',
+          cc12.map(x => 'full:' + x)],
+        ['ADV2068-1 mixed full:. + plain full: 6+6',
+          cc12.slice(0, 6).map(x => 'full:.' + x).concat(
+            cc12.slice(6).map(x => 'full:' + x))],
+        ['ADV2068-1 11 dotted + 1 exact full:',
+          cc12.slice(0, 11).map(x => 'domain:.' + x)
+            .concat(['full:' + cc12[11]])],
+        ['ADV2068-1 keyword trailing-dot x12',
+          cc12.map(x => 'keyword:' + x + '.')]]) {
+      let r = { status: -1, stdout: '', stderr: '' };
+      try { r = runTest(buildCustom(dom).config); }
+      catch (e) { r.stderr = String(e && e.message || e); }
       check('2068 B2067-1 real binary Configuration OK ' +
         'narrow: ' + name,
         r.status === 0 &&
