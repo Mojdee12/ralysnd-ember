@@ -398,9 +398,9 @@ const makeDonor = (src, opts) => {
    * (proving NB-1's hop assertion bites). */
   {
     const mutated = appSrc.replace(
-      '  let issueFace = recheckFacesAtIssue();\n' +
-      '  if (issueFace) return issueFace;\n',
-      '  let issueFace = null;\n');
+      '    let issueFace = recheckFacesAtIssue();\n' +
+      '    if (issueFace) return issueFace;\n',
+      '    let issueFace = null;\n');
     ok(mutated !== appSrc, 'NB-13 harness: lanPass-recheck mutation applied');
     const lanHold = deferred();
     const h = makeDonor(mutated,
@@ -418,9 +418,9 @@ const makeDonor = (src, opts) => {
    * shape spawns Xray beside the live user sing-box. */
   {
     const mutated = appSrc.replace(
-      '  issueFace = recheckFacesAtIssue();\n' +
-      '  if (issueFace) return issueFace;\n',
-      '  issueFace = null;\n');
+      '    issueFace = recheckFacesAtIssue();\n' +
+      '    if (issueFace) return issueFace;\n',
+      '    issueFace = null;\n');
     ok(mutated !== appSrc, 'NB-14 harness: hop-recheck mutation applied');
     const hopHold = deferred();
     const h = makeDonor(mutated, { byedpiHop: true, hopHold });
@@ -439,15 +439,15 @@ const makeDonor = (src, opts) => {
    * and stamps borrowed=false over their session. */
   {
     const mutated = appSrc.replace(
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
-      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
-      '      clearV2rayAttemptProfile(donorStampToken);\n' +
-      "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
-      '    }\n' +
-      '    return null;\n' +
-      '  };\n',
-      '    return null;\n' +
-      '  };\n');
+      '      if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "          isInFlightWord(engineState.get('v2ray'))) {\n" +
+      '        clearV2rayAttemptProfile(donorStampToken);\n' +
+      "        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
+      '      }\n' +
+      '      return null;\n' +
+      '    };\n',
+      '      return null;\n' +
+      '    };\n');
     ok(mutated !== appSrc, 'NB-15 harness: active-refuse mutation applied');
     const hopHold = deferred();
     const h = makeDonor(mutated, { byedpiHop: true, hopHold });
@@ -475,21 +475,21 @@ const makeDonor = (src, opts) => {
    * handoff would own and stop it. */
   {
     const mutated = appSrc.replace(
-      '    if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }\n' +
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
-      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
-      '      clearV2rayAttemptProfile(donorStampToken);\n' +
-      "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
-      '    }\n' +
-      '    return null;\n' +
-      '  };\n',
-      '    if (live) { return live; }\n' +
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
-      "        isInFlightWord(engineState.get('v2ray'))) {\n" +
-      "      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
-      '    }\n' +
-      '    return null;\n' +
-      '  };\n');
+      '      if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }\n' +
+      '      if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "          isInFlightWord(engineState.get('v2ray'))) {\n" +
+      '        clearV2rayAttemptProfile(donorStampToken);\n' +
+      "        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
+      '      }\n' +
+      '      return null;\n' +
+      '    };\n',
+      '      if (live) { return live; }\n' +
+      '      if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "          isInFlightWord(engineState.get('v2ray'))) {\n" +
+      "        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');\n" +
+      '      }\n' +
+      '      return null;\n' +
+      '    };\n');
     ok(mutated !== appSrc, 'NB-16 harness: borrow-stamp mutation applied');
     const lanHold = deferred();
     const h = makeDonor(mutated, { lanSharing: true, lanHold });

@@ -172,9 +172,13 @@ function makeWorld(opts) {
   ok((appSrc.match(/clearV2rayAttemptProfile\(/g) || []).length >= 7 &&
      appSrc.includes('clearV2rayAttemptProfile(donorStampToken); live.borrowed = true'),
     'PA-0b stamp clears token-guarded (assign/failure/borrow/refuse)');
-  ok(appSrc.includes("const liveEng = ENGINES.find(e => isConnectedWord(engineState.get(e)))") &&
+  /* QA re-pin (ADV12-1/3): rail live derivation is the
+   * shared liveWordEngine(); adopted stamp is the ternary
+   * identity/unknown-marker assignment. */
+  ok(appSrc.includes('const liveEng = liveWordEngine();') &&
+     appSrc.includes('return ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;') &&
      appSrc.includes("exitIp = eng === 'v2ray'") &&
-     appSrc.includes('v2rayAttemptProfile = { profileId: sel.id, token: {} }'),
+     appSrc.includes('? { profileId: sel.id, token: {} }'),
     'PA-0c rail live-engine + exit-IP gate + adopted stamp at transition');
   ok(!appSrc.includes('const p = connected ? selectedProfileFor(eng)') &&
      !appSrc.includes('const pr = live ? selectedProfileFor(selEng)') &&
@@ -358,8 +362,14 @@ function makeWorld(opts) {
 
   /* ---- PA-9 mutations ---- */
   {
+    /* QA re-pin: replace the whole multi-line stamp branch
+     * with the selected derivation, as the original
+     * one-line mutation did. */
     const mutA = selChunk.replace(
-      'if (v2rayAttemptProfile) return byId(v2rayAttemptProfile.profileId);',
+      'if (v2rayAttemptProfile &&\n' +
+      '      !(v2rayAttemptProfile.unknown &&\n' +
+      "        trafficSession && trafficSession.engine === 'v2ray')) {\n" +
+      '    return byId(v2rayAttemptProfile.profileId);\n  }',
       'return selectedProfileFor(engine);');
     ok(mutA !== selChunk, 'PA-9a mutation applied (selected derivation)');
     const W = makeWorld({ selChunk: mutA,
@@ -369,9 +379,12 @@ function makeWorld(opts) {
     ok(/Sing Two/.test(W.els['cs-exit'].textContent),
       'PA-9 (MUTATION) EXIT renames to selected B again — PA-1 bites');
 
+    /* QA re-pin: stamp branch is multi-line (unknown-marker
+     * yield); removing its return resurrects stale-session
+     * shadowing the same way. */
     const mutB = selChunk.replace(
-      'if (v2rayAttemptProfile) return byId(v2rayAttemptProfile.profileId);',
-      '');
+      'return byId(v2rayAttemptProfile.profileId);',
+      '/* stamp branch removed */');
     ok(mutB !== selChunk, 'PA-9b mutation applied (stamp branch removed)');
     const W2 = makeWorld({ selChunk: mutB,
       stamp: { profileId: 's1', token: {} },
@@ -382,7 +395,7 @@ function makeWorld(opts) {
       'PA-9c (MUTATION) stale session shadows attempt — PA-3 bites');
 
     const mutC = railChunk.replace(
-      "const liveEng = ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;",
+      'const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home',
       'const liveEng = engineOf(currentScreen) || selectedWordEngine();');
     ok(mutC !== railChunk, 'PA-9d mutation applied (screen engine rail)');
     const W3 = makeWorld({ railChunk: mutC,

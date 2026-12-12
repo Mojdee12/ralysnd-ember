@@ -519,8 +519,63 @@ function route() {
 }
 function engineOf(screen) {
   if (ENGINES.includes(screen)) return screen;
-  if (screen === 'home' || screen === 'home-connected') return selectedWordEngine(); // ADV10-1: poisoned 'singbox' reads as its word
+  if (screen === 'home' || screen === 'home-connected') return homeWordEngine();
   return null;
+}
+/* BUILD 2067 fix ADV12-1 (adversarial round-12 Medium):
+ * Home is a GLOBAL surface (like the rail, ADV11-1), but
+ * it derived from the SELECTED engine — connect V2Ray,
+ * pick Mozilla in the rail, return Home and EXIT painted
+ * "— · No tunnel", the route button offered Connect /
+ * Mozilla and the hero stated no traffic is routed, while
+ * the rail painted CONNECTED · V2Ray over the live
+ * tunnel. The boot listener adopting selectedEngine on
+ * Connected only covered connect-time; a later deliberate
+ * pick re-opened it. Home (and the tab-page chrome, which
+ * has no engine of its own) now derives from the LIVE
+ * engine when any word is Connected — the rail's exact
+ * derivation, shared here so the two global surfaces can
+ * never disagree — else from an in-flight attempt (the
+ * same false-disconnected shape one step earlier: V2Ray
+ * Connecting + Mozilla picked painted Disconnected /
+ * Connect Mozilla over the resolving attempt, inviting a
+ * second connect; the route button now paints
+ * Connecting… for the attempt engine and its click is
+ * that attempt's deliberate cancel, exactly as on the
+ * engine page; Stopping likewise names the engine being
+ * stopped instead of a false idle). Connected beats
+ * in-flight (a live tunnel is the trust fact; a second
+ * engine connecting beside it is the switch/donor
+ * transient the rail already reports as the live one).
+ * Within a tier the SELECTED engine wins when it carries
+ * the word: during a Mozilla bootstrap the donor V2Ray
+ * face connects beside Mozilla, and Home must name (and
+ * its click cancel/disconnect) the Mozilla attempt the
+ * user started, not the donor scaffolding; a deliberate
+ * pick of a live engine likewise names that engine.
+ * Only when the selection carries no live/resolving word
+ * does the first such engine (ENGINES order) derive.
+ * The selected engine (ADV10-1 word-mapped) derives Home
+ * only pre-connect, when nothing is live or resolving.
+ * Engine pages keep their own engine (engineOf above):
+ * their Connect is that engine's deliberate control.
+ * Selected-labelled surfaces keep the selection even
+ * while live (paintHome's Selected-config card, the
+ * disconnected footer, Settings' engine section, the
+ * Ctrl+Alt+E shortcut's documented selected-engine
+ * toggle) — only the global status paint + its click
+ * target follow the live session. */
+function liveWordEngine() {
+  const sel = selectedWordEngine();
+  if (isConnectedWord(engineState.get(sel))) return sel;
+  return ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;
+}
+function homeWordEngine() {
+  const live = liveWordEngine();
+  if (live) return live;
+  const sel = selectedWordEngine();
+  if (isInFlightWord(engineState.get(sel))) return sel;
+  return ENGINES.find(e => isInFlightWord(engineState.get(e))) || sel;
 }
 function esc(s) { return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 /* BUILD 2047 (item 2): the in-flight state words — while an
@@ -764,7 +819,16 @@ function selectedProfileFor(engine) {
  *    only — never selectedProfileFor's first-profile
  *    fallback, which would invent an exit. The boot
  *    listener stamps that identity at the Connected
- *    transition, so a later reselect cannot rename it.
+ *    transition, so a later reselect cannot rename it;
+ *    with no stampable identity (no/dangling selection, a
+ *    legacy no-engine or non-face selected profile) it
+ *    stamps an explicit UNKNOWN marker instead (ADV12-3):
+ *    the derivation degrades to engine-only and a later
+ *    select cannot rename a session whose identity was
+ *    never known. The unknown marker is not an attempt,
+ *    so a trafficSession identity appearing later (late
+ *    core recovery) outranks it; an attempt stamp still
+ *    outranks a stale trafficSession.
  * Selected-profile derivation remains for pre-connect
  * surfaces only (selected-config cards, Ping chip,
  * disconnected footer, idle route sub). trafficSession /
@@ -776,7 +840,11 @@ function connectedProfileFor(engine) {
     const p = (store.profiles || []).find(x => x.id === id);
     return (p && (p.engine === 'v2ray' || p.engine === 'singbox')) ? p : null;
   };
-  if (v2rayAttemptProfile) return byId(v2rayAttemptProfile.profileId);
+  if (v2rayAttemptProfile &&
+      !(v2rayAttemptProfile.unknown &&
+        trafficSession && trafficSession.engine === 'v2ray')) {
+    return byId(v2rayAttemptProfile.profileId);
+  }
   if (trafficSession && trafficSession.engine === 'v2ray') {
     return byId(trafficSession.profileId);
   }
@@ -1058,8 +1126,27 @@ async function refreshSubscriptionsOnBoot() {
      * awaited fetches — turning subscriptionAutoUpdate
      * off mid-loop stops the remaining boot refresh. */
     if (settingGet('subscriptionAutoUpdate') !== true) break;
+    /* ADV12-4: the loop iterates a snapshot taken before
+     * sequential awaited fetches — a subscription deleted
+     * while an earlier fetch ran was still fetched next
+     * iteration, re-importing its profiles as orphans
+     * under a dead subId. Same identity recheck
+     * subAutoTick carries (normalizeSubscription returns
+     * the live record, so includes() is exact; a
+     * delete-then-re-add is a different record and is not
+     * this loop's to refresh). Per-sub autoUpdate is not
+     * a boot opt-out by design — the global toggle above
+     * governs — so only membership is rechecked. */
+    if (!(store.subscriptions || []).includes(s)) continue;
     if (now - (s.lastFetchedAt || 0) < intervalMs) continue;
-    try { await importSubscription(await subscriptionUrl(s), s); }
+    try {
+      const url = await subscriptionUrl(s);
+      /* ADV12-4: subscriptionUrl awaits the vault — a
+       * delete landing in that window must not start the
+       * import either. */
+      if (!(store.subscriptions || []).includes(s)) continue;
+      await importSubscription(url, s);
+    }
     catch (e) { showSvcNote('Subscription refresh failed for ' + s.name + ': ' + (e.message || e)); }
   }
 }
@@ -1113,7 +1200,13 @@ async function autoUpdateOneSubscription(rec) {
     await S.updateSubscription(rec.id);
     await syncOneSubToStore(rec.id);
   } else {
-    await importSubscription(await subscriptionUrl(rec), rec);
+    const url = await subscriptionUrl(rec);
+    /* ADV12-4 sibling: subAutoTick rechecks membership
+     * before this call, but subscriptionUrl awaits the
+     * vault — a delete landing there must not start the
+     * import (same guard as the boot refresh). */
+    if (!(store.subscriptions || []).includes(rec)) return;
+    await importSubscription(url, rec);
   }
 }
 async function subAutoTick() {
@@ -1636,7 +1729,10 @@ function disconnectedFooter() {
   const n = (store.profiles || []).length;
   const screen = (typeof currentScreen === 'string' && currentScreen) || 'home';
   if (screen === 'home') {
-    const p = selectedProfileFor(engineOf('home'));
+    /* ADV12-1 audit: disconnected-only surface — pinned to
+     * the SELECTED engine's counters pre-connect, never the
+     * in-flight attempt engine Home now derives from. */
+    const p = selectedProfileFor(selectedWordEngine());
     return 'No tunnel. Session ' + fmtBytes(p ? (p.upBytes || 0) : 0) + ' up / ' + fmtBytes(p ? (p.downBytes || 0) : 0) + ' down.';
   }
   if (screen === 'servers') return 'No tunnel. ' + n + ' configs ready.';
@@ -1708,7 +1804,7 @@ function refreshRailStates() {
    * engine (navigating to another engine page while a
    * tunnel is up renamed CONNECTED's sub-line to that
    * engine + the selected profile). */
-  const liveEng = ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;
+  const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home
   const live = !!liveEng;
   const wEl = document.getElementById('rail-status-word');
   if (wEl) {
@@ -2582,135 +2678,148 @@ async function startV2rayDonorFace() {
   /* ADV11-1: stamp the attempt profile before either face
    * starts, so Connected paint inside start() names this
    * profile, not a reselected row. Cleared token-guarded
-   * below once trafficSession carries the identity; a
-   * failed spawn leaves it for the word listener (the word
-   * leaves Connected+in-flight) / next attempt overwrite. */
+   * below once trafficSession carries the identity, on
+   * borrow/refuse, and — ADV12-2 — in the catch around
+   * the whole post-stamp body: a pre-start throw (sing-box
+   * config build, startWithConfig reject, custom-plan
+   * throw, ByeDPI hop-start throw, Xray start reject)
+   * emits no word transition (donor entry requires an
+   * Idle word), so the word listener could never clear
+   * the leaked stamp and a later un-stamped Connected
+   * (late core recovery) kept the donor identity. Every
+   * donor exit now clears token-guarded; a newer attempt
+   * that stamped during the donor awaits keeps its stamp. */
   const donorStampToken = {};
   v2rayAttemptProfile = { profileId: p.id, token: donorStampToken };
-  const proxyMode = settingGet('tunMode') === false;
-  if (p.engine === 'singbox') {
-    /* BUILD 2062 (M-3): the per-session clash API secret — 32
-     * hex chars from crypto randomness, fresh on EVERY connect,
-     * never persisted (it rides only the ephemeral
-     * singbox-config.json, deleted on stop, and renderer
-     * memory). The poller reads it off the controller instance. */
-    const clashSecret = newClashSecret();
-    const sbCfg = EP.buildSingboxConfig(p, singboxConnectOpts({ clashSecret })); // BUILD 2063 (F-1)
-    CTRLS.singbox.clashSecret = clashSecret;
-    await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
+  try {
+    const proxyMode = settingGet('tunMode') === false;
+    if (p.engine === 'singbox') {
+      /* BUILD 2062 (M-3): the per-session clash API secret — 32
+       * hex chars from crypto randomness, fresh on EVERY connect,
+       * never persisted (it rides only the ephemeral
+       * singbox-config.json, deleted on stop, and renderer
+       * memory). The poller reads it off the controller instance. */
+      const clashSecret = newClashSecret();
+      const sbCfg = EP.buildSingboxConfig(p, singboxConnectOpts({ clashSecret })); // BUILD 2063 (F-1)
+      CTRLS.singbox.clashSecret = clashSecret;
+      await sb.startWithConfig(JSON.stringify(sbCfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(20862) });
+      trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
+      clearV2rayAttemptProfile(donorStampToken); // ADV11-1
+      sb.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
+      return sb;
+    }
+    if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
+      EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
+      clearV2rayAttemptProfile(donorStampToken); // ADV11-1: no spawn, no stamp
+      throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
+    }
+    /* ADV9-3: the entry check above is check-to-issue stale
+     * across this path's two awaits (the lanPass vault read,
+     * the ByeDPI hop start — both opt-in, default off). A
+     * user connect landing in either window used to meet an
+     * unconditional spawn: beside a live sing-box session
+     * (two cores, one word), or JOINING the user's Xray
+     * flight (start() single-flights) and stamping
+     * borrowed=false, so the handoff owned and stopped the
+     * user's session — the exact harm the borrowed mark
+     * exists to prevent. Recheck both faces after EACH
+     * await, immediately before issue: a live face is the
+     * user's session, borrowed and returned untouched (no
+     * spawn, no trafficSession overwrite); an active-but-
+     * not-live face refuses honestly instead of joining or
+     * spawning beside it. The sing-box donor path needs no
+     * recheck: entry-to-startWithConfig is synchronous and
+     * it registers its connect op in the same tick.
+     * ADV10-4: the recheck is not faces-only — a user toggle
+     * that entered its pre-controller window during either
+     * donor await has painted Connecting but registered no
+     * flight/op, so an in-flight word with no live/active
+     * face refuses here too; spawning owned would let the
+     * toggle join this flight and the handoff stop the
+     * user's session. Only synchronous config build sits
+     * between the final recheck and start() registering its
+     * flight, so no toggle can slip between them. */
+    const recheckFacesAtIssue = () => {
+      const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+      /* ADV11-1: borrow/refuse spawns nothing — the donor
+       * stamp must not shadow the user's session paint.
+       * Token-guarded: a user attempt that stamped during
+       * the donor awaits keeps its stamp. */
+      if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }
+      if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||
+          isInFlightWord(engineState.get('v2ray'))) {
+        clearV2rayAttemptProfile(donorStampToken);
+        throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+      }
+      return null;
+    };
+    const lanPass = settingGet('lanSharing')
+      ? await secretsGet('lanAuthPass').catch(() => null) : null;
+    let issueFace = recheckFacesAtIssue();
+    if (issueFace) return issueFace;
+    const donorSocksPort = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
+    /* BUILD 2064 (M-1): custom profiles build verbatim through
+     * the shared plan (named refusals before anything starts);
+     * the proof path below is the same one regular profiles
+     * earn Connected through. */
+    const customBuilt = EP.isCustomProfile(p)
+      ? customConnectPlan(p, donorSocksPort, proxyMode,
+          lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null)
+      : null;
+    let hop = null;
+    if (!customBuilt && settingGet('byedpiHop') === true) {
+      await BYEDPI.startForHop();
+      v2rayHopActive = true;
+      hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
+    }
+    /* ADV9-3: second recheck, after the hop await and
+     * OUTSIDE the spawn try — a borrow returns and a refuse
+     * throws without the catch stopping the hop: the user's
+     * Xray attempt may be chained through this very hop
+     * (startForHop single-flights, the funnel chains the
+     * same port), and stopping it would kill their connect
+     * (the ADV4-3 class). v2rayHopActive stays set, so the
+     * user's own disconnect/cancel stops the hop; beside a
+     * borrowed sing-box session it rides until that same
+     * disconnect. Only synchronous config build sits
+     * between this recheck and start() being issued, and
+     * start() registers its flight synchronously, so no
+     * user attempt can interleave or be joined. */
+    issueFace = recheckFacesAtIssue();
+    if (issueFace) return issueFace;
+    try {
+      if (customBuilt) {
+        await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
+        noteCustomConnected(p, customBuilt);
+      } else {
+        const connectOpts = xrayConnectOpts({
+          socksPort: donorSocksPort,
+          lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
+          hop,
+        }, p); // BUILD 2063 (F-1/F-5)
+        const cfg = EP.buildXrayConfig(p, connectOpts);
+        await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
+        noteMetricsPortConnected(connectOpts.trafficAccounting === false ? 0 : connectOpts.metricsPort); // M-R8: only on success; 0 = counters off by setting
+      }
+    } catch (e) {
+      if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+      throw e;
+    }
     trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
     clearV2rayAttemptProfile(donorStampToken); // ADV11-1
-    sb.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
-    return sb;
-  }
-  if (!['vless', 'vmess', 'trojan', 'ss', 'socks', 'http', 'wireguard', 'masque',
-    EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
-    clearV2rayAttemptProfile(donorStampToken); // ADV11-1: no spawn, no stamp
-    throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
-  }
-  /* ADV9-3: the entry check above is check-to-issue stale
-   * across this path's two awaits (the lanPass vault read,
-   * the ByeDPI hop start — both opt-in, default off). A
-   * user connect landing in either window used to meet an
-   * unconditional spawn: beside a live sing-box session
-   * (two cores, one word), or JOINING the user's Xray
-   * flight (start() single-flights) and stamping
-   * borrowed=false, so the handoff owned and stopped the
-   * user's session — the exact harm the borrowed mark
-   * exists to prevent. Recheck both faces after EACH
-   * await, immediately before issue: a live face is the
-   * user's session, borrowed and returned untouched (no
-   * spawn, no trafficSession overwrite); an active-but-
-   * not-live face refuses honestly instead of joining or
-   * spawning beside it. The sing-box donor path needs no
-   * recheck: entry-to-startWithConfig is synchronous and
-   * it registers its connect op in the same tick.
-   * ADV10-4: the recheck is not faces-only — a user toggle
-   * that entered its pre-controller window during either
-   * donor await has painted Connecting but registered no
-   * flight/op, so an in-flight word with no live/active
-   * face refuses here too; spawning owned would let the
-   * toggle join this flight and the handoff stop the
-   * user's session. Only synchronous config build sits
-   * between the final recheck and start() registering its
-   * flight, so no toggle can slip between them. */
-  const recheckFacesAtIssue = () => {
-    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
-    /* ADV11-1: borrow/refuse spawns nothing — the donor
-     * stamp must not shadow the user's session paint.
-     * Token-guarded: a user attempt that stamped during
-     * the donor awaits keeps its stamp. */
-    if (live) { clearV2rayAttemptProfile(donorStampToken); live.borrowed = true; return live; }
-    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||
-        isInFlightWord(engineState.get('v2ray'))) {
-      clearV2rayAttemptProfile(donorStampToken);
-      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
-    }
-    return null;
-  };
-  const lanPass = settingGet('lanSharing')
-    ? await secretsGet('lanAuthPass').catch(() => null) : null;
-  let issueFace = recheckFacesAtIssue();
-  if (issueFace) return issueFace;
-  const donorSocksPort = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
-  /* BUILD 2064 (M-1): custom profiles build verbatim through
-   * the shared plan (named refusals before anything starts);
-   * the proof path below is the same one regular profiles
-   * earn Connected through. */
-  const customBuilt = EP.isCustomProfile(p)
-    ? customConnectPlan(p, donorSocksPort, proxyMode,
-        lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null)
-    : null;
-  let hop = null;
-  if (!customBuilt && settingGet('byedpiHop') === true) {
-    await BYEDPI.startForHop();
-    v2rayHopActive = true;
-    hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
-  }
-  /* ADV9-3: second recheck, after the hop await and
-   * OUTSIDE the spawn try — a borrow returns and a refuse
-   * throws without the catch stopping the hop: the user's
-   * Xray attempt may be chained through this very hop
-   * (startForHop single-flights, the funnel chains the
-   * same port), and stopping it would kill their connect
-   * (the ADV4-3 class). v2rayHopActive stays set, so the
-   * user's own disconnect/cancel stops the hop; beside a
-   * borrowed sing-box session it rides until that same
-   * disconnect. Only synchronous config build sits
-   * between this recheck and start() being issued, and
-   * start() registers its flight synchronously, so no
-   * user attempt can interleave or be joined. */
-  issueFace = recheckFacesAtIssue();
-  if (issueFace) return issueFace;
-  try {
-    if (customBuilt) {
-      await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
-      noteCustomConnected(p, customBuilt);
-    } else {
-      const connectOpts = xrayConnectOpts({
-        socksPort: donorSocksPort,
-        lanAuth: lanPass ? { user: settingGet('lanAuthUser'), pass: lanPass } : null,
-        hop,
-      }, p); // BUILD 2063 (F-1/F-5)
-      const cfg = EP.buildXrayConfig(p, connectOpts);
-      await CTRLS.v2ray.start([], JSON.stringify(cfg, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
-      noteMetricsPortConnected(connectOpts.trafficAccounting === false ? 0 : connectOpts.metricsPort); // M-R8: only on success; 0 = counters off by setting
-    }
+    /* ADV8-1 + ADV9-3 + ADV10-4: freshly spawned by the
+     * handoff — owned. Truthful only because the issue
+     * recheck proved no live/active face and no in-flight
+     * word (no pre-controller toggle attempt) and start()
+     * was issued synchronously after it, so this spawn
+     * joined nobody and nobody can join it as a user
+     * attempt that predates it. */
+    CTRLS.v2ray.borrowed = false;
+    return CTRLS.v2ray;
   } catch (e) {
-    if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+    clearV2rayAttemptProfile(donorStampToken); // ADV12-2: no donor exit leaks the stamp
     throw e;
   }
-  trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
-  clearV2rayAttemptProfile(donorStampToken); // ADV11-1
-  /* ADV8-1 + ADV9-3 + ADV10-4: freshly spawned by the
-   * handoff — owned. Truthful only because the issue
-   * recheck proved no live/active face and no in-flight
-   * word (no pre-controller toggle attempt) and start()
-   * was issued synchronously after it, so this spawn
-   * joined nobody and nobody can join it as a user
-   * attempt that predates it. */
-  CTRLS.v2ray.borrowed = false;
-  return CTRLS.v2ray;
 }
 /* The donor stop (WS-C, H-6): stops the SAME object the start
  * started, through the same cleanup the funnel's own v2ray
@@ -2992,9 +3101,11 @@ function refreshConnectBar() {
   if (!eng) {
     /* BUILD 2059 Phase 5 (route4 TOPSTRIP): tab pages have no
      * engine of their own, but the strip + card are top chrome
-     * on every page — paint their cells from the selected
-     * engine instead of leaving the baked "—" placeholders. */
-    const sel = selectedWordEngine();
+     * on every page — paint their cells from the Home/global
+     * derivation (ADV12-1: live/in-flight engine, selected
+     * only pre-connect) instead of leaving the baked "—"
+     * placeholders or a false No-tunnel over a live session. */
+    const sel = homeWordEngine();
     paintBarCells(sel, isConnectedWord(engineState.get(sel)));
     paintRouteBar(sel);
     return;
@@ -8071,18 +8182,23 @@ function verifiedAgoText(at, eng) {
   return verb + ' ' + Math.floor(s / 60) + ' min ago';
 }
 function paintHome() {
+  /* ADV12-1: eng is the LIVE/in-flight engine when one
+   * exists (engineOf('home') = homeWordEngine), so the
+   * Session panel, Proof card, fastest/selected-card
+   * hiding and Switch-server follow the session even
+   * after another engine is picked. The Selected-config
+   * card is selected-labelled: its pill + profile keep
+   * naming the SELECTED engine/config (ADV11-1), never
+   * the live session's. */
   const eng = engineOf('home');
-  const p = selectedProfileFor(eng);
-  /* ADV11-1: the Selected-config card keeps naming the
-   * selection (its label says so, and it hides while
-   * connected); the Session panel + Proof card name the
-   * SESSION profile while connected. */
+  const selEng = selectedWordEngine();
+  const p = selectedProfileFor(selEng);
   const homeConnected = isConnectedWord(engineState.get(eng));
   const sessP = homeConnected ? connectedProfileFor(eng) : p;
   const profiles = store.profiles || [];
   const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   const engPill = document.getElementById('home-sel-engine');
-  if (engPill) engPill.textContent = ENGINE_LABEL[eng] || eng;
+  if (engPill) engPill.textContent = ENGINE_LABEL[selEng] || selEng;
   if (p) {
     const live = liveProfileOf(p);
     const pingMs = (live && live.ms != null) ? live.ms : p.ping;
@@ -8363,11 +8479,16 @@ function wireControls() {
    * ring/pill and its binding are removed; DEV-BR-2 is owner-rejected).
    * It binds the same toggleConnect path, resolving the
    * engine exactly as the card paints it (the screen's
-   * engine, else the selected engine on tab pages). */
+   * engine; Home/tab chrome the live/in-flight engine,
+   * else the selected engine — ADV12-1). */
   const routeBtn = document.getElementById('route-connect');
   if (routeBtn) {
     routeBtn.style.cursor = 'pointer';
-    routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || selectedWordEngine());
+    /* ADV12-1: the click toggles the engine the button
+     * PAINTS — Home/tab chrome paint the live/in-flight
+     * engine (Disconnect/cancel), engine pages their own,
+     * pre-connect the selected engine. */
+    routeBtn.onclick = () => toggleConnect(engineOf(currentScreen) || homeWordEngine());
   }
   /* BUILD 2060 win-fresh: the sample header actions. Each one is
    * bound to a real effect here — nothing in the new header is a
@@ -8667,7 +8788,30 @@ const blockedWatcher = {
       const dnsServerNow = chainNow.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServerNow !== probedDnsServer) return;
     }
-    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs, downlinkGrowth: growth, probeOk });
+    /* ADV12-5: growth/connectedMs were captured before
+     * the probe await (up to 10 s) — downlink resuming
+     * during the probe was invisible, so a failed probe
+     * still counted and alerted "no traffic is passing"
+     * over a tunnel demonstrably passing traffic. Re-read
+     * the counters now and judge the verdict on current
+     * inputs: window growth recomputed against the same
+     * base sample (max() so a counter that merely held
+     * still never shrinks the evidence; the probe's own
+     * bytes stay inside the epsilon). Resumed traffic
+     * makes the verdict false, so the cleared-verdict
+     * path below resets failedProbes, re-arms dismissal
+     * and clears any standing alert immediately. A
+     * counter reset in the window (downNow below the
+     * pre-probe read or below the base sample) invalidates
+     * the growth evidence — drop the verdict untouched;
+     * once the base sample rolls past the reset the
+     * window is coherent again and ticks re-judge. */
+    const downNow = this.downlink(eng);
+    if (toggleOnNow && probedDnsServer &&
+        (downNow < down || downNow < base.down)) return;
+    const growthNow = Math.max(growth, downNow - base.down);
+    const connectedMsNow = Date.now() - this.since;
+    const verdict = blockedVerdict({ toggleOn: toggleOnNow, connectedMs: connectedMsNow, downlinkGrowth: growthNow, probeOk });
     // FIX-ADV M3(b): downlink evidence from the persisted-counter
     // fallback (no live trafficSession — a boot-adopted session)
     // needs TWO consecutive failed probes before the alert; a
@@ -10000,15 +10144,21 @@ async function boot() {
      * word leaves Connected+in-flight (Idle/Failed), so a
      * failed attempt's stamp never names a later session.
      * Stopping keeps it: the route sub still names the
-     * session being stopped. */
+     * session being stopped. ADV12-3: no stampable
+     * identity (no/dangling selection, legacy no-engine
+     * or non-face selected profile) stamps the explicit
+     * unknown marker — engine-only paint, and a later
+     * select cannot rename the adopted session or become
+     * its liveProfileSession shortcut. */
     if (eng === 'v2ray') {
       if (isConnectedWord(word)) {
         if (!v2rayAttemptProfile &&
             !(trafficSession && trafficSession.engine === 'v2ray')) {
           const sel = selectedProfile();
-          if (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) {
-            v2rayAttemptProfile = { profileId: sel.id, token: {} };
-          }
+          v2rayAttemptProfile = (sel &&
+              (sel.engine === 'v2ray' || sel.engine === 'singbox'))
+            ? { profileId: sel.id, token: {} }
+            : { profileId: null, token: {}, unknown: true };
         }
       } else if (!isInFlightWord(word)) {
         v2rayAttemptProfile = null;
