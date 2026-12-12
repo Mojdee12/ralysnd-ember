@@ -405,7 +405,11 @@ $stubSuites = @(
     'build2067-lb-stub-test.cjs',
     # BUILD 2067 MB: adversarial round-8 ADV8-2/ADV8-3
     # DPI Lab toggle ownership + quit-deadline sysproxy locks.
-    'build2067-mb-stub-test.cjs'
+    'build2067-mb-stub-test.cjs',
+    # BUILD 2067 NA/NB: adversarial round-9 face-aware port
+    # + donor spawn recheck locks.
+    'build2067-na-stub-test.cjs',
+    'build2067-nb-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {
