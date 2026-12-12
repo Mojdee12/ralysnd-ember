@@ -523,8 +523,8 @@ const firstIdxAfter = (method, idx) =>
     /* HA-13 ByeDPI gate removed. */
     {
       const mutated = ctrlSrc.replace(
-        'await awaitPriorUnsettledOps(this._unsettledOps, [op], {',
-        'await Promise.resolve(); if (false) await awaitPriorUnsettledOps(this._unsettledOps, [op], {');
+        'await awaitPriorUnsettledOps(this._unsettledOps,\n          [op, ...(gateExclude || [])], {',
+        'await Promise.resolve(); if (false) await awaitPriorUnsettledOps(this._unsettledOps,\n          [op, ...(gateExclude || [])], {');
       ok(mutated !== ctrlSrc, 'HA-13 harness: ByeDPI gate mutation applied');
       const ECm = loadControllers(mutated);
       resetS();

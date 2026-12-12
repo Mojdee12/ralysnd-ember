@@ -396,7 +396,10 @@ $stubSuites = @(
     'mozilla2066-repaint-race-test.cjs',
     # BUILD 2067 HA: adversarial round-3 stale-teardown
     # settlement-gate locks (ADV3-1/2/3 + audit siblings).
-    'build2067-ha-stub-test.cjs'
+    'build2067-ha-stub-test.cjs',
+    # BUILD 2067 IB: adversarial round-4 ADV4-3 ByeDPI hop
+    # start/stop settlement-tracking locks.
+    'build2067-ib-stub-test.cjs'
 )
 $stubSuitesRun = 0
 foreach ($suite in $stubSuites) {

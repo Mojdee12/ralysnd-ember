@@ -904,7 +904,15 @@ async function awaitPriorUnsettledOps(set, exclude, gate) {
   let logged = false;
   for (;;) {
     if (gate.stale()) throw connectCancelledError(gate.label);
-    const pending = [...set].filter(e => !exclude.includes(e));
+    /* BUILD 2067 fix ADV4-3: gate.only (a Set snapshot taken
+     * at issue) restricts the wait to operations registered
+     * BEFORE the waiter — the ByeDPI hop start gates on the
+     * stop that preceded it, while a later Lab start gates
+     * on the hop start itself; waiting on the live set both
+     * ways would deadlock the pair until budget expiry.
+     * Callers without only keep the live-set shape. */
+    const pending = [...set].filter(e => !exclude.includes(e) &&
+      (!gate.only || gate.only.has(e)));
     if (!pending.length) return;
     if (!logged) {
       logged = true;
@@ -2882,28 +2890,128 @@ class ByeDpiController {
     this._unsettledOps = new Set();
     this._gateBudgetMs = 0;
     this._gatePollMs = 0;
+    /* BUILD 2067 fix ADV4-3 (adversarial round 4): the hop
+     * start/stop pair joins settlement tracking. _hopFlight
+     * single-flights startForHop across its gate phase (the
+     * old code only flighted the inner _start, and the
+     * running early-return bypassed the gate entirely);
+     * _stopEpoch lets a stop issued DURING the hop gate
+     * cancel it (the prior held stop incremented the epoch
+     * before the gate captured it, so only a newer stop
+     * reads stale). */
+    this._hopFlight = null;
+    this._stopEpoch = 0;
   }
   strategies() { return ZAPRET_STRATEGIES.map(s => ({ id: s.id, label: s.label })); }
   /* UI-S-B2 task 8: startForHop()/stopForHop() run ciadpi as the
-   * Xray hop (settings.byedpiHop) — they bypass ONLY the DPI Lab
-   * gate, never the honesty checks (unknown strategy, proc/SOCKS
-   * proofs below still apply). The hop uses the Lab's currently
-   * chosen strategy when one is set, else the first strategy. */
-  async startForHop() {
-    if (this.running) return;
-    if (this._connectFlight) return this._connectFlight;
-    this.hopOwned = true;
-    const p = this._start(this.strategy || ZAPRET_STRATEGIES[0].id, true);
-    this._connectFlight = p;
-    const clear = () => { if (this._connectFlight === p) this._connectFlight = null; };
+   * Xray hop (settings.byedpiHop, DEFAULT OFF) — they bypass
+   * ONLY the DPI Lab gate, never the honesty checks (unknown
+   * strategy, proc/SOCKS proofs below still apply). The hop
+   * uses the Lab's currently chosen strategy when one is set,
+   * else the first strategy.
+   *
+   * ADV4-3: an issued stopForHop held at proc.stop left
+   * running=true with hopOwned already cleared, and the old
+   * `if (this.running) return` let the next startForHop
+   * return ok owning nothing — the held stop then landed
+   * and killed ciadpi under the newer session (fail-closed,
+   * opt-in feature, hence Medium). The early return is gone:
+   * every hop start registers a 'hop-start' op synchronously
+   * and gates (bounded, the ADV3-2 budget) on the operations
+   * registered before it — an unsettled stop/hop-stop above
+   * all — before it may adopt a running ciadpi or spawn a
+   * fresh one. Gate expiry is the honest may-live failure
+   * (Failed, nothing issued, retry re-gates); a stop issued
+   * during the gate settles it cancelled, painting nothing
+   * (the stop owns the word). */
+  startForHop() {
+    if (this._hopFlight) return this._hopFlight;
+    const p = this._startForHopImpl();
+    this._hopFlight = p;
+    /* Lab start() during the hop gate joins this flight
+     * instead of issuing a competing _start (pre-fix it
+     * joined the inner _start flight the same way). A Lab
+     * flight already in progress is left in place — the hop
+     * gates on its connect op and takes the slot only when
+     * it spawns fresh below. */
+    if (!this._connectFlight) this._connectFlight = p;
+    const clear = () => {
+      if (this._hopFlight === p) this._hopFlight = null;
+      if (this._connectFlight === p) this._connectFlight = null;
+    };
     p.then(clear, clear);
-    try { await p; }
-    catch (e) { this.hopOwned = false; throw e; }
+    return p;
+  }
+  async _startForHopImpl() {
+    const hopOwnedAtEntry = this.hopOwned;
+    const stopEpochAtEntry = this._stopEpoch;
+    /* Snapshot BEFORE registering: the gate waits on what
+     * preceded this attempt, never on later operations (a
+     * later Lab start gates on this hop-start op; waiting
+     * on it here would deadlock the pair). */
+    const priorOps = new Set(this._unsettledOps);
+    const op = registerUnsettledOp(this._unsettledOps, 'hop-start');
+    /* Claim ownership for the attempt's duration: the DPI
+     * scan refuses while a hop is coming up, and a
+     * stopForHop during the gate acts (cancelling via the
+     * stop epoch) instead of early-returning past it. The
+     * adopt/share return below restores the entry value, so
+     * a Lab-owned ciadpi is never stolen. */
+    this.hopOwned = true;
+    try {
+      try {
+        await awaitPriorUnsettledOps(this._unsettledOps, [op], {
+          only: priorOps,
+          stale: () => this._stopEpoch !== stopEpochAtEntry,
+          label: this.engine, logLabel: this.engine,
+          budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
+        });
+      } catch (e) {
+        if ((e && e.cancelled) ||
+            this._stopEpoch !== stopEpochAtEntry) {
+          throw (e && e.cancelled) ? e
+            : connectCancelledError(this.engine);
+        }
+        engineState.set(this.engine, 'Failed');
+        throw e;
+      }
+      if (this.running) {
+        /* Adopt/share only AFTER every prior operation has
+         * settled, so no held stop can land under the
+         * session this return vouches for. Ownership is the
+         * entry value: an already hop-owned ciadpi stays
+         * owned; a Lab ciadpi (or one that survived a
+         * refused stop) is shared, never stolen —
+         * stopForHop still will not kill the Lab's proc. */
+        this.hopOwned = hopOwnedAtEntry;
+        return;
+      }
+      this.hopOwned = true;
+      if (this._hopFlight) this._connectFlight = this._hopFlight;
+      await this._start(this.strategy || ZAPRET_STRATEGIES[0].id,
+        true, [op]);
+    } catch (e) {
+      /* Clear ownership only when this attempt claimed it —
+       * a gate failure over an already hop-owned ciadpi
+       * must not orphan it (stopForHop would no-op). */
+      if (!hopOwnedAtEntry) this.hopOwned = false;
+      throw e;
+    } finally { op.settle(); }
   }
   async stopForHop() {
-    if (!this.hopOwned) return;
+    /* Nothing owned and no hop start in flight: no
+     * shared-name teardown is issued, so there is nothing
+     * to settlement-track (a prior unsettled stopForHop is
+     * already registered and the next hop start gates on
+     * it). Otherwise register 'hop-stop' synchronously at
+     * issue — including during a hop-start gate, where the
+     * stop() below bumps the stop epoch + generation and
+     * settles the gate cancelled instead of letting the
+     * hop resurrect after this stop. */
+    if (!this.hopOwned && !this._hopFlight) return;
     this.hopOwned = false;
-    await this.stop();
+    const op = registerUnsettledOp(this._unsettledOps, 'hop-stop');
+    try { await this.stop(); } finally { op.settle(); }
   }
   async start(strategyId) {
     if (this._connectFlight) return this._connectFlight;
@@ -2913,7 +3021,7 @@ class ByeDpiController {
     p.then(clear, clear);
     return p;
   }
-  async _start(strategyId, viaHop) {
+  async _start(strategyId, viaHop, gateExclude) {
     if (!viaHop && (!window.__emberSettings || window.__emberSettings.dpiLabEnabled !== true)) {
       throw new Error('The DPI Lab is off — enable it in Settings first (settings.dpiLabEnabled).');
     }
@@ -2924,7 +3032,12 @@ class ByeDpiController {
     const op = registerUnsettledOp(this._unsettledOps, 'connect');
     try {
       try {
-        await awaitPriorUnsettledOps(this._unsettledOps, [op], {
+        /* gateExclude carries the hop-start op when _start
+         * runs inside startForHop — the hop attempt already
+         * gated on everything prior, and waiting on its own
+         * still-registered op here would deadlock. */
+        await awaitPriorUnsettledOps(this._unsettledOps,
+          [op, ...(gateExclude || [])], {
           stale: () => this._gen.stale(gen),
           label: this.engine, logLabel: this.engine,
           budgetMs: this._gateBudgetMs, pollMs: this._gatePollMs,
@@ -2960,6 +3073,11 @@ class ByeDpiController {
     } finally { op.settle(); }
   }
   async stop() {
+    /* ADV4-3: bump the stop epoch at issue (every stop
+     * path — stopForHop, Lab toggle, stopVerified) so a
+     * hop start gating on an earlier stop settles cancelled
+     * instead of resurrecting ciadpi after this newer stop. */
+    this._stopEpoch++;
     const op = registerUnsettledOp(this._unsettledOps, 'stop');
     try { return await this._stopBody(); } finally { op.settle(); }
   }
