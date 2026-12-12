@@ -297,7 +297,9 @@ for (const [label, outbound, sentinels] of [
   /* ---------- NEW-6: sing-box stop ordering (effect) ---------- */
   const ctrlSrc = src('renderer/controllers.js');
   const cStart = ctrlSrc.indexOf('class SingboxEngine');
-  const cEnd = ctrlSrc.indexOf('\n}\n', cStart) + 3;
+  // BUILD 2064 CI repair: CRLF checkout has no '\n}\n' — match either.
+  const cEndMatch = /\r?\n}\r?\n/.exec(ctrlSrc.slice(cStart));
+  const cEnd = cEndMatch ? cStart + cEndMatch.index + cEndMatch[0].length : -1;
   check('NEW-6 SingboxEngine extractable', cStart >= 0 && cEnd > cStart);
   const order = [];
   let stopFails = false, deleteFails = false, startFails = false;

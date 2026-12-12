@@ -1,2 +1,9 @@
 # Shell scripts run on Linux and macOS: LF in every checkout.
 *.sh text eol=lf
+# BUILD 2064: renderer/host sources LF in every checkout — stub
+# suites extract functions by line shape; CRLF broke extraction in CI.
+electron/**/*.js text eol=lf
+electron/**/*.cjs text eol=lf
+electron/**/*.json text eol=lf
+electron/**/*.html text eol=lf
+electron/**/*.css text eol=lf
