@@ -153,7 +153,7 @@ async function bridgeArgs(perApp) {
       const j = ctrl.indexOf("shellLogSvc('shell lantern proof ok:", i);
       if (proofAt < 0 || i < 0 || j < 0) return false;
       const block = ctrl.slice(i, j);
-      const post = block.indexOf("await this.call('POST', '/vpn/disconnect', {})");
+      const post = block.indexOf("await this._trackedDaemonPost('disconnect', '/vpn/disconnect').promise"); // ADV-1/2 re-pin: tracked POST
       const poll = block.indexOf('afterWord = await this._statusWord();');
       const confirmed = block.indexOf('if (confirmedDown) {');
       const claim = block.indexOf('The session was disconnected instead of showing Connected.');
