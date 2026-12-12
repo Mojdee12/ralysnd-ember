@@ -1803,6 +1803,21 @@ class LanternEngine {
     let lastWord = '';
     try {
       await this.startDaemon();
+      /* BUILD 2067 fix A2-H1 (2066 strict High): gen recheck
+       * after EVERY await in this attempt, before any paint,
+       * return, throw, or state mutation. The proof-fail
+       * teardown was gen-guarded exhaustively (LM-1) but the
+       * proof-ok / inconclusive / terminal-word / budget
+       * paints were not: a user cancel during the traffic
+       * proof completed Stopping -> Idle over a disconnected
+       * daemon, then the stale proof settled ok and painted
+       * Connected as the last writer (no periodic repaint
+       * corrects it), firing word observers (kill-switch arm,
+       * session start) over direct traffic. A stale attempt
+       * now settles cancelled at the first await boundary it
+       * crosses and paints/mutates nothing; the cancelling
+       * disconnect (or newer connect) owns the word. */
+      if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       if (serverId) await this.call('POST', '/server/selected', { id: serverId });
       if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       /* BUILD 2049 WS-C (review M-3): the connect POST is
@@ -1852,6 +1867,9 @@ class LanternEngine {
        * — never disconnected on an unreadable baseline. */
       let entryWord = '';
       try { entryWord = await this._statusWord(); } catch { entryWord = ''; }
+      // A2-H1: outside the try/catch (a cancelled throw inside
+      // it would be swallowed as an unreadable entry word).
+      if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       let baselineIps;
       if (entryWord !== 'disconnected') {
         /* Only the daemon's known vocabulary is named in
@@ -1909,12 +1927,27 @@ class LanternEngine {
         if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
         let word = '';
         try { word = await this._statusWord(); } catch { word = ''; }
+        /* A2-H1: recheck before ANY branch paint/throw — a
+         * held terminal read released after a user cancel
+         * painted Failed over Idle and threw non-cancelled,
+         * and a held 'connecting' read painted Connecting
+         * over Idle as the last writer. */
+        if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
         if (word) {
           lastWord = word;
           if (word === 'connected') {
             /* BUILD 2063 (H-6): daemon word is necessary, not
              * sufficient — prove traffic before Connected. */
             const proof = await this._trafficProof(baselineIps, gen);
+            /* A2-H1: _trafficProof checks gen at attempt start
+             * and before the counter lane, but an exit/stats
+             * read in flight inside an attempt is not rechecked
+             * on return — the caller rechecks here, before the
+             * inconclusive/ok paints AND before the proof-fail
+             * teardown (a stale attempt must not disconnect a
+             * newer session; the cancelling disconnect already
+             * owns teardown). */
+            if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
             if (!proof.ok && proof.inconclusive) {
               /* F2b L-3b: pre-existing session, proof
                * inconclusive (no counter evidence) — leave it
@@ -1922,6 +1955,9 @@ class LanternEngine {
                * Record AFTER the set (set clears the flag). */
               shellLogSvc('shell lantern proof INCONCLUSIVE: ' + proof.reason);
               const inconclusiveStats = await svc('lantern.adapterStats', {}).catch(() => null);
+              // A2-H1: cancel during this await — no stats base,
+              // no Connected paint, no unproven record.
+              if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
               this._statsBase = lanternAdapterStatsUsable(inconclusiveStats)
                 ? inconclusiveStats : null;
               this.lastSessionBytes = null;
@@ -2097,6 +2133,9 @@ class LanternEngine {
             }
             shellLogSvc('shell lantern proof ok: ' + proof.reason);
             const proofStats = await svc('lantern.adapterStats', {}).catch(() => null);
+            // A2-H1: cancel during this await — no stats base,
+            // no Connected paint, no ok return.
+            if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
             this._statsBase = lanternAdapterStatsUsable(proofStats)
               ? proofStats : null;
             this.lastSessionBytes = null;
@@ -2121,6 +2160,12 @@ class LanternEngine {
         if (Date.now() >= deadline) break;
         await sleep(Math.min(pause, Math.max(0, deadline - Date.now())));
       }
+      /* A2-H1: budget expiry rechecks too — the breaks above
+       * bypass the loop-top guard, and a cancel landing at
+       * expiry (incl. re-entrantly from a word observer
+       * during the last paint) settles cancelled, never
+       * Failed over the cancel's word. */
+      if (this._gen.stale(gen)) throw connectCancelledError('Lantern');
       engineState.set('lantern', 'Failed');
       throw new Error('Lantern did not connect within ' + Math.round(budget / 1000) +
         ' s (the daemon last reported "' + (lastWord || 'no status') + '").');
@@ -2133,9 +2178,17 @@ class LanternEngine {
        * this generation is somehow still current. Likewise
        * keepLanternWord (proof-fail teardown's honest
        * may-live paint) must not be flattened to Failed. */
-      if (e && e.cancelled) {
+      /* A2-H1: a stale attempt's ANY error settles cancelled
+       * (the D-7 shape the other engines already carry) — a
+       * daemon-start failure landing after a user cancel
+       * painted Failed over Idle and threw non-cancelled, so
+       * the funnel treated the cancel as a genuine failure.
+       * keepLanternWord is untouched: it is thrown
+       * synchronously after its paint under a current gen,
+       * so it never reaches here stale. */
+      if ((e && e.cancelled) || this._gen.stale(gen)) {
         if (!this._gen.stale(gen)) engineState.set('lantern', 'Idle');
-        throw e;
+        throw (e && e.cancelled) ? e : connectCancelledError('Lantern');
       }
       if (!(e && e.keepLanternWord) &&
           !isConnectedWord(engineState.get('lantern'))) {

@@ -1775,7 +1775,12 @@ function isIpv6Literal(a) {
 function validateDomainToken(tok, label) {
   const hostOk = h => /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)*$/.test(h);
   if (tok.startsWith('geosite:')) {
-    if (!/^geosite:[A-Za-z0-9!@._-]+$/.test(tok)) throw new Error(label + ': bad geosite token "' + tok + '"');
+    /* BUILD 2067 (B-1): code and every '@' attribute
+     * segment must carry a letter/digit — geosite:@ads,
+     * geosite:@, geosite:cn@ and geosite:cn@@ads saved
+     * here and core-errored at load; geosite:cn@ads and
+     * geosite:cn@!cn (attr '!' narrows) still build. */
+    if (!/^geosite:[A-Za-z0-9!._-]*[A-Za-z0-9][A-Za-z0-9!._-]*(@[A-Za-z0-9!._-]*[A-Za-z0-9][A-Za-z0-9!._-]*)*$/.test(tok)) throw new Error(label + ': bad geosite token "' + tok + '"');
     return tok;
   }
   if (tok.startsWith('regexp:')) {
@@ -1819,7 +1824,9 @@ function validateDomainToken(tok, label) {
 }
 function validateIpToken(tok, label) {
   if (tok.startsWith('geoip:')) {
-    if (!/^geoip:[A-Za-z0-9!@._-]+$/.test(tok)) throw new Error(label + ': bad geoip token "' + tok + '"');
+    /* BUILD 2067 (B-1): same empty-segment bar as the
+     * geosite validator above (geoip:@ads, geoip:cn@). */
+    if (!/^geoip:[A-Za-z0-9!._-]*[A-Za-z0-9][A-Za-z0-9!._-]*(@[A-Za-z0-9!._-]*[A-Za-z0-9][A-Za-z0-9!._-]*)*$/.test(tok)) throw new Error(label + ': bad geoip token "' + tok + '"');
     return tok;
   }
   const slash = tok.lastIndexOf('/');
@@ -2029,7 +2036,36 @@ function ipTokenInterval(tok) {
  * as a bang; as kind/rest padding it now strips
  * with the Lm gap); dash lookalikes beyond Pd and
  * the minus list (symbol dashes U+2296/U+207B/
- * U+208B, box-drawing U+2500…). */
+ * U+208B, box-drawing U+2500…).
+ * BUILD 2067 (2066 strict Low B-1): empty/malformed
+ * rests are NOT in that bound — they refuse by name
+ * in judging (assertGuardRestNotEmpty, thrown from
+ * domainTokensCoverAll/ipTokensCoverAll, so editor,
+ * raw and custom paths all name the token, narrowed
+ * or not: a load-error/dead rest is malformed, not
+ * coverage, unlike the valid inverse/untranslatable
+ * tokens a port-443 group still narrows) and in the
+ * editor geosite/geoip validators. The closed class,
+ * exactly, after the same fullwidth/homoglyph fold +
+ * gap strip the judge already applies (folded kind
+ * spellings included): domain:/full: rest with no
+ * letter/digit (empty, gap-only — space/ZWSP/
+ * non-foldable modifier — or dots/punct-only);
+ * geosite: code or any '@' attribute segment with
+ * no letter/digit (geosite:, geosite:@ads,
+ * geosite:@, geosite:cn@, geosite:cn@@ads);
+ * ext:/ext-domain:/ext-site: rest with no file:code
+ * split, a file with no letter/digit (ext::cn), or
+ * a code/attr segment as geosite (ext:geosite.dat:);
+ * geoip: code segment as geosite after bang toggles
+ * (geoip:, geoip:!!), ext-ip:/ext: ip rest as ext.
+ * Untouched: dotless: / dotless:<substr> (empty is
+ * the legit single-label rule), keyword:/regexp:
+ * (empty already universal; gap-only regexp is the
+ * dead-atom class above), and every narrow neighbour
+ * (domain:example.com, geosite:cn, geosite:cn@ads,
+ * geosite:cn@!cn, ext:geosite.dat:cn, geoip:cn,
+ * ext-ip:geoip.dat:cn) builds, tokens verbatim. */
 const GUARD_GAP_CLASS = '[\\s\\p{Cc}\\p{Cf}\\p{Co}\\p{Cn}\\p{Cs}' +
   '\\p{Lm}\\p{Mn}\\p{Me}\\u00b7' +
   '\\u034f\\u115f\\u1160\\u17b4\\u17b5\\u180b-\\u180e' +
@@ -2230,6 +2266,54 @@ function guardFoldHomoglyphs(s) {
 function guardFoldStripGap(s) {
   return guardStripGap(guardFoldHomoglyphs(s));
 }
+/* BUILD 2067 (2066 strict Low B-1): empty/malformed
+ * rests refuse by name in judging. A segment (host
+ * rest, geosite/geoip code, '@' attribute, ext file)
+ * is empty when, after the judge's fold+strip, it
+ * carries no letter/digit in any script — empty,
+ * gap-only (space/ZWSP/non-foldable modifier), or
+ * dots/punct-only (domain:.., geosite:cn@!). A real
+ * IDN/custom-file code keeps its letters and builds.
+ * The checks are plain scans over the already-folded
+ * rest (no new quantified pattern), so repeated gap
+ * chars stay linear. Class bound at GUARD_GAP. */
+function guardSegmentIsEmpty(seg) {
+  return !/[\p{L}\p{N}]/u.test(seg);
+}
+function guardCodeAttrsIsEmpty(codeAttrs) {
+  return codeAttrs.split('@').some(guardSegmentIsEmpty);
+}
+function assertGuardRestNotEmpty(tok, empty) {
+  if (!empty) return;
+  throw new Error('Routing token "' + tok + '" has an empty or ' +
+    'malformed rest (empty code, attribute or file) — name a real ' +
+    'host/code, for example domain:example.com, geosite:cn, ' +
+    'geosite:cn@ads, ext:geosite.dat:cn or geoip:cn');
+}
+/* One domain token's rest, judged in the folded
+ * spelling matchGuardKind already accepts, so
+ * DOMAIN:, fullwidth and gap-split kinds refuse
+ * exactly like the plain spelling. keyword:/regexp:/
+ * dotless: and bare tokens are not this class. */
+function assertGuardDomainRestNotEmpty(tok) {
+  const folded = guardFoldFullwidth(String(tok));
+  const m = matchGuardKind(folded,
+    ['ext-domain', 'ext-site', 'regexp', 'keyword', 'geosite',
+     'dotless', 'domain', 'full', 'ext']);
+  if (!m) return;
+  if (m.kind === 'domain' || m.kind === 'full') {
+    assertGuardRestNotEmpty(tok,
+      guardSegmentIsEmpty(guardFoldStripGap(m.rest)));
+  } else if (m.kind === 'geosite') {
+    assertGuardRestNotEmpty(tok,
+      guardCodeAttrsIsEmpty(guardFoldStripGap(m.rest)));
+  } else if (m.kind.startsWith('ext')) {
+    const cut = m.rest.indexOf(':');
+    assertGuardRestNotEmpty(tok, cut < 0 ||
+      guardSegmentIsEmpty(guardFoldStripGap(m.rest.slice(0, cut))) ||
+      guardCodeAttrsIsEmpty(guardFoldStripGap(m.rest.slice(cut + 1))));
+  }
+}
 /* BUILD 2066 FA (adversarial H-2): one IP token judged by
  * core semantics (rule_parser.go ParseIPRules):
  * cutReversePrefix toggles on EACH leading '!' (!!x is x
@@ -2255,12 +2339,19 @@ function parseIpTokenForGuard(tok) {
   }
   const km = matchGuardKind(s, ['ext-ip', 'geoip', 'ext']);
   if (km) {
-    let file = 'geoip.dat', codeRaw = km.rest;
+    let file = 'geoip.dat', codeRaw = km.rest, malformed = false;
     if (km.kind !== 'geoip') {
       const cut = km.rest.indexOf(':');
-      if (cut >= 0) {
+      /* BUILD 2067 (B-1): ext-ip:/ext: need a real
+       * file:code split — ext-ip::cn (empty file, the
+       * double colon is consumed as kind separator),
+       * ext-ip:geoip.dat: (empty code) and a bare
+       * ext-ip:geoip.dat refuse by name in the judge. */
+      if (cut < 0) malformed = true;
+      else {
         file = guardFoldStripGap(km.rest.slice(0, cut)).toLowerCase();
         codeRaw = km.rest.slice(cut + 1);
+        if (guardSegmentIsEmpty(file)) malformed = true;
       }
     }
     let codeReverse = false;
@@ -2272,7 +2363,13 @@ function parseIpTokenForGuard(tok) {
       code = code.slice(m[0].length);
     }
     code = guardFoldStripGap(code).toUpperCase();
-    return { geo: true, reverse: reverse !== codeReverse,
+    /* BUILD 2067 (B-1): geoip: / gap-only / bang-only
+     * (geoip:!!) / empty '@' segment code is malformed,
+     * whatever the bang parity — ipTokensCoverAll throws
+     * the named refusal. */
+    if (guardCodeAttrsIsEmpty(code)) malformed = true;
+    return { geo: true, malformed, tok: String(tok),
+      reverse: reverse !== codeReverse,
       inverse: code.includes('!'), key: file + ':' + code };
   }
   const interval = ipTokenInterval(guardStripGap(s));
@@ -2327,6 +2424,14 @@ function ipTokensCoverAll(tokens, pooled) {
   const groups = (pooled ? tokens : [tokens])
     .map(list => (Array.isArray(list) ? list : [])
       .map(parseIpTokenForGuard));
+  /* BUILD 2067 (B-1): empty/malformed geo rests refuse
+   * by name before coverage is judged (bound at
+   * GUARD_GAP). */
+  for (const parsed of groups) {
+    for (const p of parsed) {
+      if (p.malformed) assertGuardRestNotEmpty(p.tok, true);
+    }
+  }
   for (const parsed of groups) {
     const geo = parsed.filter(p => p.geo);
     /* Positive inverse category = complement set. */
@@ -3891,6 +3996,9 @@ function normalizeDomainTokenForGuard(tok) {
 }
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
+  /* BUILD 2067 (B-1): empty/malformed rests refuse by
+   * name before coverage is judged (bound at GUARD_GAP). */
+  tokens.forEach(assertGuardDomainRestNotEmpty);
   tokens = tokens.map(normalizeDomainTokenForGuard);
   /* A <=1-char keyword matches nearly every host (the old
    * bar) even if a probe happens to lack that character. */

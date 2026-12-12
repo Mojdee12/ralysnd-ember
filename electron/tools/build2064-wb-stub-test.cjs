@@ -1743,6 +1743,151 @@ const echDialer = (cfg, tag) => {
         'keyword:\u1d49xample' &&
     buildCustomIp([parenCap('GEOIP') + ':cn'])
       .config.routing.rules[0].ip[0] === parenCap('GEOIP') + ':cn');
+
+  /* BUILD 2067 (2066 strict Low B-1): empty/malformed
+   * rests refuse by name in judging + editor geosite/
+   * geoip validators; narrow neighbours build beside
+   * every refusal, tokens verbatim. Malformed is not
+   * coverage: port-narrowed/proxy/beside-narrow also
+   * refuse (unlike valid inverse/untranslatable). */
+  const EMPTY_NAMED = /empty or malformed rest \(empty code, attribute or file\)/;
+  const EDITOR_NAMED =
+    /bad (domain|geosite token|geoip token|IP)|empty or malformed rest/;
+  for (const [name, tok] of [
+      ['domain empty', 'domain:'], ['full empty', 'full:'],
+      ['domain dot', 'domain:.'], ['full dot', 'full:.'],
+      ['domain dots', 'domain:..'], ['full dots', 'full:..'],
+      ['domain space rest', 'domain: '],
+      ['domain ZWSP rest', 'domain:\u200b'],
+      ['domain modifier rest', 'domain:\u02bc'],
+      ['full ZWSP rest', 'full:\u200b'],
+      ['domain gap dots', 'domain:.\u200b.'],
+      ['geosite empty', 'geosite:'],
+      ['geosite empty code @ads', 'geosite:@ads'],
+      ['geosite bare @', 'geosite:@'],
+      ['geosite empty attr', 'geosite:cn@'],
+      ['geosite double @', 'geosite:cn@@ads'],
+      ['geosite trailing @', 'geosite:cn@ads@'],
+      ['geosite gap attr', 'geosite:cn@\u200b'],
+      ['geosite gap rest', 'geosite:\u200b'],
+      ['geosite space @ads', 'geosite: @ads'],
+      ['ext empty code', 'ext:geosite.dat:'],
+      ['ext empty file', 'ext::cn'],
+      ['ext space file', 'ext: :cn'],
+      ['ext ZWSP file', 'ext:\u200b:cn'],
+      ['ext empty code @ads', 'ext:geosite.dat:@ads'],
+      ['ext empty attr', 'ext:geosite.dat:cn@'],
+      ['ext no file:code split', 'ext:geosite.dat'],
+      ['ext-domain empty code', 'ext-domain:geosite.dat:'],
+      ['ext-site empty file', 'ext-site::cn'],
+      ['uppercase DOMAIN empty', 'DOMAIN:'],
+      ['fullwidth domain empty', '\uff44\uff4f\uff4d\uff41\uff49\uff4e\uff1a'],
+      ['gap-split domain empty', 'dom\u200bain:'],
+      ['fullwidth colon gap rest', 'domain\uff1a\u200b'],
+      ['gap-split geosite @ads', 'geo\u200bsite:@ads'],
+      ['fullwidth geosite @ads', 'geosite\uff1a\uff20ads'],
+      ['fullwidth empty attr', 'geosite:cn\uff20'],
+      ['small-at empty attr', 'geosite:cn\ufe6b'],
+      ['long ZWSP rest (no ReDoS)',
+        'domain:' + '\u200b'.repeat(2000)]]) {
+    check('2067 B-1 empty/malformed domain rest refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), EDITOR_NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        EDITOR_NAMED) &&
+      throws(() => buildCustom([tok]), EMPTY_NAMED));
+  }
+  for (const [name, tok] of [
+      ['geoip empty', 'geoip:'], ['geoip space rest', 'geoip: '],
+      ['geoip ZWSP rest', 'geoip:\u200b'],
+      ['geoip modifier rest', 'geoip:\u02bc'],
+      ['geoip empty code @ads', 'geoip:@ads'],
+      ['geoip empty attr', 'geoip:cn@'],
+      ['geoip bang only', 'geoip:!'],
+      ['geoip bang parity empty', 'geoip:!!'],
+      ['reverse geoip empty', '!geoip:'],
+      ['ext-ip empty code', 'ext-ip:geoip.dat:'],
+      ['ext-ip empty file', 'ext-ip::cn'],
+      ['ext-ip space file', 'ext-ip: :cn'],
+      ['ext ip empty code', 'ext:geoip.dat:'],
+      ['ext ip empty file', 'ext::cn'],
+      ['uppercase GEOIP empty', 'GEOIP:'],
+      ['gap-split geoip empty', 'geo\u200bip:'],
+      ['fullwidth colon geoip gap', 'geoip\uff1a\u200b']]) {
+    check('2067 B-1 empty/malformed ip rest refused ' +
+      'editor+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ ip: [tok], outboundTag: 'direct' }]), EDITOR_NAMED) &&
+      throws(() => buildCustomIp([tok]), EMPTY_NAMED));
+  }
+  for (const [name, tok] of [
+      ['domain example', 'domain:example.com'],
+      ['full example', 'full:example.com'],
+      ['geosite cn', 'geosite:cn'],
+      ['geosite cn@ads', 'geosite:cn@ads'],
+      ['geosite cn@!cn attr narrows', 'geosite:cn@!cn'],
+      ['geosite multi attr', 'geosite:cn@ads@tracking'],
+      ['geosite geolocation-cn', 'geosite:geolocation-cn']]) {
+    check('2067 B-1 narrow neighbour builds editor+custom: ' + name,
+      editorOk([tok]) &&
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['ext cn', 'ext:geosite.dat:cn'],
+      ['ext cn@ads', 'ext:geosite.dat:cn@ads'],
+      ['ext-domain cn', 'ext-domain:geosite.dat:cn'],
+      ['dotless empty legit', 'dotless:'],
+      ['dotless localhost', 'dotless:localhost'],
+      ['small-at attr narrow', 'geosite:cn\ufe6bads'],
+      ['IDN domain', 'domain:\u4e2d\u6587.example.com']]) {
+    check('2067 B-1 narrow neighbour builds custom: ' + name,
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['geoip cn', 'geoip:cn'], ['geoip private', 'geoip:private'],
+      ['geoip cn@ads', 'geoip:cn@ads']]) {
+    check('2067 B-1 narrow ip neighbour builds editor+custom: ' +
+      name,
+      P.compileRoutingRules([{ ip: [tok], outboundTag: 'direct' }])
+        .rules.length === 1 &&
+      buildCustomIp([tok]).config.routing.rules.length === 2);
+  }
+  check('2067 B-1 narrow ext-ip builds custom, tokens verbatim',
+    buildCustomIp(['ext-ip:geoip.dat:cn'])
+      .config.routing.rules[0].ip[0] === 'ext-ip:geoip.dat:cn' &&
+    buildCustom(['ext:geosite.dat:cn@ads'])
+      .config.routing.rules[0].domain[0] ===
+        'ext:geosite.dat:cn@ads' &&
+    buildCustom(['dotless:'])
+      .config.routing.rules[0].domain[0] === 'dotless:');
+  /* Editor validator itself names the token (not the
+   * judge): mutation-reverting either validator regex
+   * must fail here even though judging also refuses. */
+  check('2067 B-1 editor geosite/geoip validators name token',
+    ['geosite:@ads', 'geosite:@', 'geosite:cn@',
+     'geosite:cn@@ads', 'geosite:cn@ads@'].every(tok =>
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]),
+        /bad geosite token/)) &&
+    ['geoip:@ads', 'geoip:cn@', 'geoip:cn@@ads'].every(tok =>
+      throws(() => P.compileRoutingRules(
+        [{ ip: [tok], outboundTag: 'direct' }]),
+        /bad geoip token/)));
+  check('2067 B-1 malformed refuses port-narrowed/proxy/' +
+    'beside-narrow custom (not coverage)',
+    throws(() => buildCustomRules([{ type: 'field',
+      domain: ['geosite:cn@'], port: '443',
+      outboundTag: 'direct' }]), EMPTY_NAMED) &&
+    throws(() => buildCustomRules([{ type: 'field',
+      domain: ['geosite:cn@'], outboundTag: 'proxy' }]),
+      EMPTY_NAMED) &&
+    throws(() => buildCustom(['domain:', 'domain:example.com']),
+      EMPTY_NAMED) &&
+    throws(() => buildCustomRules([{ type: 'field',
+      ip: ['geoip:'], port: '443', outboundTag: 'direct' }]),
+      EMPTY_NAMED));
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
