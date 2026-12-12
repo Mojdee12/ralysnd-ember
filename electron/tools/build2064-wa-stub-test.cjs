@@ -1494,8 +1494,13 @@ const binDir = bin ? path.dirname(path.resolve(bin)) : null;
      * case-variant shape (run -test only, nothing listens) —
      * the builder refusal above is the only thing between it
      * and a LAN SOCKS + access log. */
+    /* BUILD 2065 CI repair: forward slashes — a raw Windows
+     * tmpdir path spliced into JSON text carries unescaped
+     * backslashes and the core rejects the JSON itself
+     * (exit 23 in CI Locks, first shipped-core run). */
     const rawText = advB1Text.replace('/tmp/adv/access3.log',
-      path.join(require('os').tmpdir(), 'ember-f1-adv-access.log'));
+      path.join(require('os').tmpdir(), 'ember-f1-adv-access.log')
+        .replace(/\\/g, '/'));
     const raw = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
       { input: rawText, encoding: 'utf8', timeout: 20000, cwd: binDir });
     try { fs.unlinkSync(path.join(require('os').tmpdir(),
