@@ -1021,7 +1021,10 @@ function loadSubs(stub) {
   check('H-7 renderer sets socks=<port> on V2Ray Connected in Proxy mode', /function sysproxyOnWord/.test(appSrc) && /'socks=127\.0\.0\.1:' \+ v2rayLiveSocksPort\(\)/.test(appSrc) && /settingGet\('tunMode'\) === false/.test(appSrc));
   check('H-7 renderer restores on the first transition OUT of Connected', /activeSysproxyServer = null/.test(appSrc) && /svc\('sysproxy\.restore'/.test(appSrc));
   check('H-7 sysproxy word listener registered on engine words', /engineState\.on\(\(eng, word\) => sysproxyOnWord\(eng, word\)\)/.test(appSrc));
-  check('H-7 renderer resolves the live SOCKS port (xray 10808 / sing-box 20862) from the live ctrl', /function v2rayLiveSocksPort/.test(appSrc) && /live\.ctrl\.cfg\.socksPort/.test(appSrc));
+  /* BUILD 2067 NA (ADV9-1): the derivation is face-aware
+   * (active face running/flight) — the old live.ctrl shape
+   * was face-blind and fell back to 10808 on sing-box. */
+  check('H-7 renderer resolves the live SOCKS port (xray 10808 / sing-box 20862) from the active face', /function v2rayLiveSocksPort/.test(appSrc) && /key: 'singbox', face: CTRLS\.singbox/.test(appSrc) && /v2rayFaceSocksPort\(live\.key, live\.face\)/.test(appSrc));
   check('H-7 a failed proxy set warns and leaves the tunnel up (never fails the connect)', /could not be set/.test(appSrc) && /configure apps to use 127\.0\.0\.1:/.test(appSrc));
   check('H-7 capture-mode copy updated (no stale F-15e "does NOT set" claim)', !/It does NOT set the Windows\n    \/\/ system proxy/.test(appSrc) && /sysproxyOnWord/.test(appSrc));
   // sysproxyRestoreSync functional: fake helper exes that print the real JSON shape

@@ -2442,8 +2442,35 @@ async function startV2rayDonorFace() {
     EP.CUSTOM_PROTOCOL, EP.CUSTOM_OUTBOUND_PROTOCOL].includes(p.protocol)) { // BUILD 2063 (C-5) + 2064 (M-1)
     throw new Error('Profile "' + p.name + '" (' + p.protocol + ') cannot run on the Xray engine.');
   }
+  /* ADV9-3: the entry check above is check-to-issue stale
+   * across this path's two awaits (the lanPass vault read,
+   * the ByeDPI hop start — both opt-in, default off). A
+   * user connect landing in either window used to meet an
+   * unconditional spawn: beside a live sing-box session
+   * (two cores, one word), or JOINING the user's Xray
+   * flight (start() single-flights) and stamping
+   * borrowed=false, so the handoff owned and stopped the
+   * user's session — the exact harm the borrowed mark
+   * exists to prevent. Recheck both faces after EACH
+   * await, immediately before issue: a live face is the
+   * user's session, borrowed and returned untouched (no
+   * spawn, no trafficSession overwrite); an active-but-
+   * not-live face refuses honestly instead of joining or
+   * spawning beside it. The sing-box donor path needs no
+   * recheck: entry-to-startWithConfig is synchronous and
+   * it registers its connect op in the same tick. */
+  const recheckFacesAtIssue = () => {
+    const live = [CTRLS.v2ray, sb].find(face => face && face.running);
+    if (live) { live.borrowed = true; return live; }
+    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {
+      throw new Error('V2Ray is still connecting — the Mozilla bootstrap donor cannot start a second core beside it.');
+    }
+    return null;
+  };
   const lanPass = settingGet('lanSharing')
     ? await secretsGet('lanAuthPass').catch(() => null) : null;
+  let issueFace = recheckFacesAtIssue();
+  if (issueFace) return issueFace;
   const donorSocksPort = (CTRLS.v2ray.cfg && CTRLS.v2ray.cfg.socksPort) || settingGet('socksPort');
   /* BUILD 2064 (M-1): custom profiles build verbatim through
    * the shared plan (named refusals before anything starts);
@@ -2459,6 +2486,21 @@ async function startV2rayDonorFace() {
     v2rayHopActive = true;
     hop = { host: '127.0.0.1', port: BYEDPI.socksPort };
   }
+  /* ADV9-3: second recheck, after the hop await and
+   * OUTSIDE the spawn try — a borrow returns and a refuse
+   * throws without the catch stopping the hop: the user's
+   * Xray attempt may be chained through this very hop
+   * (startForHop single-flights, the funnel chains the
+   * same port), and stopping it would kill their connect
+   * (the ADV4-3 class). v2rayHopActive stays set, so the
+   * user's own disconnect/cancel stops the hop; beside a
+   * borrowed sing-box session it rides until that same
+   * disconnect. Only synchronous config build sits
+   * between this recheck and start() being issued, and
+   * start() registers its flight synchronously, so no
+   * user attempt can interleave or be joined. */
+  issueFace = recheckFacesAtIssue();
+  if (issueFace) return issueFace;
   try {
     if (customBuilt) {
       await CTRLS.v2ray.start([], JSON.stringify(customBuilt.config, null, 1), { proxyMode, mtu: Number(settingGet('tunnelMtu')) || 0, perApp: perAppOpts(), ...v2rayProofOpts(donorSocksPort) });
@@ -2478,7 +2520,11 @@ async function startV2rayDonorFace() {
     throw e;
   }
   trafficSession = { engine: 'v2ray', profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };
-  CTRLS.v2ray.borrowed = false; // ADV8-1: freshly spawned by the handoff — owned
+  /* ADV8-1 + ADV9-3: freshly spawned by the handoff —
+   * owned. Truthful only because the issue recheck proved
+   * no live/active face and start() was issued
+   * synchronously after it, so this spawn joined nobody. */
+  CTRLS.v2ray.borrowed = false;
   return CTRLS.v2ray;
 }
 /* The donor stop (WS-C, H-6): stops the SAME object the start
@@ -7109,7 +7155,9 @@ const SPEED_TEST_PORT = 10809;
 async function speedTestProfile(p) {
   const live = liveProfileSession(p);
   if (live) {
-    const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
+    /* ADV9-1 audit: cfg-missing fallback is face-aware too
+     * (a sing-box live ctrl never falls back to 10808). */
+    const port = v2rayFaceSocksPort(live.ctrl === CTRLS.singbox ? 'singbox' : 'v2ray', live.ctrl);
     return apiPost('/api/net/speed-test', { socksPort: port, url: SPEED_TEST_URL });
   }
   if (!['vless', 'vmess', 'trojan', 'ss', 'socks',
@@ -7158,7 +7206,9 @@ async function dnsPingProfile(p, dnsChain) {
   const dnsServer = (dnsChain || []).find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s)) || '8.8.8.8';
   const live = liveProfileSession(p);
   if (live) {
-    const port = (live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) || settingGet('socksPort');
+    /* ADV9-1 audit: cfg-missing fallback is face-aware too
+     * (a sing-box live ctrl never falls back to 10808). */
+    const port = v2rayFaceSocksPort(live.ctrl === CTRLS.singbox ? 'singbox' : 'v2ray', live.ctrl);
     const r = await apiPost('/api/net/dns-probe', { socksHost: '127.0.0.1', socksPort: port, dnsServer })
       .catch(e => ({ ok: false, error: String(e.message || e) }));
     return { r, dnsServer };
@@ -7631,6 +7681,82 @@ function liveProfileSession(p) {
   const sel = p.engine === 'singbox' ? selectedProfile() : selectedProfileFor(face);
   if (!sel || sel.id !== p.id) return null;
   return { ctrl };
+}
+/* BUILD 2067 fix ADV9-1 + ADV9-2 (adversarial round-9
+ * Medium + Low): the live V2Ray SOCKS port derivation was
+ * face-blind at its two word-level consumers. The old
+ * v2rayLiveSocksPort keyed on selectedProfileFor('v2ray')
+ * (the selected profile only when it is an Xray profile,
+ * else the FIRST Xray profile), so a sing-box session
+ * never matched liveProfileSession and the derivation fell
+ * back to settings socksPort 10808: in proxy capture mode
+ * the Windows system proxy pointed at the dead Xray port
+ * under a Connected word (ADV9-1), and the blocked
+ * watcher's DNS probe hit the same dead port and painted
+ * a false "Connected but blocked" alert over a healthy
+ * idle sing-box tunnel (ADV9-2, its adopted-session
+ * downlink fallback likewise read an Xray profile's
+ * counters). The port now derives from the ACTIVE FACE:
+ * a running face beats a connecting one (a flight has
+ * intent, not yet a proven listener — while Xray serves
+ * and sing-box connects, consumers keep the serving
+ * port); within a tier the trafficSession's profile face
+ * wins, then the selected profile's face (both-running
+ * zombie / both-connecting tiebreaks); with no face
+ * running or connecting (Connected word ahead of the
+ * running flag) the session/selected profile's face port
+ * is the answer, never the Xray settings default for a
+ * sing-box profile. A sing-box face NEVER falls back to
+ * settings socksPort (that is the Xray face's legacy
+ * default): its port is cfg.socksPort or 20862. Audit of
+ * the other live-port consumers: speedTestProfile /
+ * dnsPingProfile ride liveProfileSession(p).ctrl (already
+ * face-aware; their cfg-missing fallback now goes through
+ * v2rayFaceSocksPort too), donorSocksAddress
+ * (controllers.js) is face-aware since ADV8-1, the
+ * donor/toggle spawn ports are Xray-face by construction
+ * (the sing-box branches pass 20862 explicitly), the
+ * traffic poller keys on sbLive, and the proof opts are
+ * passed per face at every connect site. */
+function v2rayFaceSocksPort(key, face) {
+  const cfgPort = face && face.cfg && Number(face.cfg.socksPort);
+  if (cfgPort) return cfgPort;
+  if (key === 'singbox') return 20862;
+  return Number(settingGet('socksPort')) || 10808;
+}
+function v2raySessionProfile() {
+  try {
+    if (trafficSession && trafficSession.engine === 'v2ray') {
+      const p = (store.profiles || []).find(x => x.id === trafficSession.profileId);
+      if (p && (p.engine === 'v2ray' || p.engine === 'singbox')) return p;
+    }
+    const sel = selectedProfile();
+    if (sel && (sel.engine === 'v2ray' || sel.engine === 'singbox')) return sel;
+  } catch {}
+  return null;
+}
+function v2rayLiveSocksPort() {
+  try {
+    const faces = [
+      { key: 'v2ray', face: CTRLS.v2ray },
+      { key: 'singbox', face: CTRLS.singbox },
+    ].filter(x => x.face);
+    const pref = v2raySessionProfile();
+    const prefKey = pref ? (pref.engine === 'singbox' ? 'singbox' : 'v2ray') : null;
+    const pick = (tier) => tier.find(x => x.key === prefKey) || tier[0] || null;
+    const running = faces.filter(x => x.face.running);
+    const connecting = faces.filter(x => !x.face.running &&
+      (x.face._connectFlight ||
+        (x.face._unsettledOps && [...x.face._unsettledOps]
+          .some(op => op.kind === 'connect'))));
+    const live = pick(running) || pick(connecting);
+    if (live) return v2rayFaceSocksPort(live.key, live.face);
+    if (prefKey) {
+      const entry = faces.find(x => x.key === prefKey);
+      return v2rayFaceSocksPort(prefKey, entry && entry.face);
+    }
+  } catch {}
+  return Number(settingGet('socksPort')) || 10808;
 }
 function wireServersPage() {
   renderServersPage();
@@ -8197,7 +8323,13 @@ const blockedWatcher = {
   timer: null, engine: null, since: 0, samples: [], dismissed: false, failedProbes: 0,
   downlink(engine) {
     if (trafficSession && trafficSession.engine === engine) return trafficSession.down || 0;
-    const p = selectedProfileFor(engine);
+    /* ADV9-2: the adopted-session fallback reads the
+     * SESSION profile's counters — selectedProfileFor
+     * ('v2ray') is face-blind (first Xray profile), so a
+     * sing-box adopted session's growth was read off an
+     * unrelated Xray profile. v2raySessionProfile follows
+     * the selected profile's own face. */
+    const p = engine === 'v2ray' ? v2raySessionProfile() : selectedProfileFor(engine);
     return p ? (p.downBytes || 0) : 0;
   },
   sync() {
@@ -8248,9 +8380,14 @@ const blockedWatcher = {
       });
       const dnsServer = chain.find(s => /^\d{1,3}(\.\d{1,3}){3}$/.test(s));
       if (dnsServer) {
-        const c = CTRLS[eng];
+        /* ADV9-2: probe the ACTIVE FACE's SOCKS (sing-box
+         * 20862), never CTRLS[eng] — eng is the word
+         * 'v2ray', whose controller is the Xray face, so a
+         * sing-box session was probed on the dead 10808
+         * and false-alerted. Same derivation as the
+         * system proxy (ADV9-1). */
         const r = await apiPost('/api/net/dns-probe', { socksHost: '127.0.0.1',
-          socksPort: (c && c.cfg && c.cfg.socksPort) || settingGet('socksPort'),
+          socksPort: v2rayLiveSocksPort(),
           dnsServer }).catch(() => ({ ok: false }));
         probeOk = !!(r && r.ok);
       }
@@ -8821,14 +8958,10 @@ function sysproxyCall(op) {
   sysproxyChain = run.then(() => {}, () => {});
   return run;
 }
-function v2rayLiveSocksPort() {
-  try {
-    const p = selectedProfileFor('v2ray');
-    const live = p ? liveProfileSession(p) : null;
-    if (live && live.ctrl && live.ctrl.cfg && live.ctrl.cfg.socksPort) return Number(live.ctrl.cfg.socksPort);
-  } catch {}
-  return Number(settingGet('socksPort')) || 10808;
-}
+/* ADV9-1: the port derives from the active face
+ * (v2rayLiveSocksPort beside liveProfileSession) — a
+ * sing-box session sets socks=127.0.0.1:20862, never the
+ * dead Xray 10808. */
 function sysproxyOnWord(eng, word) {
   if (eng !== 'v2ray') return;
   if (isConnectedWord(word)) {
