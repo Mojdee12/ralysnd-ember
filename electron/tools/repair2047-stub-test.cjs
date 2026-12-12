@@ -63,9 +63,11 @@ check('dock order is the kept engines only (v2ray, mozilla, lantern)',
 /* ================= 2 — connecting state ================= */
 check('connect button connecting animation class exists in CSS (2060 win-fresh re-pin: the pulse lives on the rectangular #route-connect, not the retired .route-cbtn)',
   cssSrc.includes('#route-connect.connecting{animation:ember-dot-blink') && cssSrc.includes('.connect-status{'));
-check('toggleConnect paints Connecting synchronously at tap time',
+check('toggleConnect paints Connecting synchronously at tap time [2067 ADV8-1 re-pin: either V2Ray face active pre-paints Stopping]',
   sliceOf(appSrc, 'async function toggleConnect', '} catch (e) {')
-    .includes("engineState.set(engine, (c.running || isConnectedWord(engineState.get(engine))) ? 'Stopping' : 'Connecting');"));
+    .includes("engineState.set(engine, faceLive ? 'Stopping' : 'Connecting');") &&
+  sliceOf(appSrc, 'async function toggleConnect', '} catch (e) {')
+    .includes('v2rayFaceActive(CTRLS.singbox)'));
 
 const R2 = {};
 (function harness2() {
