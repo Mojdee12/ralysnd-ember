@@ -20,6 +20,12 @@
  *   C. Source locks — the fetch/build recipes, the route table, the
  *      wiring, and SHA-256 hash locks on the four Lantern-owned
  *      files (byte-identical to v2059 fe6979e).
+ * BUILD 2067 fix A2-H1 locks R22-R31: user cancel during
+ * traffic proof (ok/inconclusive, proof read + adapterStats),
+ * held terminal/non-terminal poll, budget expiry, start
+ * failure/pick/entry — stale attempt settles cancelled and
+ * paints nothing over the cancel's Idle; negative controls
+ * R22b/R25b prove live proof/inconclusive still paint.
  * Run: node electron/tools/lantern2060-stub-test.cjs (exit 0 = gate). */
 const fs = require('fs');
 const os = require('os');
@@ -210,6 +216,14 @@ const S = {
    * the same way, then HTTP 500s on release — a newest read
    * that hangs and then fails. */
   statusReleases: [],
+  /* BUILD 2067 fix A2-H1: held proof exit reads (capture the
+   * tunnel IP at read start, release after a user cancel),
+   * held adapterStats (hold calls after the Nth), and held
+   * daemon start (hold-ok / hold-fail) — the cancel-during-
+   * proof / terminal / start shapes. */
+  holdProofExit: false, exitReleases: [],
+  adapterStatsCalls: 0, holdAdapterStatsAfter: -1, adapterStatsReleases: [],
+  startScript: null, startReleases: [],
 };
 function resetLanternFake() {
   S.calls = []; S.daemonRunning = true; S.vpnWord = 'disconnected';
@@ -219,24 +233,45 @@ function resetLanternFake() {
   S.adapterStatsQueue = null; S.exitDirect = false; S.fetchLog = [];
   S.disconnectScript = null; S.disconnectReleases = [];
   S.statusReleases = [];
+  S.holdProofExit = false; S.exitReleases = [];
+  S.adapterStatsCalls = 0; S.holdAdapterStatsAfter = -1;
+  S.adapterStatsReleases = [];
+  S.startScript = null; S.startReleases = [];
 }
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
   switch (method) {
     case 'shell.log': return { ok: true };
     case 'lantern.state': return { running: S.daemonRunning, pid: 4242, exitCode: -1, exited: !S.daemonRunning };
-    case 'lantern.start': S.daemonRunning = true; return { name: 'lanternd', running: true, pid: 4242 };
+    case 'lantern.start': {
+      const action = (Array.isArray(S.startScript) &&
+        S.startScript.length) ? S.startScript.shift() : null;
+      if (action === 'hold-ok' || action === 'hold-fail') {
+        await new Promise((resolve) => { S.startReleases.push(resolve); });
+        if (action === 'hold-fail') throw new Error('daemon start failed');
+      }
+      S.daemonRunning = true; return { name: 'lanternd', running: true, pid: 4242 };
+    }
     case 'lantern.stop': S.daemonRunning = false; return { name: 'lanternd', running: false, pid: 0 };
     /* BUILD 2065 F2b: adapter-counter proof lane — the fake
      * TUN adapter's counters move bulk-scale on every read,
      * modelling the 64 KiB counter fetch traversing it
      * (down delta 80000 >= 32768, up delta 40000 >= 512). */
-    case 'lantern.adapterStats':
+    case 'lantern.adapterStats': {
+      S.adapterStatsCalls++;
+      let stats;
       if (Array.isArray(S.adapterStatsQueue) && S.adapterStatsQueue.length) {
-        return S.adapterStatsQueue.shift();
+        stats = S.adapterStatsQueue.shift();
+      } else {
+        S.adapterBytes = (S.adapterBytes || 0) + 40000;
+        stats = { interfaceIndex: 7, upBytes: S.adapterBytes, downBytes: S.adapterBytes * 2 };
       }
-      S.adapterBytes = (S.adapterBytes || 0) + 40000;
-      return { interfaceIndex: 7, upBytes: S.adapterBytes, downBytes: S.adapterBytes * 2 };
+      if (S.holdAdapterStatsAfter >= 0 &&
+          S.adapterStatsCalls > S.holdAdapterStatsAfter) {
+        await new Promise((resolve) => { S.adapterStatsReleases.push(resolve); });
+      }
+      return stats;
+    }
     case 'lantern.call': {
       const p = params.path;
       if (p === '/vpn/status') {
@@ -308,7 +343,14 @@ async function partB() {
        * unless exitDirect models bypass. */
       const viaTunnel = !S.exitDirect &&
         (S.vpnWord === 'connected' || S.connectPosts > 0);
-      return { ok: true, text: 'ip=' + (viaTunnel ? '203.0.113.9' : '198.51.100.7') + '\n' };
+      const answer = { ok: true, text: 'ip=' + (viaTunnel ? '203.0.113.9' : '198.51.100.7') + '\n' };
+      /* A2-H1: park the proof exit read AFTER capturing its
+       * (tunnel) answer, so releasing it after a user cancel
+       * models the stale proof settling ok over Idle. */
+      if (S.holdProofExit && S.connectPosts > 0) {
+        await new Promise((resolve) => { S.exitReleases.push(resolve); });
+      }
+      return answer;
     },
     mozillaDashboard: async () => ({ status: 404, json: {}, text: '' }),
   });
@@ -1015,6 +1057,246 @@ async function partB() {
     ok(w21gB === '' && lan._vpnWord === 'disconnected' &&
        lan.running === false,
       'L2066-R21g (L-3R2) wordless newest settle releases pending disconnected word');
+
+    /* R22 — BUILD 2067 fix A2-H1 (2066 strict High): user
+     * cancel DURING the traffic proof. The proof exit read
+     * captured the tunnel IP and is held; disconnect()
+     * completes (Stopping -> Idle, daemon disconnected);
+     * releasing the held proof settles it ok. Pre-fix the
+     * stale attempt painted Connected over Idle (durable:
+     * no periodic repaint corrects it) and resolved ok,
+     * firing word observers over a disconnected daemon.
+     * Now: gen recheck after _trafficProof settles the
+     * attempt cancelled and paints nothing. */
+    reset();
+    S.holdProofExit = true;
+    S.statusScript = ['disconnected', 'connected'];
+    const settled22 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.exitReleases.length < 3; i++) await sleep(20);
+    const d22 = await lan.disconnect();
+    const idle22 = word('lantern') === 'Idle' && lan.running === false;
+    S.holdProofExit = false;
+    while (S.exitReleases.length) S.exitReleases.shift()();
+    const out22 = await settled22;
+    ok(idle22 && d22 && d22.ok === true && !!out22.e &&
+       out22.e.cancelled === true && word('lantern') === 'Idle' &&
+       !wordHistory.includes('Connected') && lan.running === false &&
+       lan._vpnWord === 'disconnected' && lan._statsBase === null,
+      'L2067-R22 (A2-H1) cancel during proof-ok: stale proof settles cancelled, Idle preserved, Connected never painted',
+      JSON.stringify(wordHistory) + ' ' + (out22.e && out22.e.message));
+    /* R22b — NEGATIVE control: the same held proof released
+     * WITHOUT a cancel still paints Connected and resolves
+     * ok (the guard must not over-block a live proof). */
+    reset();
+    S.holdProofExit = true;
+    S.statusScript = ['disconnected', 'connected'];
+    const p22b = lan.connect();
+    for (let i = 0; i < 100 && S.exitReleases.length < 3; i++) await sleep(20);
+    S.holdProofExit = false;
+    while (S.exitReleases.length) S.exitReleases.shift()();
+    const r22b = await p22b;
+    ok(r22b && r22b.ok === true && word('lantern') === 'Connected' &&
+       lan.running === true && lan._statsBase !== null,
+      'L2067-R22b (A2-H1 NEG) held proof released without cancel still paints Connected');
+    /* R23 — A2-H1, one await further: proof ok, then the
+     * post-proof adapterStats read is held; cancel lands
+     * during it. The stats await needs its own recheck
+     * before _statsBase/Connected/return. */
+    reset();
+    S.holdAdapterStatsAfter = 0;
+    S.statusScript = ['disconnected', 'connected'];
+    const settled23 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+    const d23 = await lan.disconnect();
+    while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+    const out23 = await settled23;
+    ok(d23 && d23.ok === true && !!out23.e && out23.e.cancelled === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Connected') &&
+       lan._statsBase === null && lan.running === false,
+      'L2067-R23 (A2-H1) cancel during proof-ok adapterStats: cancelled, no Connected, no stats base',
+      JSON.stringify(wordHistory));
+    /* R24 — A2-H1 inconclusive branch: entry unreadable +
+     * fieldless counter stats = inconclusive keep. Cancel
+     * during the held counter-lane stats read (the proof's
+     * internal gen check sits BEFORE that lane, so the
+     * inconclusive verdict still returns to the caller);
+     * releasing it must not paint Connected nor record
+     * unproven adoption. */
+    reset();
+    S.vpnWord = 'connected';
+    S.statusScript = ['FAIL'];
+    S.adapterStatsQueue = [{}];
+    lan.proofAttempts = 1;
+    S.holdAdapterStatsAfter = 0;
+    const settled24 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+    const d24 = await lan.disconnect();
+    S.holdAdapterStatsAfter = -1; // post-proof stats read must not park too
+    while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+    const out24 = await settled24;
+    ok(d24 && d24.ok === true && !!out24.e && out24.e.cancelled === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Connected') &&
+       !EC.unprovenAdoptions.lantern && lan._statsBase === null,
+      'L2067-R24 (A2-H1) cancel during inconclusive proof: cancelled, no Connected, no unproven record',
+      JSON.stringify(wordHistory));
+    /* R25 — inconclusive branch, post-proof adapterStats
+     * held (2nd stats call; the 1st is the counter lane). */
+    reset();
+    S.vpnWord = 'connected';
+    S.statusScript = ['FAIL'];
+    S.adapterStatsQueue = [{}, {}];
+    lan.proofAttempts = 1;
+    S.holdAdapterStatsAfter = 1;
+    const settled25 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.adapterStatsReleases.length < 1; i++) await sleep(20);
+    const d25 = await lan.disconnect();
+    while (S.adapterStatsReleases.length) S.adapterStatsReleases.shift()();
+    const out25 = await settled25;
+    ok(d25 && d25.ok === true && !!out25.e && out25.e.cancelled === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Connected') &&
+       !EC.unprovenAdoptions.lantern && lan._statsBase === null,
+      'L2067-R25 (A2-H1) cancel during inconclusive adapterStats: cancelled, no Connected, no unproven record',
+      JSON.stringify(wordHistory));
+    /* R25b — NEGATIVE control: inconclusive without cancel
+     * still keeps the session up, Connected + unproven. */
+    reset();
+    S.vpnWord = 'connected';
+    S.statusScript = ['FAIL'];
+    S.adapterStatsQueue = [{}, {}];
+    lan.proofAttempts = 1;
+    const r25b = await lan.connect();
+    ok(r25b && r25b.ok === true && r25b.unproven === true &&
+       word('lantern') === 'Connected' && !!EC.unprovenAdoptions.lantern,
+      'L2067-R25b (A2-H1 NEG) inconclusive without cancel still paints Connected + unproven record');
+    /* R26 — A2-H1 sibling: held terminal poll read. The
+     * connect call has settled; the held read returns
+     * 'disconnected' after the user cancel completed Idle.
+     * Pre-fix: Failed painted over Idle + non-cancelled
+     * throw (funnel treats cancel as genuine failure). */
+    reset();
+    S.statusScript = ['disconnected', 'hold:disconnected'];
+    const settled26 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    const d26 = await lan.disconnect();
+    const idle26 = word('lantern') === 'Idle';
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const out26 = await settled26;
+    ok(idle26 && d26 && d26.ok === true && !!out26.e &&
+       out26.e.cancelled === true && word('lantern') === 'Idle' &&
+       !wordHistory.includes('Failed') && lan.running === false,
+      'L2067-R26 (A2-H1) cancel during held terminal poll: cancelled, Idle preserved, Failed never painted',
+      JSON.stringify(wordHistory) + ' ' + (out26.e && out26.e.message));
+    /* R27 — same guard, non-terminal word: held 'connecting'
+     * read released after cancel must not paint Connecting
+     * over Idle (pre-fix it stood as the last writer). */
+    reset();
+    S.statusScript = ['disconnected', 'hold:connecting'];
+    const settled27 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    const d27 = await lan.disconnect();
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const out27 = await settled27;
+    ok(d27 && d27.ok === true && !!out27.e && out27.e.cancelled === true &&
+       word('lantern') === 'Idle' &&
+       wordHistory.lastIndexOf('Connecting') < wordHistory.lastIndexOf('Idle'),
+      'L2067-R27 (A2-H1) cancel during held connecting poll: cancelled, no Connecting over Idle',
+      JSON.stringify(wordHistory));
+    /* R28 — budget expiry: a word observer cancels
+     * re-entrantly during the unsettled-word Connecting
+     * paint with the deadline already passed, so the loop
+     * breaks straight to the budget paint. The expiry
+     * recheck settles cancelled instead of Failed. */
+    reset();
+    S.holdConnect = true;
+    lan.connectBudgetMs = 1;
+    S.statusScript = ['disconnected', 'disconnected'];
+    const prevSet28 = EC.engineState.set;
+    let bumped28 = false;
+    EC.engineState.set = (k, v) => {
+      const r = prevSet28(k, v);
+      if (k === 'lantern' && v === 'Connecting' && S.connectPosts > 0 && !bumped28) {
+        bumped28 = true; lan._gen.bump();
+      }
+      return r;
+    };
+    const settled28 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    const out28 = await settled28;
+    EC.engineState.set = prevSet28;
+    S.holdConnect = false;
+    if (S.connectRelease) S.connectRelease();
+    ok(bumped28 && !!out28.e && out28.e.cancelled === true &&
+       !wordHistory.includes('Failed'),
+      'L2067-R28 (A2-H1) cancel at budget expiry: cancelled, Failed never painted',
+      JSON.stringify(wordHistory) + ' ' + (out28.e && out28.e.message));
+    /* R29 — catch normalization: daemon start held, user
+     * cancel completes Idle, the start then FAILS. The
+     * stale attempt's non-cancelled error must settle as
+     * cancelled with no Failed paint (D-7 shape). */
+    reset();
+    S.daemonRunning = false; // force the lantern.start path
+    S.startScript = ['hold-fail'];
+    const settled29 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.startReleases.length < 1; i++) await sleep(20);
+    const d29 = await lan.disconnect();
+    if (S.startReleases.length) S.startReleases.shift()();
+    const out29 = await settled29;
+    ok(d29 && d29.ok === true && !!out29.e && out29.e.cancelled === true &&
+       word('lantern') === 'Idle' && !wordHistory.includes('Failed'),
+      'L2067-R29 (A2-H1) start failure after cancel settles cancelled, Idle preserved, no Failed',
+      JSON.stringify(wordHistory) + ' ' + (out29.e && out29.e.message));
+    /* R30 — startDaemon -> server/selected: cancel during
+     * held daemon start; releasing it must not fire the
+     * server pick for the stale attempt. */
+    reset();
+    S.daemonRunning = false; // force the lantern.start path
+    S.startScript = ['hold-ok'];
+    const settled30 = lan.connect('srv-b').then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.startReleases.length < 1; i++) await sleep(20);
+    const d30 = await lan.disconnect();
+    if (S.startReleases.length) S.startReleases.shift()();
+    const out30 = await settled30;
+    ok(d30 && d30.ok === true && !!out30.e && out30.e.cancelled === true &&
+       S.selected === null && S.connectPosts === 0 &&
+       word('lantern') === 'Idle',
+      'L2067-R30 (A2-H1) cancel during daemon start: no server pick, no connect POST, cancelled',
+      'selected=' + S.selected + ' posts=' + S.connectPosts);
+    /* R31 — entry read held, cancel, release 'disconnected':
+     * no direct-baseline vendor reads and no connect POST
+     * for the stale attempt. */
+    reset();
+    S.statusScript = ['hold:disconnected'];
+    const settled31 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.statusReleases.length < 1; i++) await sleep(20);
+    const d31 = await lan.disconnect();
+    if (S.statusReleases.length) S.statusReleases.shift()();
+    const out31 = await settled31;
+    ok(d31 && d31.ok === true && !!out31.e && out31.e.cancelled === true &&
+       vendorReadsBeforeConnect() === 0 && S.connectPosts === 0 &&
+       word('lantern') === 'Idle',
+      'L2067-R31 (A2-H1) cancel during entry read: no baseline reads, no connect POST, cancelled',
+      JSON.stringify(S.fetchLog));
+    /* R32 — A2-H1 proof-FAIL branch: cancel during a held
+     * bypass proof (exit unchanged). Releasing it must not
+     * let the stale attempt enter the proof-fail teardown
+     * and fire its own disconnect POST (against a newer
+     * session that would tear the new tunnel down); the
+     * cancelling disconnect's POST is the only one. */
+    reset();
+    S.exitDirect = true;
+    lan.proofAttempts = 1;
+    S.holdProofExit = true;
+    S.statusScript = ['disconnected', 'connected'];
+    const settled32 = lan.connect().then((r) => ({ r }), (e) => ({ e }));
+    for (let i = 0; i < 100 && S.exitReleases.length < 3; i++) await sleep(20);
+    const d32 = await lan.disconnect();
+    S.holdProofExit = false;
+    while (S.exitReleases.length) S.exitReleases.shift()();
+    const out32 = await settled32;
+    ok(d32 && d32.ok === true && !!out32.e && out32.e.cancelled === true &&
+       S.disconnectPosts === 1 && word('lantern') === 'Idle' &&
+       !wordHistory.includes('Failed') && !wordHistory.includes('Connected'),
+      'L2067-R32 (A2-H1) cancel during proof-fail proof: no stale teardown disconnect, cancelled, Idle preserved',
+      'disconnectPosts=' + S.disconnectPosts + ' ' + JSON.stringify(wordHistory));
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}
