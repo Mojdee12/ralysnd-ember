@@ -124,9 +124,7 @@ abstract final class EngineClaimChannel {
   /// the true owner, not the stale name.
   static Future<void> setOwner(String name) async {
     try {
-      await _channel.invokeMethod<bool>('engineClaimRewrite', {
-        'name': name,
-      });
+      await _channel.invokeMethod<bool>('engineClaimRewrite', {'name': name});
     } catch (_) {
       // Best effort — the next claim overwrites the marker.
     }
@@ -169,9 +167,7 @@ class SecretStore {
 
   static Future<String?> load(String key) async {
     try {
-      return await _channel.invokeMethod<String>('secretLoad', {
-        'key': key,
-      });
+      return await _channel.invokeMethod<String>('secretLoad', {'key': key});
     } catch (_) {
       return null;
     }
@@ -317,14 +313,91 @@ class AndroidCore {
   /// notification Resume read it and stand down instead
   /// of landing a connect/stop mid-run (they never reach
   /// Dart). Best-effort like the widget lock marker.
-  static Future<void> setDpiLabRunning(bool on) async {
+  /// Build 2191 (R2191-1 round 3): [heartbeat] tells the
+  /// native side this set only refreshes the marker's
+  /// freshness — the run-start set (heartbeat false)
+  /// snapshots whether Mozilla was already on before
+  /// the marker, so a service command for that
+  /// pre-marker session landing mid-run is adopted,
+  /// never undone by the stand-down; a heartbeat must
+  /// never re-snapshot over that capture.
+  static Future<void> setDpiLabRunning(
+    bool on, {
+    bool heartbeat = false,
+  }) async {
     try {
-      await _channel.invokeMethod<void>('setDpiLabRunning', {'on': on});
+      await _channel.invokeMethod<void>('setDpiLabRunning', {
+        'on': on,
+        'heartbeat': heartbeat,
+      });
     } catch (_) {
       // The native entries fall back to their last marker;
       // the Dart gates still cover every in-app path.
     }
   }
+
+  /// Build 2191 (R2191-1 round 3): Mozilla's
+  /// synchronously-set native on-state — CoreService.on
+  /// or the Go core's isOn(), both set inside turnOn
+  /// itself, unlike the Go phase the supervisor
+  /// goroutine flips later. The Lab run start judges
+  /// this beside the fresh phase: a pre-marker widget /
+  /// QS tap whose supervisor still lags reads on here
+  /// even while the phase still reads off. Null when
+  /// the read itself failed (the caller fails closed).
+  static Future<bool?> mozillaOnState() async {
+    try {
+      return await _channel.invokeMethod<bool>('mozillaOnState');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Build 2191 (R2191-1 round 10): Mozilla's native
+  /// session identity — on / on-since / connect
+  /// generation (CoreService) — beside the on-state.
+  /// The Lab baselines it at run start (pre-marker
+  /// comparator included) and judges it per probe: a
+  /// turnOff+turnOn flip-flop between probes that
+  /// preserves the phase still moves the generation.
+  /// Null when the read itself failed (the caller
+  /// fails closed). Compared in memory only, never
+  /// journaled.
+  static Future<String?> mozillaOnIdentity() async {
+    try {
+      return await _channel.invokeMethod<String>('mozillaOnIdentity');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Build 2191 (R2191-3): the Lab gate for [setMode],
+  /// wired by the shell in its initState (the only
+  /// production composition; Settings is unreachable
+  /// before it). [labCancelForUserAction] cancels a
+  /// Lab run for a user mode change, exactly as a user
+  /// connect does; [labRunActive] lets an automatic
+  /// mode change stand down instead. Null (no shell
+  /// wired) reads as no run — the same no-shell
+  /// reading the controller's Lab callbacks take.
+  static Future<void> Function()? labCancelForUserAction;
+  static bool Function()? labRunActive;
+
+  /// Build 2191 (R2191-3 round 4): an automatic
+  /// [setMode] is in flight — set synchronously at
+  /// its entry, before any await, and cleared in its
+  /// finally. The shell folds it into the Lab
+  /// run-start connect-in-flight refusal, which
+  /// serializes the two in Dart's single isolate:
+  /// either the run is already active when the
+  /// automatic call enters (it stands down), or
+  /// this flag is already up when the run tries to
+  /// start (the start refuses honestly and the user
+  /// retries) — a run can no longer start DURING
+  /// the defaults channel call and be cycled over.
+  /// The re-checks inside [setMode] and the native
+  /// execution gates are the defence behind it.
+  static bool automaticSetModeInFlight = false;
 
   static Future<void> setShowSpeed(bool on) async {
     await _channel.invokeMethod<void>('setShowSpeed', {'on': on});
@@ -334,16 +407,91 @@ class AndroidCore {
   /// Keeps the mode; a running proxy switches at once. Switching to the
   /// VPN the first time turns it off and on again, so Android asks for the
   /// VPN permission; it throws [VpnNotAllowed] when the user refuses.
-  static Future<void> setMode(String value) async {
+  /// Build 2191 (R2191-3): gated like every other Dart
+  /// connect entry. The proxy-to-VPN cycle below runs
+  /// setOn(false) then a stamped setOn(true) — up to
+  /// now with no Lab gate, reachable from Settings, so
+  /// the native origin stamp's premise (Dart already
+  /// cancelled the run or stood down before setOn) was
+  /// false for this entry. A user mode change cancels
+  /// the run first, exactly as a user connect does
+  /// (the cycle then replaces the session the run was
+  /// borrowing, by the user's own act, and the parked
+  /// consent grant lands behind the cancel latch); an
+  /// [automatic] mode change (the shell's first-run
+  /// defaults) stands down while a run is active and
+  /// throws, so its caller retries on a later launch
+  /// instead of cycling a session mid-run.
+  /// Build 2191 (R2191-3 round 4): the automatic
+  /// gate was check-then-await — a run starting
+  /// during the defaults channel call was cycled
+  /// over (reconnect claim/TUN churn, or the denied
+  /// cycle's setOn(false)/setOn(true)) with no
+  /// cancel latch. Now serialized three deep:
+  /// [automaticSetModeInFlight] refuses the run
+  /// start for the whole call; the run-active
+  /// re-check below runs after EVERY await and
+  /// before every cycle leg, throwing the same
+  /// lab-stand-down (the defaults caller leaves its
+  /// flag unset and retries on a later launch —
+  /// nothing is displaced to undo, and Dart's mode
+  /// value is left untouched on a stand-down); and
+  /// the channel call carries [automatic] so the
+  /// native handler and the reconnect it queues
+  /// stand down at execution while the marker is
+  /// fresh, covering delivery lag past both Dart
+  /// checks. The user leg is unchanged: cancel is
+  /// awaited first, and no new run can start from
+  /// Settings (parked consent is modal).
+  static Future<void> setMode(String value, {bool automatic = false}) async {
+    void standDownIfLabRun() {
+      if (automatic && (labRunActive?.call() ?? false)) {
+        throw StateError('lab-stand-down');
+      }
+    }
+
+    if (automatic) {
+      standDownIfLabRun();
+      automaticSetModeInFlight = true;
+    } else {
+      await labCancelForUserAction?.call();
+    }
+    Future<void> invokeMode() async {
+      try {
+        await _channel.invokeMethod<void>('setConnectionMode', {
+          'mode': value,
+          'automatic': automatic,
+        });
+      } on PlatformException catch (e) {
+        // The native execution gate stood the
+        // automatic call down: same honest reason
+        // (and defaults retry) as the Dart checks.
+        if (e.code == 'lab_stand_down') {
+          throw StateError('lab-stand-down');
+        }
+        rethrow;
+      }
+    }
+
     try {
-      await _channel.invokeMethod<void>('setConnectionMode', {'mode': value});
-      mode.value = value;
-    } on PlatformException catch (e) {
-      if (e.code != 'vpn_denied') rethrow;
-      await setOn(false);
-      await _channel.invokeMethod<void>('setConnectionMode', {'mode': value});
-      mode.value = value;
-      await setOn(true);
+      try {
+        await invokeMode();
+        standDownIfLabRun();
+        mode.value = value;
+      } on PlatformException catch (e) {
+        if (e.code != 'vpn_denied') rethrow;
+        standDownIfLabRun();
+        await setOn(false);
+        standDownIfLabRun();
+        await invokeMode();
+        standDownIfLabRun();
+        mode.value = value;
+        standDownIfLabRun();
+        await setOn(true);
+        standDownIfLabRun();
+      }
+    } finally {
+      if (automatic) automaticSetModeInFlight = false;
     }
   }
 
@@ -428,10 +576,9 @@ class AndroidCore {
   /// "cannot verify", never as a match.
   static Future<String?> apkSigningCertSha256(String path) async {
     try {
-      return await _channel.invokeMethod<String>(
-        'apkSigningCertSha256',
-        {'path': path},
-      );
+      return await _channel.invokeMethod<String>('apkSigningCertSha256', {
+        'path': path,
+      });
     } catch (_) {
       return null;
     }

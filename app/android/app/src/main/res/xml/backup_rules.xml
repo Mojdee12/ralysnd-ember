@@ -48,6 +48,15 @@
     <exclude domain="file" path="dpi_lab_running" />
     <exclude domain="file" path="lab_user_stop_seq" />
     <exclude domain="file" path="lab_user_stop_seq.lock" />
+    <!-- Build 2191 (SA-5): AtomicFile temp orphans of the
+         two files above — a kill between the temp write
+         and the rename leaves
+         dpi_lab_running.<pid>.<tid>.tmp /
+         lab_user_stop_seq.<pid>.<tid>.tmp behind, and a
+         restored orphan is stale operational state like
+         the files themselves. -->
+    <exclude domain="file" path="dpi_lab_running.*.*.tmp" />
+    <exclude domain="file" path="lab_user_stop_seq.*.*.tmp" />
     <!-- Build 2181 (F9): the L3 bridge service's published state
          file — live operational state, never rides a backup. -->
     <exclude domain="file" path="bridge_state.json" />

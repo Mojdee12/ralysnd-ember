@@ -105,15 +105,23 @@ const _dispositions = <String, (String, List<String>)>{
   'engine_claim.lock': ('file', []),
   '\$FILE_NAME.lock': ('allow', []),
   // Build 2190 (Lab self-connect fix, LC4-1): the DPI Lab
-  // marker and the shared shade-stop sequence are files in
-  // filesDir (ConnectWidget LAB_MARKER_FILE /
-  // LAB_STOP_SEQ_FILE) plus the sequence's lock file — live
-  // operational state like engine_claim; a restored marker
-  // could gate the widget/tile and a restored sequence is
-  // stale arbitration data, so all three are excluded
-  // outright. The scan sees the lock's name in interpolated
-  // form; that spelling is allowlisted because the literal
-  // lab_user_stop_seq.lock exclusion covers it.
+  // marker and the shared shade-stop sequence are files
+  // (ConnectWidget LAB_MARKER_FILE / LAB_STOP_SEQ_FILE)
+  // plus the sequence's lock file — live operational state
+  // like engine_claim; a restored marker could gate the
+  // widget/tile and a restored sequence is stale
+  // arbitration data. Build 2191 (SA-5): the live files
+  // moved to noBackupFilesDir (excluded from Auto Backup /
+  // device transfer by construction — the tmp-orphan
+  // wildcard excludes may be inert, Auto Backup `path`
+  // has no wildcards), so the scan no longer discovers
+  // them as filesDir children; these dispositions stay so
+  // the XML excludes keep covering the legacy filesDir
+  // copies until the first-access purge deletes them (and
+  // any backup-restored copies after that). The scan sees
+  // the lock's name in interpolated form; that spelling is
+  // allowlisted because the literal lab_user_stop_seq.lock
+  // exclusion covers it.
   'dpi_lab_running': ('file', []),
   'lab_user_stop_seq': ('file', []),
   'lab_user_stop_seq.lock': ('file', []),
@@ -127,7 +135,9 @@ const _dispositions = <String, (String, List<String>)>{
 
 Set<String> _discoverFilesDirEntries() {
   final found = <String>{};
-  final fileLiteral = RegExp(r'File\(\s*(?:context\.)?filesDir\s*,\s*"([^"]+)"');
+  final fileLiteral = RegExp(
+    r'File\(\s*(?:context\.)?filesDir\s*,\s*"([^"]+)"',
+  );
   final dirNameArg = RegExp(r'dirName\s*=\s*"([^"]+)"');
   final dirConst = RegExp(r'const val DIR_NAME\s*=\s*"([^"]+)"');
   final fileConst = RegExp(r'const val FILE_NAME\s*=\s*"([^"]+)"');
@@ -149,7 +159,12 @@ void main() {
   group('2161 audit fixes — backup exclusions (S-H1/S-M1/S-L1)', () {
     test('the audit-named paths are excluded in backup_rules.xml', () {
       final xml = _read('$_xmlDir/backup_rules.xml');
-      for (final path in ['urnetwork/', 'lantern/', 'crash.log', 'crash.log.old']) {
+      for (final path in [
+        'urnetwork/',
+        'lantern/',
+        'crash.log',
+        'crash.log.old',
+      ]) {
         expect(
           xml.contains('<exclude domain="file" path="$path" />'),
           isTrue,
@@ -158,44 +173,55 @@ void main() {
       }
     });
 
-    test('the audit-named paths are excluded in both data-extraction sections', () {
-      final xml = _read('$_xmlDir/data_extraction_rules.xml');
-      for (final section in ['cloud-backup', 'device-transfer']) {
-        final body = xml.substring(
-          xml.indexOf('<$section>'),
-          xml.indexOf('</$section>'),
+    test(
+      'the audit-named paths are excluded in both data-extraction sections',
+      () {
+        final xml = _read('$_xmlDir/data_extraction_rules.xml');
+        for (final section in ['cloud-backup', 'device-transfer']) {
+          final body = xml.substring(
+            xml.indexOf('<$section>'),
+            xml.indexOf('</$section>'),
+          );
+          for (final path in [
+            'urnetwork/',
+            'lantern/',
+            'crash.log',
+            'crash.log.old',
+          ]) {
+            expect(
+              body.contains('<exclude domain="file" path="$path" />'),
+              isTrue,
+              reason: '<$section> must exclude $path',
+            );
+          }
+        }
+      },
+    );
+
+    test(
+      'every filesDir entry the Kotlin services create has a disposition',
+      () {
+        final discovered = _discoverFilesDirEntries();
+        // Sanity: the scan really sees the known engines (a scan
+        // that finds nothing would silently pass the real check).
+        expect(
+          discovered,
+          containsAll(['xray', 'core', 'urnetwork', 'lantern', 'crash.log']),
+          reason: 'Kotlin scan sanity — discovered: $discovered',
         );
-        for (final path in ['urnetwork/', 'lantern/', 'crash.log', 'crash.log.old']) {
+        for (final entry in discovered) {
           expect(
-            body.contains('<exclude domain="file" path="$path" />'),
+            _dispositions.containsKey(entry),
             isTrue,
-            reason: '<$section> must exclude $path',
+            reason:
+                'filesDir entry "$entry" is created by the Kotlin services '
+                'but has NO backup disposition in build2161_test.dart — '
+                'give it one (exclude it, name its excluded members, or '
+                'allowlist it with a reason) and update the rules XMLs.',
           );
         }
-      }
-    });
-
-    test('every filesDir entry the Kotlin services create has a disposition', () {
-      final discovered = _discoverFilesDirEntries();
-      // Sanity: the scan really sees the known engines (a scan
-      // that finds nothing would silently pass the real check).
-      expect(
-        discovered,
-        containsAll(['xray', 'core', 'urnetwork', 'lantern', 'crash.log']),
-        reason: 'Kotlin scan sanity — discovered: $discovered',
-      );
-      for (final entry in discovered) {
-        expect(
-          _dispositions.containsKey(entry),
-          isTrue,
-          reason:
-              'filesDir entry "$entry" is created by the Kotlin services '
-              'but has NO backup disposition in build2161_test.dart — '
-              'give it one (exclude it, name its excluded members, or '
-              'allowlist it with a reason) and update the rules XMLs.',
-        );
-      }
-    });
+      },
+    );
 
     test('every disposition is honoured by both rules files', () {
       final backup = _read('$_xmlDir/backup_rules.xml');
@@ -232,6 +258,261 @@ void main() {
       });
     });
 
+    // Build 2191 (SA-5, build2190-strict-analysis.md):
+    // the Lab marker's SharedPreferences copy and the
+    // AtomicFile temp orphans of the marker/sequence
+    // files were missing from the backup excludes.
+    // "ember_widget" also holds lock_enabled (the
+    // app-lock marker the widget/QS/Resume gate on), so
+    // the prefs file itself must NOT be excluded;
+    // instead the marker copy is no longer written and
+    // the keys 2190 left behind are removed. The tmp
+    // orphans get excludes matching the AtomicFile
+    // naming (<name>.<pid>.<tid>.tmp) in all three
+    // sections. Those wildcard excludes are defence in
+    // depth only — an Auto Backup exclude `path` does
+    // not support wildcards, so they may be inert
+    // on-platform; the closure is the move below: the
+    // marker, sequence and lock live in
+    // noBackupFilesDir (excluded from Auto Backup and
+    // device transfer by construction, AtomicFile temps
+    // beside them), and the legacy filesDir copies are
+    // purged unread on first access.
+    test('SA-5: tmp-orphan excludes in all three sections, '
+        'prefs marker copy stopped and purged, lock marker '
+        'untouched', () {
+      final backup = _read('$_xmlDir/backup_rules.xml');
+      final extraction = _read('$_xmlDir/data_extraction_rules.xml');
+      final sections = <String, String>{
+        'backup_rules.xml': backup,
+        for (final section in ['cloud-backup', 'device-transfer'])
+          'data_extraction_rules <$section>': extraction.substring(
+            extraction.indexOf('<$section>'),
+            extraction.indexOf('</$section>'),
+          ),
+      };
+      for (final entry in sections.entries) {
+        for (final path in [
+          'dpi_lab_running.*.*.tmp',
+          'lab_user_stop_seq.*.*.tmp',
+        ]) {
+          expect(
+            entry.value.contains('<exclude domain="file" path="$path" />'),
+            isTrue,
+            reason: '${entry.key} must exclude $path',
+          );
+        }
+        // The prefs file is NOT excluded: lock_enabled
+        // rides with it deliberately.
+        expect(
+          entry.value.contains('ember_widget'),
+          isFalse,
+          reason: '${entry.key} must not exclude ember_widget',
+        );
+      }
+      // The excludes match the AtomicFile temp naming,
+      // and the temp is created BESIDE the target
+      // (file.parentFile) — so moving the marker/sequence
+      // to noBackupFilesDir moves their temps with them.
+      final atomic = _read('$_ktDir/AtomicFile.kt')
+          .replaceAll(RegExp(r'\s+'), ' ');
+      expect(
+        atomic,
+        contains(
+          r'val tmp = File( file.parentFile, '
+          r'"${file.name}.${android.os.Process.myPid()}." + '
+          r'"${Thread.currentThread().id}.tmp", )',
+        ),
+      );
+      // The marker write: file authority, then the legacy
+      // prefs keys removed — chained, head-anchored at
+      // setDpiLabRunning. No put of either key survives
+      // anywhere in the file.
+      final widget = _read('$_ktDir/ConnectWidget.kt');
+      final flat = widget.replaceAll(RegExp(r'\s+'), ' ');
+      expect(
+        flat,
+        contains(
+          'fun setDpiLabRunning( context: Context, '
+          'on: Boolean, heartbeat: Boolean = false, ) { '
+          '// Round 3: only the run-start set snapshots '
+          '// the pre-marker session; a heartbeat set '
+          '// refreshes freshness and must never '
+          '// re-snapshot over the capture (a session '
+          '// started mid-run would then read as '
+          '// pre-marker). Clearing drops the capture '
+          '// with the marker. '
+          'if (on && !heartbeat) { '
+          'labMarkerOnSinceAtSet = '
+          'if (CoreService.on) CoreService.onSinceMs '
+          'else 0L // Build 2191 (R2191-1 round 6): '
+          'repair a // corrupt / exhausted stop '
+          'sequence BEFORE // the marker lands — and '
+          'therefore before // Dart\'s baseline '
+          'snapshot, which is taken // after this set '
+          'returns. Only with no // fresh marker up: '
+          'a fresh marker means a // run may hold a '
+          'baseline, and resetting // under it could '
+          'hide an advance (or fake // one). This '
+          'handler, the receivers and // the service '
+          'commands are platform-thread // serialized, '
+          'and a cross-process note // seeing no fresh '
+          'marker stands down // without writing, so '
+          'no advance can race // the repair. '
+          'if (!dpiLabRunning(context)) { '
+          'repairLabStopSeq(context) } '
+          '} else if (!on) { '
+          'labMarkerOnSinceAtSet = 0L // Round 6: the '
+          'shell-start clear (no // fresh marker — a '
+          'dead process\'s marker // is absent or '
+          'stale by the time the // shell re-inits, '
+          'and a fresh one is // cleared below and '
+          'repaired at the next // run-start set '
+          'instead) repairs too, so // a corrupt '
+          'sequence is healed at launch, // not only '
+          'at the next run. The run-end // clear finds '
+          'its own marker still fresh // and never '
+          'repairs under the baseline // that just '
+          'ended. '
+          'if (!dpiLabRunning(context)) { '
+          'repairLabStopSeq(context) } } '
+          'val now = System.currentTimeMillis() try { '
+          'AtomicFile.writeText( labMarkerFile(context), '
+          'if (on) now.toString() else "0", ) '
+          '} catch (e: Exception) { '
+          'Log.w(TAG, "writing the Lab marker failed", e) } '
+          'context.getSharedPreferences( '
+          '"ember_widget", Context.MODE_PRIVATE, ).edit() '
+          '.remove("dpi_lab_running") '
+          '.remove("dpi_lab_running_at") .apply() }',
+        ),
+      );
+      expect(widget.contains('.putBoolean("dpi_lab_running"'), isFalse);
+      expect(widget.contains('.putLong("dpi_lab_running_at"'), isFalse);
+      // lock_enabled is still read here and written by
+      // MainActivity's setWidgetLock — untouched by SA-5.
+      expect(flat, contains('.getBoolean("lock_enabled", false)'));
+      final main = _read('$_ktDir/MainActivity.kt')
+          .replaceAll(RegExp(r'\s+'), ' ');
+      expect(
+        main,
+        contains(
+          'getSharedPreferences("ember_widget", MODE_PRIVATE) '
+          '.edit().putBoolean("lock_enabled", on).apply()',
+        ),
+      );
+      // SA-5 closure: marker, sequence and lock are
+      // constructed in noBackupFilesDir — chained from
+      // the name consts through all three helpers, each
+      // purging the legacy filesDir copies before it
+      // hands out the live file. Reverting any helper to
+      // filesDir (the pre-2191 shape, whose tmp orphans
+      // only the possibly-inert wildcard excludes cover)
+      // breaks this chain.
+      expect(
+        flat,
+        contains(
+          'private const val LAB_MARKER_FILE = '
+          '"dpi_lab_running" '
+          'private const val LAB_STOP_SEQ_FILE = '
+          '"lab_user_stop_seq" '
+          'private fun labMarkerFile(context: Context): '
+          'File { purgeLegacyLabFiles(context) '
+          'return File(context.noBackupFilesDir, '
+          'LAB_MARKER_FILE) } '
+          'private fun labStopSeqFile(context: Context): '
+          'File { purgeLegacyLabFiles(context) '
+          'return File(context.noBackupFilesDir, '
+          'LAB_STOP_SEQ_FILE) } '
+          'private fun labStopSeqLockFile(context: '
+          'Context): File { purgeLegacyLabFiles(context) '
+          'return File( context.noBackupFilesDir, '
+          '"\$LAB_STOP_SEQ_FILE.lock", ) }',
+        ),
+      );
+      // Exactly those three noBackup constructions, and
+      // exactly one filesDir root left in the file: the
+      // legacy purge's. A fourth live file in either
+      // dir, or a helper reverting to filesDir, moves a
+      // count.
+      expect('context.noBackupFilesDir'.allMatches(flat).length, 3);
+      expect('context.filesDir'.allMatches(flat).length, 1);
+      // The migration itself, chained head-anchored at
+      // the once-per-process flag: legacy marker,
+      // sequence, lock and tmp orphans are DELETED (never
+      // read — no readText in the chain).
+      // Build 2191 (R2191-2): File.delete() reports
+      // failure by returning false, not by throwing, so
+      // the flag is set ONLY when every legacy file is
+      // proven absent after its delete attempt
+      // (delete() true or !exists(), via the helper —
+      // ignoring the delete return, the pre-fix shape,
+      // breaks this chain), a failed listing on an
+      // existing legacy dir leaves tmp orphans
+      // unproven, and any shortfall leaves the flag
+      // unset so the next access — and every later
+      // process — retries. Every delete is attempted
+      // even when an earlier one failed (accumulation,
+      // no short-circuit).
+      expect(
+        flat,
+        contains(
+          '@Volatile private var legacyLabFilesPurged = '
+          'false private val legacyLabPurgeMonitor = '
+          'Any() private fun deleteLegacyLabFile(file: '
+          'File): Boolean = file.delete() || '
+          '!file.exists() private fun '
+          'purgeLegacyLabFiles(context: Context) { '
+          'if (legacyLabFilesPurged) return '
+          'synchronized(legacyLabPurgeMonitor) { '
+          'if (legacyLabFilesPurged) return try { '
+          'val legacyDir = context.filesDir '
+          'var allGone = true listOf( '
+          'File(legacyDir, LAB_MARKER_FILE), '
+          'File(legacyDir, LAB_STOP_SEQ_FILE), '
+          'File(legacyDir, "\$LAB_STOP_SEQ_FILE.lock"), '
+          ').forEach { f -> '
+          'if (!deleteLegacyLabFile(f)) allGone = false } '
+          'val legacyFiles = legacyDir.listFiles() '
+          'if (legacyFiles == null) { '
+          'if (legacyDir.exists()) allGone = false '
+          '} else { legacyFiles.forEach { f -> '
+          'if ((f.name.startsWith( "\$LAB_MARKER_FILE.", ) '
+          '|| f.name.startsWith( "\$LAB_STOP_SEQ_FILE.", )) '
+          '&& f.name.endsWith(".tmp") ) { '
+          'if (!deleteLegacyLabFile(f)) { '
+          'allGone = false } } } } '
+          'if (allGone) legacyLabFilesPurged = true } '
+          'catch (e: Exception) { Log.w(TAG, '
+          '"purging legacy Lab files failed", e) } } }',
+        ),
+      );
+      // Exact censuses: the flag is set at exactly one
+      // site and only under the allGone guard; the
+      // delete helper is defined once and called for
+      // the named files and the tmp orphans; no bare
+      // delete() call survives outside the helper
+      // (the doc comment's two mentions aside).
+      expect('legacyLabFilesPurged = true'.allMatches(flat).length, 1);
+      expect(
+        'if (allGone) legacyLabFilesPurged = true'.allMatches(flat).length,
+        1,
+      );
+      expect('deleteLegacyLabFile('.allMatches(flat).length, 3);
+      expect('allGone = false'.allMatches(flat).length, 3);
+      // The lock's one call site takes the helper's file
+      // (noBackupFilesDir by the chain above) inside the
+      // in-process monitor, as before.
+      expect(
+        flat,
+        contains(
+          'synchronized(labStopSeqMonitor) { '
+          'val lockFile = labStopSeqLockFile(context) '
+          'java.io.RandomAccessFile(lockFile, "rw")',
+        ),
+      );
+    });
+
     test('S-M3: the PIN verifier is the salted PBKDF2 v2 form (2149)', () {
       final lock = _read('lib/ui/ember/app_lock.dart');
       expect(lock.contains('PBKDF2KeyDerivator'), isTrue);
@@ -244,29 +525,37 @@ void main() {
   });
 
   group('2161 cheap cluster', () {
-    test('already-shipped items stay wired (refresh, last-updated, dedupe)', () {
-      // PIN UPDATED by build 2165: per-subscription manual
-      // refresh + the last-updated line moved with the
-      // subscriptions to their own page's summary band —
-      // the band's refresh reaches updateSubscription and
-      // the band renders the updated-ago line.
-      final servers = _read('lib/ui/ember/ember_accounts.dart');
-      expect(servers.contains('onUpdate: () => _updateSub(sel)'), isTrue);
-      // PIN UPDATED by build 2167 (WS4): _subUpdatedAgo gained
-      // the localization handle its ago strings render
-      // through — exact new call shape in ember_accounts.dart.
-      expect(
+    test(
+      'already-shipped items stay wired (refresh, last-updated, dedupe)',
+      () {
+        // PIN UPDATED by build 2165: per-subscription manual
+        // refresh + the last-updated line moved with the
+        // subscriptions to their own page's summary band —
+        // the band's refresh reaches updateSubscription and
+        // the band renders the updated-ago line.
+        final servers = _read('lib/ui/ember/ember_accounts.dart');
+        expect(servers.contains('onUpdate: () => _updateSub(sel)'), isTrue);
+        // PIN UPDATED by build 2167 (WS4): _subUpdatedAgo gained
+        // the localization handle its ago strings render
+        // through — exact new call shape in ember_accounts.dart.
+        expect(
           servers.contains(
-              '_subUpdatedAgo(sub.lastUpdatedMs, AppLocalizations.of(context))'),
-          isTrue);
-      final controller = _read('lib/xray/xray_controller.dart');
-      // Duplicate detection on import: dedupe + the reported
-      // count (builds 2032/2101) is still the live path.
-      expect(controller.contains('skippedDupes++'), isTrue);
-      expect(controller.contains('duplicates were skipped (already in the list)'), isTrue);
-      // 2161: refresh journals its within-fetch duplicate count.
-      expect(controller.contains('carried \$dupeCount duplicate'), isTrue);
-    });
+            '_subUpdatedAgo(sub.lastUpdatedMs, AppLocalizations.of(context))',
+          ),
+          isTrue,
+        );
+        final controller = _read('lib/xray/xray_controller.dart');
+        // Duplicate detection on import: dedupe + the reported
+        // count (builds 2032/2101) is still the live path.
+        expect(controller.contains('skippedDupes++'), isTrue);
+        expect(
+          controller.contains('duplicates were skipped (already in the list)'),
+          isTrue,
+        );
+        // 2161: refresh journals its within-fetch duplicate count.
+        expect(controller.contains('carried \$dupeCount duplicate'), isTrue);
+      },
+    );
 
     test('warm delay: settings default off + JSON round-trip', () {
       final s = XraySettings();
@@ -305,8 +594,7 @@ void main() {
       // {latDigits}ms'), fed latDigits(profile.warmDelayMs) at
       // its call site in profile_row.dart.
       expect(servers.contains('emberProfileRowWarmMs'), isTrue);
-      expect(
-          servers.contains('latDigits(profile.warmDelayMs)'), isTrue);
+      expect(servers.contains('latDigits(profile.warmDelayMs)'), isTrue);
     });
 
     test('per-group export: text carries the group name + member links', () {
@@ -357,19 +645,26 @@ void main() {
       final defIdx = manifest.indexOf('android:name=".IconDefault"');
       final camoIdx = manifest.indexOf('android:name=".IconCamo"');
       expect(
-        manifest.substring(defIdx, defIdx + 400).contains('android:enabled="true"'),
+        manifest
+            .substring(defIdx, defIdx + 400)
+            .contains('android:enabled="true"'),
         isTrue,
       );
       expect(
-        manifest.substring(camoIdx, camoIdx + 400).contains('android:enabled="false"'),
+        manifest
+            .substring(camoIdx, camoIdx + 400)
+            .contains('android:enabled="false"'),
         isTrue,
       );
       expect(manifest.contains('@mipmap/ic_launcher_camo'), isTrue);
       expect(manifest.contains('android:label="Notes"'), isTrue);
       // MainActivity no longer carries the LAUNCHER filter
       // itself (exactly the two alias filters remain).
-      expect('android.intent.category.LAUNCHER'.allMatches(manifest).length, 3,
-          reason: 'two alias filters + the queries intent');
+      expect(
+        'android.intent.category.LAUNCHER'.allMatches(manifest).length,
+        3,
+        reason: 'two alias filters + the queries intent',
+      );
       final kt = _read(
         'android/app/src/main/kotlin/com/ralysnd/ember/MainActivity.kt',
       );
@@ -379,7 +674,9 @@ void main() {
       expect(settings.contains('LauncherIconChannel.setCamouflage(v)'), isTrue);
       final shell = _read('lib/ui/ember/ember_shell.dart');
       expect(
-        shell.contains('LauncherIconChannel.setCamouflage(widget.settings.camouflageIcon)'),
+        shell.contains(
+          'LauncherIconChannel.setCamouflage(widget.settings.camouflageIcon)',
+        ),
         isTrue,
       );
     });
@@ -392,7 +689,10 @@ void main() {
       // The decode side (AppSettings._decode is private; the
       // read is pinned so the key cannot drift from the write).
       final src = _read('lib/app_settings.dart');
-      expect(src.contains("camouflageIcon = j['camouflage_icon'] == true;"), isTrue);
+      expect(
+        src.contains("camouflageIcon = j['camouflage_icon'] == true;"),
+        isTrue,
+      );
     });
 
     testWidgets('camouflage icon: the channel call carries the choice', (
@@ -479,10 +779,7 @@ void main() {
       // The secondary inbound exists and its rule routes to
       // ember-exit (the warp core egresses through the proxy).
       final inbounds = (c['inbounds'] as List).cast<Map>();
-      expect(
-        inbounds.any((i) => i['tag'] == warpSecondaryTag),
-        isTrue,
-      );
+      expect(inbounds.any((i) => i['tag'] == warpSecondaryTag), isTrue);
       final rules = ((c['routing'] as Map)['rules'] as List).cast<Map>();
       final secondaryRule = rules.firstWhere(
         (r) => (r['inboundTag'] as List?)?.contains(warpSecondaryTag) ?? false,
@@ -500,22 +797,25 @@ void main() {
       expect(inbounds.any((i) => i['tag'] == warpSecondaryTag), isFalse);
     });
 
-    test('builder: overlay wins over a simultaneously-passed warp underlay', () {
-      final c = decode(
-        buildTunnelConfig(
-          tlsProfile(),
-          XraySettings(),
-          warpUnderlay: true,
-          warpOverlay: true,
-        ),
-      );
-      final outs = outbounds(c);
-      expect(outs.first['tag'], 'proxy');
-      expect(outs.first['protocol'], 'socks');
-      expect(outs.any((o) => o['tag'] == chainExitTag), isTrue);
-      expect(outs.any((o) => o['tag'] == warpExitTag), isFalse);
-      expect(outs.any((o) => o['tag'] == warpUnderlayTag), isFalse);
-    });
+    test(
+      'builder: overlay wins over a simultaneously-passed warp underlay',
+      () {
+        final c = decode(
+          buildTunnelConfig(
+            tlsProfile(),
+            XraySettings(),
+            warpUnderlay: true,
+            warpOverlay: true,
+          ),
+        );
+        final outs = outbounds(c);
+        expect(outs.first['tag'], 'proxy');
+        expect(outs.first['protocol'], 'socks');
+        expect(outs.any((o) => o['tag'] == chainExitTag), isTrue);
+        expect(outs.any((o) => o['tag'] == warpExitTag), isFalse);
+        expect(outs.any((o) => o['tag'] == warpUnderlayTag), isFalse);
+      },
+    );
 
     test('setters: the same engine cannot be both legs', () async {
       final c = XrayController();
@@ -552,10 +852,7 @@ void _checkpoint4Tests() {
     test('the gate defaults OFF and round-trips', () {
       expect(XraySettings().coreAutoRestart, isFalse);
       final s = XraySettings()..coreAutoRestart = true;
-      expect(
-        XraySettings.fromJson(s.toJson()).coreAutoRestart,
-        isTrue,
-      );
+      expect(XraySettings.fromJson(s.toJson()).coreAutoRestart, isTrue);
     });
 
     test('the consent rides setOn end to end (Dart + Kotlin)', () {
@@ -569,7 +866,10 @@ void _checkpoint4Tests() {
         'android/app/src/main/kotlin/com/ralysnd/ember/XrayVpnService.kt',
       );
       expect(svc, contains('EXTRA_CORE_AUTO_RESTART'));
-      expect(svc, contains('putExtra(EXTRA_CORE_AUTO_RESTART, coreAutoRestart)'));
+      expect(
+        svc,
+        contains('putExtra(EXTRA_CORE_AUTO_RESTART, coreAutoRestart)'),
+      );
       expect(svc, contains('sessionCoreAutoRestart = coreAutoRestart'));
       // The supervisor's dead-core branch: gate on → the
       // counted in-place restart; a failed restart ends the
@@ -577,10 +877,7 @@ void _checkpoint4Tests() {
       // pre-2161 clean teardown, unchanged.
       expect(svc, contains('recovered2161 = restartCore()'));
       expect(svc, contains('if (!recovered2161) return@execute'));
-      expect(
-        svc,
-        contains('onSessionDied("the V2Ray core exited'),
-      );
+      expect(svc, contains('onSessionDied("the V2Ray core exited'));
     });
 
     test('the teardown reason is captured, persisted and shown', () {
@@ -603,10 +900,7 @@ void _checkpoint4Tests() {
     test('the gate defaults OFF and round-trips', () {
       expect(XraySettings().sidecarInPlaceRestart, isFalse);
       final s = XraySettings()..sidecarInPlaceRestart = true;
-      expect(
-        XraySettings.fromJson(s.toJson()).sidecarInPlaceRestart,
-        isTrue,
-      );
+      expect(XraySettings.fromJson(s.toJson()).sidecarInPlaceRestart, isTrue);
     });
 
     test('the poll tries ONE in-place restart before the drop', () {
@@ -615,12 +909,7 @@ void _checkpoint4Tests() {
       expect(c, contains('if (!settings.sidecarInPlaceRestart'));
       expect(c, contains('_sidecarInPlaceRestartUsed = true'));
       // Both supervision triggers route through it.
-      expect(
-        'if (!await _trySidecarInPlaceRestart())'
-            .allMatches(c)
-            .length,
-        2,
-      );
+      expect('if (!await _trySidecarInPlaceRestart())'.allMatches(c).length, 2);
       // The restart reuses the session's own start path and
       // demands the session's own port back.
       expect(c, contains('final port = await _startSidecarFor(p);'));
@@ -717,13 +1006,12 @@ void _checkpoint4Tests() {
       expect(
         'android.intent.category.LEANBACK_LAUNCHER'.allMatches(m).length,
         2,
-        reason: 'both launcher aliases (default + camouflage) '
+        reason:
+            'both launcher aliases (default + camouflage) '
             'must stay TV-launchable',
       );
       expect(m, contains('android:banner="@drawable/tv_banner"'));
-      final banner = _read(
-        'android/app/src/main/res/drawable/tv_banner.xml',
-      );
+      final banner = _read('android/app/src/main/res/drawable/tv_banner.xml');
       expect(banner, contains('android:viewportWidth="320"'));
       expect(banner, contains('android:viewportHeight="180"'));
     });

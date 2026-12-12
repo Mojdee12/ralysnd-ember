@@ -46,7 +46,7 @@ void main() {
     test('the publisher republishes while running (30 s cadence)', () {
       final s = _svc();
       expect(s.contains('REPUBLISH_MS = 30_000L'), isTrue);
-      expect(s.contains('if (running) armRepublish()'), isTrue);
+      expect(s.contains('if (running || killSwitchHeld) armRepublish()'), isTrue);
       expect(s.contains('republishRunnable'), isTrue);
     });
 

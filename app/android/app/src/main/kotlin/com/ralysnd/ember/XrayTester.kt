@@ -1853,6 +1853,27 @@ object XrayTester {
      * previously false-failed a working tunnel. Off, the
      * behaviour is exactly 2189: no AAAA query, no v6
      * attempts into a TUN with no v6 route.
+     *
+     * Build 2191 (SA-4): a literal target host (the URL
+     * itself, or a redirect to https://[v6]/ or
+     * https://v4/) short-circuits resolution — the
+     * validated literal is the address list, no DoH query
+     * is made for it (2190 queried name=::1&type=A, got
+     * nothing, and failed dns; SNIHostName would have
+     * thrown on the literal anyway). SNI is skipped for
+     * IP literals (SNI is a hostname signal; a literal
+     * server_name is invalid and Conscrypt rejects the
+     * v6 form), while HTTPS endpoint identification
+     * stays on against the bare literal, so the cert
+     * must still carry that IP as a SAN — the TUN-
+     * crossing authenticated fetch is still the only
+     * path to ok. Host is bracketed for a v6 literal,
+     * with the port appended only when explicit and
+     * non-default, and — for hostname targets with
+     * [ipv6Route] off — never appended at all, restoring
+     * byte-identical 2189 Host for that class (2189 sent
+     * the bare host; 2190 appended an explicit port even
+     * with the route off).
      */
     fun realPathFetch(
         context: Context,
@@ -1891,6 +1912,15 @@ object XrayTester {
             val host = target.host
             val port = if (target.port > 0) target.port else 443
             val path = target.file.ifEmpty { "/" }
+            // Build 2191 (SA-4): URL.host keeps the brackets
+            // on a v6 literal ("[::1]"); the bare form is
+            // what resolution, endpoint identification and
+            // the literal check all speak. A hostname or v4
+            // literal is its own bare form, unchanged.
+            val bareHost = host.removePrefix("[")
+                .removeSuffix("]")
+            val hostIsLiteral = isIpv4Literal(bareHost) ||
+                isIpv6Literal(bareHost)
             // Resolve through the core (see the doc above):
             // DoH JSON over the loopback SOCKS; IPv4 literals
             // first, IPv6 literals appended as fallback when
@@ -1925,16 +1955,31 @@ object XrayTester {
                     val factory =
                         javax.net.ssl.SSLSocketFactory.getDefault()
                             as javax.net.ssl.SSLSocketFactory
+                    // Build 2191 (SA-4): the peer host is the
+                    // bare form — identical for a hostname
+                    // or v4 literal, unbracketed for v6, so
+                    // HTTPS endpoint identification checks
+                    // the cert against the literal itself
+                    // (IP SAN), never a bracketed non-name.
                     val ssl = factory.createSocket(
                         socket,
-                        host,
+                        bareHost,
                         port,
                         true,
                     ) as javax.net.ssl.SSLSocket
                     tls = ssl
                     val params = ssl.sslParameters
-                    params.serverNames =
+                    // Build 2191 (SA-4): no SNI for an IP
+                    // literal — server_name carries a
+                    // hostname only, and SNIHostName throws
+                    // on the v6 form. Endpoint identification
+                    // below is untouched, so a literal target
+                    // still needs a cert valid for that IP.
+                    params.serverNames = if (hostIsLiteral) {
+                        emptyList()
+                    } else {
                         listOf(javax.net.ssl.SNIHostName(host))
+                    }
                     params.endpointIdentificationAlgorithm = "HTTPS"
                     ssl.sslParameters = params
                     ssl.soTimeout = remaining().coerceAtLeast(1)
@@ -1949,22 +1994,32 @@ object XrayTester {
                     } finally {
                         handshakeWatchdog.cancel(false)
                     }
-                    // Build 2190 (S-1): a v6-literal target
-                    // host is bracketed in Host, and an
-                    // explicit port is appended; the common
-                    // hostname/default-port form is unchanged.
-                    val bareHost = host.removePrefix("[")
-                        .removeSuffix("]")
-                    val hostHeader = if (bareHost.contains(":")) {
-                        if (target.port > 0) {
-                            "[$bareHost]:${target.port}"
-                        } else {
-                            "[$bareHost]"
-                        }
-                    } else if (target.port > 0) {
-                        "$bareHost:${target.port}"
+                    // Build 2191 (SA-4): a v6-literal target
+                    // host is bracketed in Host. The port is
+                    // appended only when explicit and
+                    // non-default (an explicit :443 is the
+                    // default and stays off, as HTTP
+                    // requires) — and for a hostname target
+                    // with the IPv6 route off it is never
+                    // appended, so OFF is byte-identical
+                    // 2189 for hostname targets (2189 sent
+                    // the bare host; 2190 appended an
+                    // explicit port even with the route off).
+                    // A literal target always gets the
+                    // correct form: it could never reach
+                    // this line before 2191.
+                    val hostPort = if (target.port > 0 &&
+                        target.port != 443 &&
+                        (hostIsLiteral || ipv6Route)
+                    ) {
+                        ":${target.port}"
                     } else {
-                        bareHost
+                        ""
+                    }
+                    val hostHeader = if (bareHost.contains(":")) {
+                        "[$bareHost]$hostPort"
+                    } else {
+                        "$bareHost$hostPort"
                     }
                     val request = "GET $path HTTP/1.1\r\n" +
                         "Host: $hostHeader\r\n" +
@@ -2137,6 +2192,18 @@ object XrayTester {
      * endpoint cannot hand the fallback endpoint a fresh
      * slice of the reserve. The A phase is uncapped,
      * exactly as 2189.
+     *
+     * Build 2191 (SA-4): a validated literal [host] (v4
+     * dotted quad, or v6 with or without the URL brackets)
+     * is its own answer — returned as the one-element
+     * address list with no DoH query at all, whatever
+     * [ipv6Route] says: the target named the address
+     * explicitly, and querying a resolver for it can only
+     * false-fail (2190 asked name=::1&type=A). An invalid
+     * literal-looking host (zone id, leading-zero quad,
+     * unspecified v6) is not short-circuited; it falls
+     * through to the DoH path and fails dns there, never
+     * reaching the system resolver.
      */
     private fun resolveViaCoreDoh(
         host: String,
@@ -2144,6 +2211,16 @@ object XrayTester {
         ipv6Route: Boolean,
         remainingMs: () -> Int,
     ): List<String> {
+        // Build 2191 (SA-4): literal hosts short-circuit —
+        // validated literal in, address list out, no DoH
+        // query (see the doc above). The brackets URL.host
+        // keeps on a v6 literal come off first; the bare
+        // literal is what the fetch connects to.
+        val bareHost = host.removePrefix("[")
+            .removeSuffix("]")
+        if (isIpv4Literal(bareHost) || isIpv6Literal(bareHost)) {
+            return listOf(bareHost)
+        }
         val out = mutableListOf<String>()
         val queries = if (ipv6Route) {
             listOf("type=A", "type=AAAA")
@@ -2249,19 +2326,7 @@ object XrayTester {
                             if (answer.optInt("type") != 1) {
                                 continue
                             }
-                            val octets = data.split(".")
-                            if (octets.size == 4 &&
-                                octets.all { part ->
-                                    part.isNotEmpty() &&
-                                        part.all {
-                                            it in '0'..'9'
-                                        } &&
-                                        (part.length == 1 ||
-                                            !part.startsWith("0")) &&
-                                        (part.toIntOrNull()
-                                            ?: 256) <= 255
-                                }
-                            ) {
+                            if (isIpv4Literal(data)) {
                                 found.add(data)
                             }
                         }
@@ -2277,6 +2342,29 @@ object XrayTester {
             }
         }
         return out
+    }
+
+    /**
+     * Canonical IPv4-literal validation: a dotted quad of
+     * ASCII-digit octets, no leading zeros (an ambiguous
+     * form other parsers read as octal), each at most
+     * 255. The A-answer check since 2189; extracted in
+     * build 2191 (SA-4) so a literal target host is
+     * validated by exactly the same predicate as a DoH
+     * answer — one shape, no drift between the two.
+     * Anything else is dropped / not short-circuited,
+     * never resolved.
+     */
+    private fun isIpv4Literal(data: String): Boolean {
+        val octets = data.split(".")
+        return octets.size == 4 &&
+            octets.all { part ->
+                part.isNotEmpty() &&
+                    part.all { it in '0'..'9' } &&
+                    (part.length == 1 ||
+                        !part.startsWith("0")) &&
+                    (part.toIntOrNull() ?: 256) <= 255
+            }
     }
 
     /**

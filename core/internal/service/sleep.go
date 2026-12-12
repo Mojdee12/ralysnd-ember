@@ -51,7 +51,17 @@ type idleState struct {
 	inUse    int       // connections and tests using the controller
 	lastUsed time.Time // when inUse last changed
 	sleeping time.Time // when the engine fell asleep, zero while awake
-	stopped  bool      // the engine stopped; a late wake closes its controller
+	// sleepWakeGen counts sleep<->wake transitions (build
+	// 2191, R2191-1 round 11): bumped when the engine falls
+	// asleep (sleepIfIdle) and when a controller is
+	// installed (runController — first wake and every
+	// later wake). SleepingSince alone cannot name a
+	// sleep+wake pair between two status reads (null
+	// again, same server, phase/since/upstream unmoved),
+	// so the status carries this generation and the Lab
+	// judges it per probe. In-memory only.
+	sleepWakeGen uint64
+	stopped      bool // the engine stopped; a late wake closes its controller
 	// wakeErr is why the last wake failed, at wakeFailedAt, and its
 	// failure code after the internet check (failureCode); cleared by a
 	// successful wake.
@@ -89,6 +99,14 @@ func (e *proxyEngine) asleepSince() time.Time {
 	e.idle.mu.Lock()
 	defer e.idle.mu.Unlock()
 	return e.idle.sleeping
+}
+
+// sleepWakeGeneration reports the sleep<->wake transition
+// count (see idleState.sleepWakeGen).
+func (e *proxyEngine) sleepWakeGeneration() uint64 {
+	e.idle.mu.Lock()
+	defer e.idle.mu.Unlock()
+	return e.idle.sleepWakeGen
 }
 
 // wakeFailure reports why the last wake failed, when, and its failure
@@ -284,6 +302,7 @@ func (d *Daemon) sleepIfIdle(e *proxyEngine) bool {
 	var c *proxy.Controller
 	if e.controller != nil && e.idle.inUse == 0 && time.Since(e.idle.lastUsed) >= limit {
 		c, e.controller, e.idle.sleeping = e.controller, nil, time.Now()
+		e.idle.sleepWakeGen++
 	}
 	e.idle.mu.Unlock()
 	if c == nil {

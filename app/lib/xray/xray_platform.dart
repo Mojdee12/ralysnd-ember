@@ -113,6 +113,38 @@ class XrayState {
   /// leaves the claim until the shell re-arbitrates).
   final bool bridgeRunning;
 
+  /// Build 2191 (R2191-1 round 6): any network carries
+  /// the VPN transport, read fresh native-side in this
+  /// sample (ConnectivityManager, main process). The
+  /// Lab's external-disappearance leg judges it
+  /// against the run-start baseline: a borrowed TUN
+  /// session whose engine process is killed
+  /// (Psiphon/Lantern/UR/Bridge — onRevoke never runs
+  /// in a dead process, and the claim / published
+  /// snapshot outlive it) loses its transport at
+  /// once, where every Dart cache still reads
+  /// connected. False on a failed sample (the -1
+  /// sequences mark that shape; no leg judges it).
+  final bool vpnTransportUp;
+
+  /// Build 2191 (R2191-1 round 10): the VPN
+  /// transport's owner/session identity, read fresh
+  /// native-side in this sample (network handle /
+  /// owner uid / transport-info / link
+  /// properties — see ConnectWidget
+  /// .vpnTransportIdentity). '' when no VPN
+  /// transport is up, 'unreadable' when the native
+  /// read failed. The Lab baselines it at run start
+  /// and cancels per probe on any change: under a
+  /// borrowed foreign baseline the boolean alone
+  /// saturated, so a foreign-to-foreign swap (one
+  /// app's VPN dying, another tunnel rising between
+  /// probes) recorded verdicts across the egress
+  /// change. Compared in memory only — never
+  /// journaled or persisted (it can name another
+  /// app's uid and its tunnel's DNS/routes).
+  final String vpnTransportIdentity;
+
   /// Build 2110 (wg-start diagnosis, defect 2): a tunnel is
   /// still REGISTERED with the WG Tunnel backend — the
   /// merged [running] flag flips false before the backend
@@ -157,6 +189,8 @@ class XrayState {
     this.xrayUserStopSeq = 0,
     this.labUserStopSeq = 0,
     this.bridgeRunning = false,
+    this.vpnTransportUp = false,
+    this.vpnTransportIdentity = '',
     this.awgTunnelPresent = false,
     this.verified = false,
   });
@@ -188,6 +222,8 @@ class XrayState {
     xrayUserStopSeq: xrayUserStopSeq,
     labUserStopSeq: labUserStopSeq,
     bridgeRunning: bridgeRunning,
+    vpnTransportUp: vpnTransportUp,
+    vpnTransportIdentity: vpnTransportIdentity,
     awgTunnelPresent: awgTunnelPresent,
     verified: value,
   );
@@ -213,12 +249,108 @@ class XrayState {
 }
 
 class RealPathFetchResult {
-  const RealPathFetchResult({required this.ok, required this.ms, required this.bytes, required this.status, required this.error});
-  final bool ok; final int ms; final int bytes; final int status; final String error;
+  const RealPathFetchResult({
+    required this.ok,
+    required this.ms,
+    required this.bytes,
+    required this.status,
+    required this.error,
+  });
+  final bool ok;
+  final int ms;
+  final int bytes;
+  final int status;
+  final String error;
+}
+
+/// Build 2191 (R2191-1 round 7): one borrowed
+/// non-Mozilla engine's published snapshot as the
+/// native side reads it fresh from its state file —
+/// presence, session identity ([sinceMs]), snapshot
+/// age at read time ([ageMs], native clock against
+/// the native publishedAtMs; -1 = never published),
+/// and whether the engine's own process is alive.
+/// The Lab baselines the present engines at run
+/// start and judges each one per probe: the round-6
+/// OR booleans could not see a proxy-only underlay
+/// death behind another session's transport, nor
+/// one death behind a second presence.
+class LabEngineSnapshot {
+  final bool present;
+  final int sinceMs;
+  final int ageMs;
+  final bool processAlive;
+
+  /// Build 2191 (R2191-1 round 8): reconnect
+  /// identity beside [sinceMs] — connected/ready
+  /// now, the kill-switch hold, and the native
+  /// generation bumped on every connected/ready
+  /// transition. A hold is present (round 8
+  /// native leg); an internal reconnect flips
+  /// [connected] and bumps [connectGen] while
+  /// [sinceMs] stays the start stamp, so the
+  /// per-probe judge sees the egress change.
+  final bool connected;
+  final bool killSwitchHeld;
+  final int connectGen;
+
+  const LabEngineSnapshot({
+    required this.present,
+    required this.sinceMs,
+    required this.ageMs,
+    required this.processAlive,
+    this.connected = false,
+    this.killSwitchHeld = false,
+    this.connectGen = 0,
+  });
 }
 
 class XrayPlatform {
   static const _channel = MethodChannel('app/android');
+
+  /// Build 2191 (R2191-1 round 7): the own-process
+  /// engines' snapshots (psiphon / lantern / ur /
+  /// bridge), read fresh native-side. Round 9 adds
+  /// openvpn: it runs in the MAIN process, so its
+  /// snapshot is read directly from the service's
+  /// live state (present includes the kill-switch
+  /// hold) — always current while held, no publish
+  /// file or republish cadence to go stale.
+  /// Null when the read failed or any engine is
+  /// missing from the reply — the Lab judges that
+  /// unproven and aborts/cancels fail-closed, never
+  /// as "nothing borrowed".
+  static Future<Map<String, LabEngineSnapshot>?> labEngineSnapshots() async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>(
+        'labEngineSnapshots',
+      );
+      if (m == null) return null;
+      final out = <String, LabEngineSnapshot>{};
+      for (final engine in const [
+        'psiphon',
+        'lantern',
+        'ur',
+        'bridge',
+        'openvpn',
+      ]) {
+        final raw = m[engine];
+        if (raw is! Map) return null;
+        out[engine] = LabEngineSnapshot(
+          present: raw['present'] == true,
+          sinceMs: (raw['sinceMs'] as num?)?.toInt() ?? 0,
+          ageMs: (raw['ageMs'] as num?)?.toInt() ?? -1,
+          processAlive: raw['processAlive'] == true,
+          connected: raw['connected'] == true,
+          killSwitchHeld: raw['killSwitchHeld'] == true,
+          connectGen: (raw['connectGen'] as num?)?.toInt() ?? 0,
+        );
+      }
+      return out;
+    } catch (_) {
+      return null;
+    }
+  }
 
   /// The system file picker for one small text profile file
   /// (a WireGuard `.conf`): `{name, content}`, or null when the
@@ -575,6 +707,8 @@ class XrayPlatform {
       xrayUserStopSeq: (m['xrayUserStopSeq'] as num?)?.toInt() ?? -1,
       labUserStopSeq: (m['labUserStopSeq'] as num?)?.toInt() ?? -1,
       bridgeRunning: m['bridgeRunning'] as bool? ?? false,
+      vpnTransportUp: m['vpnTransportUp'] as bool? ?? false,
+      vpnTransportIdentity: m['vpnTransportIdentity'] as String? ?? '',
       awgTunnelPresent: m['awgTunnelPresent'] as bool? ?? false,
     );
   }
@@ -691,7 +825,9 @@ class XrayPlatform {
     required int timeoutMs,
     required int socksPort,
     String socksUser = '',
-    String socksPass = '', bool ipv6Route = false}) async {
+    String socksPass = '',
+    bool ipv6Route = false,
+  }) async {
     try {
       final m = await _channel.invokeMapMethod<String, dynamic>(
         'xrayRealPathFetch',

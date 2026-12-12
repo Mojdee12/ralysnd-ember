@@ -102,6 +102,140 @@ class MainActivity : FlutterActivity() {
     private var pendingSave: Result? = null
     private var pendingSaveContent: String = ""
 
+    /**
+     * Build 2191 (R2191-1 round 7): the borrowed
+     * non-Mozilla engines' published snapshots,
+     * read fresh from their state files, for the
+     * Lab's per-probe disappearance judge. The
+     * round-6 legs judged three OR booleans
+     * (active / on / transport): a proxy-only
+     * Psiphon underlay death hid behind the
+     * chain Xray TUN's transport and its Dart
+     * cache read connected until the snapshot
+     * stale-demoted at 120 s, and one death
+     * behind a second presence moved no boolean
+     * at all. Per engine, the Lab now baselines
+     * presence + sinceMs identity and judges
+     * each probe: gone, replaced (sinceMs
+     * moved), process dead, or snapshot age
+     * past the republish threshold (Psiphon /
+     * Lantern / UR republish every 30 s, Bridge
+     * every 10 s) cancels honestly. Age is
+     * computed here, native clock against the
+     * native publishedAtMs; -1 = no timestamp
+     * ever published (unproven). Process
+     * liveness is the own-app process list —
+     * a killed engine process is visible at
+     * the next probe, not at demotion.
+     */
+    private fun labEngineSnapshots(
+        context: android.content.Context,
+    ): Map<String, Map<String, Any>> {
+        val nowMs = System.currentTimeMillis()
+        val alive = try {
+            context.getSystemService(ActivityManager::class.java)
+                ?.runningAppProcesses
+                ?.map { it.processName }
+                ?.toSet()
+                ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+        fun snap(
+            process: String,
+            state: Map<String, Any?>,
+            readyKey: String,
+        ): Map<String, Any> {
+            val publishedAtMs =
+                (state["publishedAtMs"] as? Number)?.toLong() ?: 0L
+            return mapOf(
+                // Build 2191 (R2191-1 round 8): a
+                // kill-switch hold is present — it
+                // publishes running/connected/ready
+                // all false with killSwitchHeld=true
+                // and the transport up, so the old
+                // present leg never baselined a hold
+                // and the foreign-transport owner
+                // legs misjudged it (an Xray/AWG hold
+                // silently displaced, other holds
+                // journaled as another app's VPN).
+                // connected/ready + connectGen ride
+                // along as reconnect identity: an
+                // internal reconnect flips connected
+                // (and bumps the generation) while
+                // sinceMs stays the start stamp.
+                "present" to
+                    (state["running"] == true ||
+                        state[readyKey] == true ||
+                        state["killSwitchHeld"] == true),
+                "connected" to (state[readyKey] == true),
+                "killSwitchHeld" to
+                    (state["killSwitchHeld"] == true),
+                "connectGen" to
+                    ((state["connectGen"] as? Number)?.toLong() ?: 0L),
+                "sinceMs" to
+                    ((state["sinceMs"] as? Number)?.toLong() ?: 0L),
+                "ageMs" to
+                    if (publishedAtMs > 0L) nowMs - publishedAtMs
+                    else -1L,
+                "processAlive" to
+                    alive.contains(context.packageName + process),
+            )
+        }
+        return mapOf(
+            "psiphon" to snap(
+                ":psiphon",
+                PsiphonVpnService.publishedState(context),
+                "connected",
+            ),
+            "lantern" to snap(
+                ":lantern",
+                LanternStateStore.publishedState(context),
+                "connected",
+            ),
+            "ur" to snap(
+                ":urnetwork",
+                UrStateStore.publishedState(context),
+                "connected",
+            ),
+            "bridge" to snap(
+                ":bridge",
+                BridgeVpnService.publishedState(context),
+                "ready",
+            ),
+            // Build 2191 (R2191-1 round 9): OpenVPN
+            // joins the snapshot set. It runs in the
+            // MAIN process (no android:process), so
+            // the snapshot reads the service's live
+            // companion state directly — present
+            // includes the kill-switch hold (running
+            // and connected both false while held,
+            // transport up), and a direct read is
+            // always current while held: no publish
+            // file, no republish cadence, age 0 and
+            // processAlive true by construction (the
+            // reader IS that process). Up to round 8
+            // the hold was invisible to every Lab leg
+            // and the begin veto named it another
+            // app's VPN through the foreign test.
+            "openvpn" to mapOf(
+                "present" to
+                    (OpenVpnService.running ||
+                        OpenVpnService.killSwitchHeld),
+                "connected" to
+                    (OpenVpnService.running &&
+                        OpenVpnCore.phase == "connected"),
+                "killSwitchHeld" to
+                    OpenVpnService.killSwitchHeld,
+                "connectGen" to OpenVpnService.connectGen,
+                "sinceMs" to OpenVpnService.startedAtMs,
+                "ageMs" to 0L,
+                "processAlive" to true,
+            ),
+        )
+    }
+
+
     override fun onCreate(savedInstanceState: Bundle?) {
         // Build 2068: belt and braces — EmberApplication has
         // already installed the crash recorder by now (it runs
@@ -657,8 +791,30 @@ class MainActivity : FlutterActivity() {
                 // one that lands.
                 "setDpiLabRunning" -> {
                     val on = call.argument<Boolean>("on") ?: false
-                    ConnectWidget.setDpiLabRunning(this, on)
+                    // Build 2191 (R2191-1 round 3): a
+                    // heartbeat set only refreshes the
+                    // marker; the run-start set snapshots
+                    // the pre-marker Mozilla session for
+                    // CoreService's stand-down.
+                    val heartbeat =
+                        call.argument<Boolean>("heartbeat") ?: false
+                    ConnectWidget.setDpiLabRunning(this, on, heartbeat)
                     result.success(null)
+                }
+                "labEngineSnapshots" -> {
+                    // Build 2191 (R2191-1 round 7): the
+                    // borrowed non-Mozilla engines'
+                    // snapshot presence / identity / age /
+                    // process liveness, read fresh from
+                    // their published state files — the
+                    // Lab baselines them at run start and
+                    // judges disappearance per probe (a
+                    // proxy-only underlay death was
+                    // invisible for up to the 120 s
+                    // stale-demotion bound).
+                    result.success(
+                        labEngineSnapshots(this),
+                    )
                 }
                 "setSecureFlag" -> {
                     // Build 2095 (whole-app journey audit
@@ -799,7 +955,21 @@ class MainActivity : FlutterActivity() {
                                 pendingOn = null
                                 pendingOnStart = null
                             },
-                            start = { CoreService.turnOn(this) },
+                            // Build 2191 (R2191-1 round 2):
+                            // the one Dart-initiated turnOn
+                            // — Dart's Lab gate already
+                            // cancelled the run (user
+                            // action) or stood down
+                            // (automatic) before setOn, so
+                            // the native marker re-checks
+                            // in CoreService let it pass;
+                            // widget/QS starts do not.
+                            start = {
+                                CoreService.turnOn(
+                                    this,
+                                    dartInitiated = true,
+                                )
+                            },
                         )
                     }
                 }
@@ -822,6 +992,66 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
+                // Build 2191 (R2191-1 round 3): Mozilla's
+                // synchronously-set native on-state for
+                // the Lab run start — CoreService.on or
+                // the Go core's isOn(), both set inside
+                // turnOn itself, unlike the phase the
+                // supervisor goroutine flips later. On
+                // proven by either answers true; off is
+                // answered only when the isOn probe also
+                // succeeded — a probe failure with the
+                // service flag off is an error, so Dart
+                // fails closed instead of judging a
+                // session it never saw.
+                "mozillaOnState" -> {
+                    val probed = MobileRunning.probe { mobile.Mobile.isOn() }
+                    when {
+                        CoreService.on -> result.success(true)
+                        probed.isSuccess ->
+                            result.success(probed.getOrNull())
+                        else -> result.error(
+                            "core_init_failed",
+                            probed.exceptionOrNull()?.message
+                                ?: "the core did not start",
+                            null,
+                        )
+                    }
+                }
+                // Build 2191 (R2191-1 round 10):
+                // Mozilla's native session identity
+                // beside the on-state — on / on-since /
+                // connect generation (CoreService). The
+                // phase-only external state could not
+                // see a turnOff+turnOn flip-flop between
+                // Lab probes preserving running; the
+                // generation moves on every transition
+                // and executed reconnect. Same
+                // fail-closed shape as mozillaOnState:
+                // on proven by the service flag answers
+                // its identity, off only on a successful
+                // isOn probe, a probe failure is an
+                // error. Compared in memory only in
+                // Dart, never journaled.
+                "mozillaOnIdentity" -> {
+                    val probed = MobileRunning.probe { mobile.Mobile.isOn() }
+                    when {
+                        CoreService.on -> result.success(
+                            "true/${CoreService.onSinceMs}/" +
+                                "${CoreService.connectGen}",
+                        )
+                        probed.isSuccess -> result.success(
+                            "${probed.getOrNull()}/0/" +
+                                "${CoreService.connectGen}",
+                        )
+                        else -> result.error(
+                            "core_init_failed",
+                            probed.exceptionOrNull()?.message
+                                ?: "the core did not start",
+                            null,
+                        )
+                    }
+                }
                 "connectionMode" -> result.success(CoreService.connectionMode(this))
                 "showSpeed" -> result.success(CoreService.showSpeed(this))
                 "setShowSpeed" -> {
@@ -830,12 +1060,40 @@ class MainActivity : FlutterActivity() {
                 }
                 "setConnectionMode" -> {
                     val mode = call.argument<String>("mode") ?: CoreService.MODE_VPN
+                    val automatic =
+                        call.argument<Boolean>("automatic") == true
+                    // Build 2191 (R2191-3 round 4): an
+                    // automatic (first-run defaults) mode
+                    // change stands down at EXECUTION
+                    // while a Lab run is active — Dart
+                    // checked before its await, but a run
+                    // starting during the channel call
+                    // must not be cycled over, and this
+                    // handler is serialized on the
+                    // platform thread against the marker
+                    // set. No pref write, no reconnect:
+                    // Dart throws lab-stand-down and the
+                    // defaults retry on a later launch.
+                    // A user mode change is untouched
+                    // (Dart cancelled the run first).
+                    if (automatic &&
+                        ConnectWidget.dpiLabRunning(this)
+                    ) {
+                        result.error(
+                            "lab_stand_down",
+                            "a DPI Lab run is active",
+                            null,
+                        )
                     // A running proxy switched to the VPN needs the permission
                     // first; the app turns it off and on again to ask.
-                    if (CoreService.on && mode == CoreService.MODE_VPN && VpnService.prepare(this) != null) {
+                    } else if (CoreService.on && mode == CoreService.MODE_VPN && VpnService.prepare(this) != null) {
                         result.error("vpn_denied", "the VPN is not allowed yet", null)
                     } else {
-                        CoreService.setConnectionMode(this, mode)
+                        CoreService.setConnectionMode(
+                            this,
+                            mode,
+                            automatic,
+                        )
                         result.success(null)
                     }
                 }
@@ -1146,6 +1404,26 @@ class MainActivity : FlutterActivity() {
                         "bridgeRunning" to
                             (EngineClaim.owner(this) ==
                                 EngineClaim.BRIDGE),
+                        // Build 2191 (R2191-1 round 6):
+                        // fresh VPN-transport presence for
+                        // the Lab's external-disappearance
+                        // leg — a borrowed TUN session
+                        // whose engine process was killed
+                        // loses its transport immediately,
+                        // while its claim and published
+                        // snapshot (and every Dart cache
+                        // over them) still read connected.
+                        "vpnTransportUp" to
+                            ConnectWidget.vpnTransportUp(this),
+                        // Build 2191 (R2191-1 round 10):
+                        // the transport owner/session
+                        // identity beside the boolean — a
+                        // foreign-to-foreign swap under a
+                        // borrowed foreign baseline kept
+                        // the boolean up and moved no leg.
+                        // Compared in memory only in Dart.
+                        "vpnTransportIdentity" to
+                            ConnectWidget.vpnTransportIdentity(this),
                         // Build 2110 (wg-start diagnosis,
                         // defect 2): a tunnel is still
                         // registered with the WG Tunnel

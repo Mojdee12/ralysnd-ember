@@ -88,6 +88,9 @@ class ProxyInfo {
       transport = _str(j['transport']),
       startedAt = _time(j['started_at']),
       sleepingSince = _time(j['sleeping_since']),
+      sleepWakeGeneration = (j['sleep_wake_generation'] as num?)?.toInt() ?? 0,
+      sessionGeneration = (j['session_generation'] as num?)?.toInt() ?? 0,
+      poolSlotGeneration = (j['pool_slot_generation'] as num?)?.toInt() ?? 0,
       wakeError = _str(j['wake_error']),
       wakeErrorCode = _str(j['wake_error_code']),
       wakeFailedAt = _time(j['wake_failed_at']),
@@ -102,6 +105,43 @@ class ProxyInfo {
   final String transport;
   final DateTime? startedAt;
   final DateTime? sleepingSince;
+
+  /// Build 2191 (R2191-1 round 11): the core's
+  /// sleep<->wake transition count. A sleep+wake
+  /// pair between two Lab probes leaves
+  /// [sleepingSince] null again with phase/since/
+  /// upstream/exit unmoved (same server); this
+  /// generation is the leg that names the session
+  /// replacement in the Lab's Mozilla identity.
+  /// 0 from a core that predates the field.
+  final int sleepWakeGeneration;
+
+  /// Build 2191 (R2191-1 round 12): the core's
+  /// internal session-replacement count (Reconnect /
+  /// rebuild redial / pass-renewal swap inside the
+  /// live controller, same server). Phase/since/
+  /// upstream/exit hold across such a replacement in
+  /// proxy mode; this generation is the leg that
+  /// names it in the Lab's Mozilla identity.
+  /// 0 from a core that predates the field, and
+  /// while asleep (no controller).
+  final int sessionGeneration;
+
+  /// Build 2191 (R2191-1 rounds 13-14): the
+  /// core's pool-slot generation — slot
+  /// replacements INSIDE the managed session's
+  /// pool (a slot emptied by retire after the
+  /// affinity slot failed / was unhealthy, served
+  /// or not, a saturation fallback serve, a
+  /// replenished slot installing). [sessionGeneration]
+  /// names replacement of the pool; this names
+  /// replacement inside it, beside it in the Lab's
+  /// Mozilla identity. 0 from a core that predates
+  /// the field, while asleep, and for a non-pool
+  /// session; h1's fresh dial per tunnel is
+  /// deliberately not counted (named in the Lab
+  /// journal caveat instead).
+  final int poolSlotGeneration;
 
   /// The last failed attempt to connect to Mozilla, until one succeeds.
   final String wakeError;

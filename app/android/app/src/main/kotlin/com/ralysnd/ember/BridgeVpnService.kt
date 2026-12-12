@@ -8,6 +8,8 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.Process
 import android.util.Log
 import dalvik.system.DexClassLoader
@@ -89,6 +91,17 @@ class BridgeVpnService : VpnService() {
         const val EXTRA_EXCLUDE_PACKAGES = "exclude_packages"
         const val STATE_FILE = "bridge_state.json"
         const val STALE_SNAPSHOT_MS = 30_000L
+
+        /** Build 2191 (R2191-1 round 7): how often a
+         *  running (or kill-switch-held) session
+         *  republishes its snapshot unchanged — the
+         *  Psiphon/Lantern/UR republish shape Bridge
+         *  never had, so its snapshot age meant
+         *  "idle", not "process gone", and a live
+         *  hold aged out of its own snapshot in
+         *  30 s. A third of the stale bound: two
+         *  missed cycles still read fresh. */
+        private const val REPUBLISH_MS = 10_000L
 
         private const val NOTIFICATION_ID = 7
         private const val CHANNEL_ID = "ember_bridge"
@@ -199,6 +212,12 @@ class BridgeVpnService : VpnService() {
                     "stage" to "",
                     "error" to "",
                     "killSwitchHeld" to false,
+                    "connectGen" to 0L,
+                    // Build 2191 (R2191-1 round 7):
+                    // identity + age for the Lab's
+                    // per-probe snapshot judge.
+                    "sinceMs" to 0L,
+                    "publishedAtMs" to 0L,
                 )
             }
             return try {
@@ -243,6 +262,9 @@ class BridgeVpnService : VpnService() {
                     "stage" to json.optString("stage", ""),
                     "error" to json.optString("error", ""),
                     "killSwitchHeld" to (json.optBoolean("killSwitchHeld", false) && !stale),
+                    "connectGen" to json.optLong("connectGen", 0L),
+                    "sinceMs" to json.optLong("sinceMs", 0L),
+                    "publishedAtMs" to publishedAt,
                 )
             } catch (_: Exception) {
                 parsePublishedState(null)
@@ -406,6 +428,7 @@ class BridgeVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectWidget.noteLabRevokeStop(this)
         // The system tore the interface down; the held dup is
         // dead with it — close it and release the claim.
         try {
@@ -621,9 +644,48 @@ class BridgeVpnService : VpnService() {
 
     private val statePublishLock = Any()
 
+    // Build 2191 (R2191-1 round 7): the republication
+    // loop (Psiphon B10-1 shape). Armed by every publish
+    // while running or held; stops itself at the first
+    // firing that finds neither. The Handler lives in
+    // the :bridge process, so a dead process takes the
+    // loop with it — which is what makes the snapshot
+    // age a death discriminator for the Lab.
+    private val republishHandler = Handler(Looper.getMainLooper())
+
+    @Volatile
+    private var republishArmed = false
+
+    private val republishRunnable = object : Runnable {
+        override fun run() {
+            if (!running && !killSwitchHeld) {
+                republishArmed = false
+                return
+            }
+            publishState()
+            republishHandler.postDelayed(this, REPUBLISH_MS)
+        }
+    }
+
+    private fun armRepublish() {
+        if (republishArmed) return
+        republishArmed = true
+        republishHandler.postDelayed(republishRunnable, REPUBLISH_MS)
+    }
+
+    // Build 2191 (R2191-1 round 8): reconnect
+    // generation over ready transitions (the
+    // Psiphon/Lantern/UR connected shape).
+    private var connectGen = 0L
+    private var lastPublishedReady = false
+
     private fun publishState() {
         try {
             synchronized(statePublishLock) {
+                if (ready != lastPublishedReady) {
+                    connectGen++
+                    lastPublishedReady = ready
+                }
                 val json = JSONObject()
                     .put("running", running)
                     .put("ready", ready)
@@ -636,9 +698,11 @@ class BridgeVpnService : VpnService() {
                     .put("stage", stage)
                     .put("error", error)
                     .put("killSwitchHeld", killSwitchHeld)
+                    .put("connectGen", connectGen)
                     .put("publishedAtMs", System.currentTimeMillis())
                 AtomicFile.writeText(File(filesDir, STATE_FILE), json.toString())
             }
+            if (running || killSwitchHeld) armRepublish()
         } catch (_: Throwable) {
             // Best-effort: the previous snapshot stays in place.
         }

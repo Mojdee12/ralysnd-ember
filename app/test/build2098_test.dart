@@ -144,9 +144,8 @@ void main() {
       expect(build('<r 2><b 0x8580>').bytes.length, 4);
       final t = build('<t>');
       expect(t.bytes.length, 8);
-      final secs = ByteData.sublistView(
-        Uint8List.fromList(t.bytes),
-      ).getUint64(0, Endian.big);
+      final secs = ByteData.sublistView(Uint8List.fromList(t.bytes))
+          .getUint64(0, Endian.big);
       final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
       expect((secs - now).abs(), lessThan(5));
       expect(build('<c>').bytes.length, 8);
@@ -220,9 +219,7 @@ Endpoint = 188.114.96.125:2408
         ..awgJc = ''
         ..awgI1 = '';
       // Responder identity: private = bytes 200..231.
-      final respPriv = Uint8List.fromList(
-        List.generate(32, (i) => 200 + i),
-      );
+      final respPriv = Uint8List.fromList(List.generate(32, (i) => 200 + i));
       final respPub = x25519Public(respPriv);
       profile.peerPublicKey = base64Encode(respPub);
 
@@ -258,15 +255,11 @@ Endpoint = 188.114.96.125:2408
       hash = h([...hash, ...Uint8List.sublistView(packet, 88, 116)]);
 
       // Build the response.
-      final respEphPriv = Uint8List.fromList(
-        List.generate(32, (i) => 77 + i),
-      );
+      final respEphPriv = Uint8List.fromList(List.generate(32, (i) => 77 + i));
       final respEphPub = x25519Public(respEphPriv);
       const receiverIndex = 424242;
-      final senderIndex = ByteData.sublistView(packet).getUint32(
-        4,
-        Endian.little,
-      );
+      final senderIndex = ByteData.sublistView(packet)
+          .getUint32(4, Endian.little);
       hash = h([...hash, ...respEphPub]);
       chain = _kdf1(chain, respEphPub);
       chain = _kdf1(chain, x25519(respEphPriv, ephPub));
@@ -281,10 +274,7 @@ Endpoint = 188.114.96.125:2408
       rbd.setUint32(8, senderIndex, Endian.little);
       response.setRange(12, 44, respEphPub);
       response.setRange(44, 60, encEmpty);
-      final macKey = blake2s256([
-        ...utf8.encode('mac1----'),
-        ...initiatorPub,
-      ]);
+      final macKey = blake2s256([...utf8.encode('mac1----'), ...initiatorPub]);
       response.setRange(
         60,
         76,
@@ -408,21 +398,29 @@ Endpoint = 188.114.96.125:2408
         '',
       );
       expect(
-        sanitizeImportedProfile(mk(Protocol.shadowsocks, 'reality'))
-            .security,
+        sanitizeImportedProfile(mk(Protocol.shadowsocks, 'reality')).security,
         '',
       );
       expect(sanitizeImportedProfile(mk(Protocol.socks, 'tls')).security, '');
-      expect(sanitizeImportedProfile(mk(Protocol.http, 'reality')).security, '');
+      expect(
+        sanitizeImportedProfile(mk(Protocol.http, 'reality')).security,
+        '',
+      );
     });
 
     test('protocols that can carry it keep their security', () {
-      expect(sanitizeImportedProfile(mk(Protocol.vless, 'tls')).security, 'tls');
+      expect(
+        sanitizeImportedProfile(mk(Protocol.vless, 'tls')).security,
+        'tls',
+      );
       expect(
         sanitizeImportedProfile(mk(Protocol.vless, 'reality')).security,
         'reality',
       );
-      expect(sanitizeImportedProfile(mk(Protocol.trojan, 'tls')).security, 'tls');
+      expect(
+        sanitizeImportedProfile(mk(Protocol.trojan, 'tls')).security,
+        'tls',
+      );
     });
   });
 
@@ -476,288 +474,292 @@ proxies:
     });
   });
 
-group('store protections (M11/M12/M13)', () {
-  late Directory tmp;
+  group('store protections (M11/M12/M13)', () {
+    late Directory tmp;
 
-  setUp(() async {
-    tmp = await Directory.systemTemp.createTemp('ember2098');
-    // Build 2125 note: load() now starts the geo install
-    // without awaiting it (A25-22), so a background writer
-    // can still be landing files when a test ends; the
-    // delete retries briefly instead of failing the test
-    // on the race.
-    addTearDown(() async {
-      for (var i = 0; i < 20; i++) {
-        try {
-          await tmp.delete(recursive: true);
-          return;
-        } catch (_) {
-          await Future<void>.delayed(const Duration(milliseconds: 100));
+    setUp(() async {
+      tmp = await Directory.systemTemp.createTemp('ember2098');
+      // Build 2125 note: load() now starts the geo install
+      // without awaiting it (A25-22), so a background writer
+      // can still be landing files when a test ends; the
+      // delete retries briefly instead of failing the test
+      // on the race.
+      addTearDown(() async {
+        for (var i = 0; i < 20; i++) {
+          try {
+            await tmp.delete(recursive: true);
+            return;
+          } catch (_) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+          }
         }
-      }
+      });
+      _mockAndroidChannel({'dataDir': (_) => '${tmp.path}/core'});
     });
-    _mockAndroidChannel({'dataDir': (_) => '${tmp.path}/core'});
-  });
 
-  Future<File> seedStore(String text) async {
-    final f = File('${tmp.path}/xray/state.json');
-    await f.parent.create(recursive: true);
-    await f.writeAsString(text);
-    return f;
-  }
-
-  test('M11: export refuses while the store is a newer build\u2019s', () async {
-    await seedStore('{"schemaVersion":2,"profiles":[]}');
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    expect(await c.exportBackup(), isNull);
-  });
-
-  test('M13: a foreign document is protected, never overwritten', () async {
-    final f = await seedStore('{"otherAppSettings":{"x":1}}');
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    expect(c.profiles, isEmpty);
-    expect(c.storeError, isNotNull);
-    await c.addProfile(
-      Profile(id: 'new', protocol: Protocol.vless, address: '203.0.113.1'),
-    );
-    final after = await f.readAsString();
-    expect(after, contains('otherAppSettings'));
-  });
-
-  test('M13: a wrong-shaped core payload is protected too', () async {
-    final f = await seedStore('{"profiles":"garbage","settings":42}');
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    expect(c.storeError, isNotNull);
-    await c.addProfile(
-      Profile(id: 'new', protocol: Protocol.vless, address: '203.0.113.1'),
-    );
-    final after = await f.readAsString();
-    expect(after, contains('garbage'));
-  });
-
-  test('M13: a near-empty but genuine document still saves', () async {
-    final f = await seedStore('{"schemaVersion":1}');
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    await c.addProfile(
-      Profile(id: 'kept', protocol: Protocol.vless, address: '203.0.113.1'),
-    );
-    final after = await f.readAsString();
-    expect(after, contains('kept'));
-  });
-
-  test('F-A4: a newer-build store keeps its guidance when misshapen', () async {
-    await seedStore('{"schemaVersion":2,"profiles":"garbage","settings":42}');
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    expect(c.storeError, isNotNull);
-    expect(c.storeError, contains('newer'));
-    expect(c.storeError, isNot(contains('expected format')));
-  });
-
-  test('F-A1: a mixed paste still imports its Clash block', () async {
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    // One valid link line (which breaks the YAML document
-    // as a whole) plus a Clash block. The whole-paste Clash
-    // probe yields nothing; the leftover block alone is a
-    // valid Clash document and must still import. The
-    // entries are flow-style single lines — the shape that
-    // survives the per-line trim of the detailed link parse
-    // into the leftover set.
-    final res = await c.importLinksAsync(
-      'vless://11111111-1111-1111-1111-111111111111@h.example:443#link-node\n'
-      'proxies:\n'
-      '  - {name: clash-node, type: ss, server: 198.51.100.7, port: 8388, '
-      'cipher: aes-256-gcm, password: <redacted>}',
-    );
-    expect(res.added, 2);
-    expect(c.profiles.any((p) => p.address == '198.51.100.7'), isTrue);
-    expect(c.profiles.any((p) => p.address == 'h.example'), isTrue);
-    // The import's store save lands asynchronously (long-
-    // standing behaviour); wait for it so the group
-    // teardown's directory delete does not race the write.
-    final storeFile = File('${tmp.path}/xray/state.json');
-    for (var i = 0; i < 50 && !await storeFile.exists(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
+    Future<File> seedStore(String text) async {
+      final f = File('${tmp.path}/xray/state.json');
+      await f.parent.create(recursive: true);
+      await f.writeAsString(text);
+      return f;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-  });
 
-  test('I2-A2: a block-style Clash block imports from a mixed paste',
+    test(
+      'M11: export refuses while the store is a newer build\u2019s',
       () async {
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    // The common panel shape: entries as indented blocks.
-    // The per-line trim of the detailed link parse used to
-    // destroy the indentation before the leftover document
-    // parse ever saw it, so only flow-style entries (the
-    // F-A1 shape above) survived a mixed paste.
-    final res = await c.importLinksAsync(
-      'vless://11111111-1111-1111-1111-111111111111@h.example:443#link-node\n'
-      'proxies:\n'
-      '  - name: clash-a\n'
-      '    type: vmess\n'
-      '    server: 198.51.100.9\n'
-      '    port: 443\n'
-      '    uuid: 11111111-2222-3333-4444-555555555555\n'
-      '    alterId: 0\n'
-      '    cipher: auto\n'
-      '    udp: true\n'
-      '  - name: clash-b\n'
-      '    type: trojan\n'
-      '    server: 198.51.100.10\n'
-      '    port: 443\n'
-      '    password: pw-b',
+        await seedStore('{"schemaVersion":2,"profiles":[]}');
+        final c = XrayController();
+        addTearDown(c.dispose);
+        await c.load();
+        expect(await c.exportBackup(), isNull);
+      },
     );
-    expect(res.added, 3, reason: '${res.errors}');
-    expect(c.profiles.any((p) => p.address == '198.51.100.9'), isTrue);
-    expect(c.profiles.any((p) => p.address == '198.51.100.10'), isTrue);
-    // I2-A4: the entries' field-only lines (udp: true)
-    // belong to the document — they are not "unread".
-    expect(
-      res.errors.where((e) => e.contains('could not be read')),
-      isEmpty,
+
+    test('M13: a foreign document is protected, never overwritten', () async {
+      final f = await seedStore('{"otherAppSettings":{"x":1}}');
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      expect(c.profiles, isEmpty);
+      expect(c.storeError, isNotNull);
+      await c.addProfile(
+        Profile(id: 'new', protocol: Protocol.vless, address: '203.0.113.1'),
+      );
+      final after = await f.readAsString();
+      expect(after, contains('otherAppSettings'));
+    });
+
+    test('M13: a wrong-shaped core payload is protected too', () async {
+      final f = await seedStore('{"profiles":"garbage","settings":42}');
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      expect(c.storeError, isNotNull);
+      await c.addProfile(
+        Profile(id: 'new', protocol: Protocol.vless, address: '203.0.113.1'),
+      );
+      final after = await f.readAsString();
+      expect(after, contains('garbage'));
+    });
+
+    test('M13: a near-empty but genuine document still saves', () async {
+      final f = await seedStore('{"schemaVersion":1}');
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      await c.addProfile(
+        Profile(id: 'kept', protocol: Protocol.vless, address: '203.0.113.1'),
+      );
+      final after = await f.readAsString();
+      expect(after, contains('kept'));
+    });
+
+    test(
+      'F-A4: a newer-build store keeps its guidance when misshapen',
+      () async {
+        await seedStore(
+          '{"schemaVersion":2,"profiles":"garbage","settings":42}',
+        );
+        final c = XrayController();
+        addTearDown(c.dispose);
+        await c.load();
+        expect(c.storeError, isNotNull);
+        expect(c.storeError, contains('newer'));
+        expect(c.storeError, isNot(contains('expected format')));
+      },
     );
-    final storeFile = File('${tmp.path}/xray/state.json');
-    for (var i = 0; i < 50 && !await storeFile.exists(); i++) {
-      await Future<void>.delayed(const Duration(milliseconds: 20));
-    }
-    await Future<void>.delayed(const Duration(milliseconds: 100));
-  });
 
-  test('M12: a 1e999 numeric field degrades instead of dropping', () async {
-    await seedStore(
-      '{"schemaVersion":1,"profiles":[{"id":"p1","protocol":"wireguard",'
-      '"address":"203.0.113.9","mtu":1e999}],"subscriptions":[],'
-      '"settings":{}}',
-    );
-    final c = XrayController();
-    addTearDown(c.dispose);
-    await c.load();
-    expect(c.profiles.map((p) => p.id), ['p1']);
-    expect(c.profiles.single.mtu, 1420);
-  });
-});
-
-group('verification iteration 1 — Aether F4', () {
-  test('disconnect re-tears-down a TUN that rises late', () async {
-    // The platform script: the TUN reports up, and only the
-    // SECOND setTun(off) actually drops it — a connect in
-    // its bring-up raised it after the disconnect's first
-    // teardown was processed. The M6 ownership gate refuses
-    // the connect's own teardown by then, so the disconnect
-    // (the claim owner) must re-issue it while polling.
-    var tunUp = true;
-    var offCalls = 0;
-    _mockAndroidChannel({
-      'xrayState': (_) => {
-        'running': tunUp,
-        'name': 'WARP',
-        'sinceMs': 0,
-        'up': 0,
-        'down': 0,
-      },
-      'aetherState': (_) => {'running': false},
-      'socksTunSetOn': (call) {
-        final args = call.arguments as Map;
-        if (args['on'] == false) {
-          offCalls++;
-          if (offCalls >= 2) tunUp = false;
-        }
-        return null;
-      },
-      'aetherStop': (_) => null,
+    test('F-A1: a mixed paste still imports its Clash block', () async {
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      // One valid link line (which breaks the YAML document
+      // as a whole) plus a Clash block. The whole-paste Clash
+      // probe yields nothing; the leftover block alone is a
+      // valid Clash document and must still import. The
+      // entries are flow-style single lines — the shape that
+      // survives the per-line trim of the detailed link parse
+      // into the leftover set.
+      final res = await c.importLinksAsync(
+        'vless://11111111-1111-1111-1111-111111111111@h.example:443#link-node\n'
+        'proxies:\n'
+        '  - {name: clash-node, type: ss, server: 198.51.100.7, port: 8388, '
+        'cipher: aes-256-gcm, password: <redacted>}',
+      );
+      expect(res.added, 2);
+      expect(c.profiles.any((p) => p.address == '198.51.100.7'), isTrue);
+      expect(c.profiles.any((p) => p.address == 'h.example'), isTrue);
+      // The import's store save lands asynchronously (long-
+      // standing behaviour); wait for it so the group
+      // teardown's directory delete does not race the write.
+      final storeFile = File('${tmp.path}/xray/state.json');
+      for (var i = 0; i < 50 && !await storeFile.exists(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     });
-    final c = AetherController('cfwarp');
-    addTearDown(c.dispose);
-    final sw = Stopwatch()..start();
-    await c.disconnect();
-    expect(offCalls, greaterThanOrEqualTo(2));
-    expect(c.tunRunning, isFalse);
-    expect(sw.elapsed, lessThan(const Duration(seconds: 9)));
-  });
 
-  test('disconnect leaves a foreign TUN alone (iteration 2)', () async {
-    // The TUN is shared: an Xray session's TUN (resumed
-    // from its notification, say) is not this disconnect's
-    // to drop, and its presence must not keep the poll
-    // alive either. The engine is down and the TUN carries
-    // a profile's name, so the disconnect finishes after
-    // its entry teardown and one poll.
-    var offCalls = 0;
-    _mockAndroidChannel({
-      'xrayState': (_) => {
-        'running': true,
-        'name': 'some-profile',
-        'sinceMs': 0,
-        'up': 0,
-        'down': 0,
-      },
-      'aetherState': (_) => {'running': false},
-      'socksTunSetOn': (call) {
-        final args = call.arguments as Map;
-        if (args['on'] == false) offCalls++;
-        return null;
-      },
-      'aetherStop': (_) => null,
+    test('I2-A2: a block-style Clash block imports from a mixed paste', () async {
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      // The common panel shape: entries as indented blocks.
+      // The per-line trim of the detailed link parse used to
+      // destroy the indentation before the leftover document
+      // parse ever saw it, so only flow-style entries (the
+      // F-A1 shape above) survived a mixed paste.
+      final res = await c.importLinksAsync(
+        'vless://11111111-1111-1111-1111-111111111111@h.example:443#link-node\n'
+        'proxies:\n'
+        '  - name: clash-a\n'
+        '    type: vmess\n'
+        '    server: 198.51.100.9\n'
+        '    port: 443\n'
+        '    uuid: 11111111-2222-3333-4444-555555555555\n'
+        '    alterId: 0\n'
+        '    cipher: auto\n'
+        '    udp: true\n'
+        '  - name: clash-b\n'
+        '    type: trojan\n'
+        '    server: 198.51.100.10\n'
+        '    port: 443\n'
+        '    password: pw-b',
+      );
+      expect(res.added, 3, reason: '${res.errors}');
+      expect(c.profiles.any((p) => p.address == '198.51.100.9'), isTrue);
+      expect(c.profiles.any((p) => p.address == '198.51.100.10'), isTrue);
+      // I2-A4: the entries' field-only lines (udp: true)
+      // belong to the document — they are not "unread".
+      expect(res.errors.where((e) => e.contains('could not be read')), isEmpty);
+      final storeFile = File('${tmp.path}/xray/state.json');
+      for (var i = 0; i < 50 && !await storeFile.exists(); i++) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 100));
     });
-    final c = AetherController('cfwarp');
-    addTearDown(c.dispose);
-    final sw = Stopwatch()..start();
-    await c.disconnect();
-    expect(offCalls, 1);
-    expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
-  });
 
-  test('the poller stops when its claim is stolen (iteration 2)', () {
-    final src = File('lib/aether/aether_controller.dart').readAsStringSync();
-    final dc = src.indexOf('Future<void> disconnect()');
-    expect(dc, greaterThan(0));
-    final body = src.substring(dc, dc + 4500);
-    expect(body, contains('if (!identical(_busyToken, busyToken)) return;'));
-    expect(body, contains('tunName == displayName'));
-  });
-});
-
-group('M9 — a busy picker is a benign no-op', () {
-  test('XrayPlatform.pickTextFile returns null on busy', () async {
-    _mockAndroidChannel({
-      'pickTextFile': (_) =>
-          throw PlatformException(code: 'busy', message: 'busy'),
+    test('M12: a 1e999 numeric field degrades instead of dropping', () async {
+      await seedStore(
+        '{"schemaVersion":1,"profiles":[{"id":"p1","protocol":"wireguard",'
+        '"address":"203.0.113.9","mtu":1e999}],"subscriptions":[],'
+        '"settings":{}}',
+      );
+      final c = XrayController();
+      addTearDown(c.dispose);
+      await c.load();
+      expect(c.profiles.map((p) => p.id), ['p1']);
+      expect(c.profiles.single.mtu, 1420);
     });
-    expect(await XrayPlatform.pickTextFile(), isNull);
   });
 
-  test('XrayPlatform.saveTextFile returns null on busy', () async {
-    // Verification V-5: busy is not a cancel — null tells
-    // the caller to report nothing (the first save is still
-    // open and will report for itself).
-    _mockAndroidChannel({
-      'saveTextFile': (_) =>
-          throw PlatformException(code: 'busy', message: 'busy'),
+  group('verification iteration 1 — Aether F4', () {
+    test('disconnect re-tears-down a TUN that rises late', () async {
+      // The platform script: the TUN reports up, and only the
+      // SECOND setTun(off) actually drops it — a connect in
+      // its bring-up raised it after the disconnect's first
+      // teardown was processed. The M6 ownership gate refuses
+      // the connect's own teardown by then, so the disconnect
+      // (the claim owner) must re-issue it while polling.
+      var tunUp = true;
+      var offCalls = 0;
+      _mockAndroidChannel({
+        'xrayState': (_) => {
+          'running': tunUp,
+          'name': 'WARP',
+          'sinceMs': 0,
+          'up': 0,
+          'down': 0,
+        },
+        'aetherState': (_) => {'running': false},
+        'socksTunSetOn': (call) {
+          final args = call.arguments as Map;
+          if (args['on'] == false) {
+            offCalls++;
+            if (offCalls >= 2) tunUp = false;
+          }
+          return null;
+        },
+        'aetherStop': (_) => null,
+      });
+      final c = AetherController('cfwarp');
+      addTearDown(c.dispose);
+      final sw = Stopwatch()..start();
+      await c.disconnect();
+      expect(offCalls, greaterThanOrEqualTo(2));
+      expect(c.tunRunning, isFalse);
+      expect(sw.elapsed, lessThan(const Duration(seconds: 9)));
     });
-    expect(await XrayPlatform.saveTextFile('a.txt', 'x'), isNull);
+
+    test('disconnect leaves a foreign TUN alone (iteration 2)', () async {
+      // The TUN is shared: an Xray session's TUN (resumed
+      // from its notification, say) is not this disconnect's
+      // to drop, and its presence must not keep the poll
+      // alive either. The engine is down and the TUN carries
+      // a profile's name, so the disconnect finishes after
+      // its entry teardown and one poll.
+      var offCalls = 0;
+      _mockAndroidChannel({
+        'xrayState': (_) => {
+          'running': true,
+          'name': 'some-profile',
+          'sinceMs': 0,
+          'up': 0,
+          'down': 0,
+        },
+        'aetherState': (_) => {'running': false},
+        'socksTunSetOn': (call) {
+          final args = call.arguments as Map;
+          if (args['on'] == false) offCalls++;
+          return null;
+        },
+        'aetherStop': (_) => null,
+      });
+      final c = AetherController('cfwarp');
+      addTearDown(c.dispose);
+      final sw = Stopwatch()..start();
+      await c.disconnect();
+      expect(offCalls, 1);
+      expect(sw.elapsed, lessThan(const Duration(seconds: 3)));
+    });
+
+    test('the poller stops when its claim is stolen (iteration 2)', () {
+      final src = File('lib/aether/aether_controller.dart').readAsStringSync();
+      final dc = src.indexOf('Future<void> disconnect()');
+      expect(dc, greaterThan(0));
+      final body = src.substring(dc, dc + 4500);
+      expect(body, contains('if (!identical(_busyToken, busyToken)) return;'));
+      expect(body, contains('tunName == displayName'));
+    });
   });
 
-  test('OpenVpnPlatform.pickFile returns null on busy', () async {
-    _mockAndroidChannel({
-      'openVpnPickFile': (_) =>
-          throw PlatformException(code: 'busy', message: 'busy'),
+  group('M9 — a busy picker is a benign no-op', () {
+    test('XrayPlatform.pickTextFile returns null on busy', () async {
+      _mockAndroidChannel({
+        'pickTextFile': (_) =>
+            throw PlatformException(code: 'busy', message: 'busy'),
+      });
+      expect(await XrayPlatform.pickTextFile(), isNull);
     });
-    expect(await OpenVpnPlatform.pickFile(), isNull);
+
+    test('XrayPlatform.saveTextFile returns null on busy', () async {
+      // Verification V-5: busy is not a cancel — null tells
+      // the caller to report nothing (the first save is still
+      // open and will report for itself).
+      _mockAndroidChannel({
+        'saveTextFile': (_) =>
+            throw PlatformException(code: 'busy', message: 'busy'),
+      });
+      expect(await XrayPlatform.saveTextFile('a.txt', 'x'), isNull);
+    });
+
+    test('OpenVpnPlatform.pickFile returns null on busy', () async {
+      _mockAndroidChannel({
+        'openVpnPickFile': (_) =>
+            throw PlatformException(code: 'busy', message: 'busy'),
+      });
+      expect(await OpenVpnPlatform.pickFile(), isNull);
+    });
   });
-});
   group('updater — Item C, U-A, U-B, L30', () {
     late Directory tmp;
     setUp(() async {
@@ -807,21 +809,23 @@ group('M9 — a busy picker is a benign no-op', () {
       expect(u2.state, EmberUpdateState.available);
     });
 
-    test('U-B: an unusable payload errors WITHOUT stamping the throttle',
-        () async {
-      var calls = 0;
-      final u = await mkUpdater(
-        fetcher: (_) async {
-          calls++;
-          return '{"message":"API rate limit exceeded"}';
-        },
-      );
-      await u.check(manual: true);
-      expect(u.state, EmberUpdateState.error);
-      expect(u.settings.lastEmberUpdateCheckMs, 0);
-      await u.check(manual: true);
-      expect(calls, 2, reason: 'no stamp -> the retry really retries');
-    });
+    test(
+      'U-B: an unusable payload errors WITHOUT stamping the throttle',
+      () async {
+        var calls = 0;
+        final u = await mkUpdater(
+          fetcher: (_) async {
+            calls++;
+            return '{"message":"API rate limit exceeded"}';
+          },
+        );
+        await u.check(manual: true);
+        expect(u.state, EmberUpdateState.error);
+        expect(u.settings.lastEmberUpdateCheckMs, 0);
+        await u.check(manual: true);
+        expect(calls, 2, reason: 'no stamp -> the retry really retries');
+      },
+    );
 
     test('U-B contrast: a usable payload DOES stamp', () async {
       final u = await mkUpdater(
@@ -832,30 +836,34 @@ group('M9 — a busy picker is a benign no-op', () {
       expect(u.settings.lastEmberUpdateCheckMs, greaterThan(0));
     });
 
-    test('U-A: proxy first while a session is up, direct as fallback',
-        () async {
-      final attempts = <bool>[];
-      final u = await mkUpdater(
-        clientFactory: () {
-          final viaProxy = attempts.length == 0;
-          attempts.add(false);
-          return _FakeHttpClient(
-            onProxySet: () => attempts[attempts.length - 1] = true,
-            handler: viaProxy
-                ? () => throw const SocketException('proxy down')
-                : () async => _FakeResponse.ok(
-                    utf8.encode(jsonEncode(releaseJson('v2099'))),
-                  ),
-          );
-        },
-      );
-      u.localProxyResolver = () => '127.0.0.1:9999';
-      u.packageBuild = 2098;
-      await u.check(manual: true);
-      expect(u.state, EmberUpdateState.available);
-      expect(attempts, [true, false],
-          reason: 'first attempt proxied, second direct');
-    });
+    test(
+      'U-A: proxy first while a session is up, direct as fallback',
+      () async {
+        final attempts = <bool>[];
+        final u = await mkUpdater(
+          clientFactory: () {
+            final viaProxy = attempts.length == 0;
+            attempts.add(false);
+            return _FakeHttpClient(
+              onProxySet: () => attempts[attempts.length - 1] = true,
+              handler: viaProxy
+                  ? () => throw const SocketException('proxy down')
+                  : () async => _FakeResponse.ok(
+                      utf8.encode(jsonEncode(releaseJson('v2099'))),
+                    ),
+            );
+          },
+        );
+        u.localProxyResolver = () => '127.0.0.1:9999';
+        u.packageBuild = 2098;
+        await u.check(manual: true);
+        expect(u.state, EmberUpdateState.available);
+        expect(attempts, [
+          true,
+          false,
+        ], reason: 'first attempt proxied, second direct');
+      },
+    );
 
     test('U-A: a working proxy means direct is never tried', () async {
       var clients = 0;
@@ -863,9 +871,8 @@ group('M9 — a busy picker is a benign no-op', () {
         clientFactory: () {
           clients++;
           return _FakeHttpClient(
-            handler: () async => _FakeResponse.ok(
-              utf8.encode(jsonEncode(releaseJson('v2099'))),
-            ),
+            handler: () async =>
+                _FakeResponse.ok(utf8.encode(jsonEncode(releaseJson('v2099')))),
           );
         },
       );
@@ -879,9 +886,8 @@ group('M9 — a busy picker is a benign no-op', () {
     test('L30: a feed that connects then goes silent fails fast', () async {
       final u = await mkUpdater(
         stall: const Duration(milliseconds: 300),
-        clientFactory: () => _FakeHttpClient(
-          handler: () async => _FakeResponse.silent(),
-        ),
+        clientFactory: () =>
+            _FakeHttpClient(handler: () async => _FakeResponse.silent()),
       );
       final sw = Stopwatch()..start();
       await u.check(manual: true);
@@ -889,14 +895,17 @@ group('M9 — a busy picker is a benign no-op', () {
       expect(sw.elapsed, lessThan(const Duration(seconds: 5)));
     });
 
-    test('V-4: the download stall bound is longer than the feed bound', () async {
-      // A >30 s byte gap mid-download (handover, tunnel
-      // reconnect) must not discard a ~148 MB transfer that
-      // has no resume; the feed keeps the tight bound.
-      final u = await mkUpdater();
-      expect(u.stallTimeout, const Duration(seconds: 30));
-      expect(u.downloadStallTimeout, const Duration(seconds: 90));
-    });
+    test(
+      'V-4: the download stall bound is longer than the feed bound',
+      () async {
+        // A >30 s byte gap mid-download (handover, tunnel
+        // reconnect) must not discard a ~148 MB transfer that
+        // has no resume; the feed keeps the tight bound.
+        final u = await mkUpdater();
+        expect(u.stallTimeout, const Duration(seconds: 30));
+        expect(u.downloadStallTimeout, const Duration(seconds: 90));
+      },
+    );
   });
 
   group('Item B + scanner pages', () {
@@ -1063,7 +1072,9 @@ group('M9 — a busy picker is a benign no-op', () {
       expect(bootstrap, contains('_startingDonor = true;'));
       expect(bootstrap, contains('_startingDonor = false;'));
       final shell = read('lib/ui/ember/ember_shell.dart');
-      final start = shell.indexOf('Future<void> _stopMozilla({String? cascadeFrom})');
+      final start = shell.indexOf(
+        'Future<void> _stopMozilla({String? cascadeFrom})',
+      );
       expect(start, greaterThan(0));
       final body = shell.substring(start, shell.indexOf('\n  }', start));
       expect(body, contains('_bootstrap.cancelFromCascade(cascadeFrom);'));
@@ -1074,9 +1085,7 @@ group('M9 — a busy picker is a benign no-op', () {
       // The genuine stop paths keep their direct cancel():
       // the chip switch and the mode-0 disconnect.
       expect(shell, contains('if (m != 0) _bootstrap.cancel();'));
-      final dm = shell.indexOf(
-        'Future<void> _disconnectMode(int m, {bool automatic = false})',
-      );
+      final dm = shell.indexOf('Future<bool> _disconnectMode(');
       final dmBody = shell.substring(dm, shell.indexOf('case 1:', dm));
       expect(dmBody, contains('_bootstrap.cancel();'));
     });
@@ -1093,13 +1102,15 @@ group('M9 — a busy picker is a benign no-op', () {
       final xray = read('lib/xray/xray_controller.dart');
       final guard = xray.indexOf('Future<void> deleteProfile(Profile p)');
       expect(guard, greaterThan(0));
-      final body = xray.substring(guard, xray.indexOf('profiles.removeWhere', guard));
+      final body = xray.substring(
+        guard,
+        xray.indexOf('profiles.removeWhere', guard),
+      );
       expect(body, contains('switchingProfileId == p.id'));
       expect(body, contains('_connectingProfileId == p.id'));
     });
 
-    test('F-A3: the chain-exit deferral is consumed at true session ends',
-        () {
+    test('F-A3: the chain-exit deferral is consumed at true session ends', () {
       final xray = read('lib/xray/xray_controller.dart');
       // Build 2098: exactly one consumption call site (in
       // disconnect()). Build 2116 (B13-1, 2098 residual):
@@ -1144,12 +1155,17 @@ group('M9 — a busy picker is a benign no-op', () {
           '      );',
         ),
       );
-      expect(xray, contains('if (consumeChainExit) _consumePendingChainExit();'));
+      expect(
+        xray,
+        contains('if (consumeChainExit) _consumePendingChainExit();'),
+      );
     });
 
     test('I2-A1: a mid-rotate disconnect aborts the switch', () {
       final xray = read('lib/xray/xray_controller.dart');
-      final sw = xray.indexOf('Future<bool> switchServer(Profile next, {bool automatic = false})');
+      final sw = xray.indexOf(
+        'Future<bool> switchServer(Profile next, {bool automatic = false})',
+      );
       expect(sw, greaterThan(0));
       // PIN UPDATED by build 2149 (audit A43-04): the
       // rollback snapshot + closure lengthened switchServer
@@ -1174,7 +1190,10 @@ group('M9 — a busy picker is a benign no-op', () {
       final page = read('lib/ui/ember/wg_scan_page.dart');
       expect(page, contains('int _scanGen = 0;'));
       expect(page, contains('gen != _scanGen'));
-      expect(page, contains('if (_scanning || _connecting || _sessionBusy) return;'));
+      expect(
+        page,
+        contains('if (_scanning || _connecting || _sessionBusy) return;'),
+      );
       // Iteration 2: progress is generation-guarded too,
       // and the page listens to the controller (a session
       // arriving mid-scan cancels it).
@@ -1219,7 +1238,6 @@ group('M9 — a busy picker is a benign no-op', () {
       expect(svc, contains('unregisterOnSharedPreferenceChangeListener'));
     });
   });
-
 }
 // ---------------------------------------------------------------------
 // Test-side Noise helpers (the responder implementation).
@@ -1302,13 +1320,10 @@ Uint8List? _open(List<int> key, List<int> sealed, List<int> aad) {
   }
 }
 
-
 // ---------------------------------------------------------------------
 // Shared test plumbing (build 2098 part 2).
 
-void _mockAndroidChannel(
-  Map<String, Object? Function(MethodCall)> handlers,
-) {
+void _mockAndroidChannel(Map<String, Object? Function(MethodCall)> handlers) {
   TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
       .setMockMethodCallHandler(const MethodChannel('app/android'), (
         call,
@@ -1341,8 +1356,7 @@ class _FakeHttpClient extends Fake implements HttpClient {
   set connectionTimeout(Duration? d) {}
 
   @override
-  Future<HttpClientRequest> getUrl(Uri url) async =>
-      _FakeHttpRequest(handler);
+  Future<HttpClientRequest> getUrl(Uri url) async => _FakeHttpRequest(handler);
 
   @override
   void close({bool force = false}) {}
@@ -1397,6 +1411,5 @@ class _FakeResponse extends Stream<List<int>> implements HttpClientResponse {
   );
 
   @override
-  dynamic noSuchMethod(Invocation invocation) =>
-      super.noSuchMethod(invocation);
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }

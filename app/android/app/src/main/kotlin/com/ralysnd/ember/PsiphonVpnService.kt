@@ -597,6 +597,7 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
     /** A system revoke (the user turned the VPN off from
      *  Settings) ends the session like a stop. */
     override fun onRevoke() {
+        ConnectWidget.noteLabRevokeStop(this)
         stopTunnel()
     }
 
@@ -2636,7 +2637,12 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
 
         private val republishRunnable = object : Runnable {
             override fun run() {
-                if (!running) {
+                // Build 2191 (R2191-1 round 8):
+                // republish while held too (Bridge
+                // shape) — a live hold is baselined
+                // by the Lab now and must not
+                // age-stale at the 45 s threshold.
+                if (!running && !killSwitchHeld) {
                     republishArmed = false
                     return
                 }
@@ -2798,14 +2804,28 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
          * behaviour, so a failure here must not reach the
          * caller that changed the state.
          */
+        // Build 2191 (R2191-1 round 8): reconnect
+        // generation — bumped on every connected
+        // transition observed at publish, so an
+        // internal reconnect/switch between two
+        // Lab probes (connected flip-flop, sinceMs
+        // unmoved) still moves the identity.
+        private var connectGen = 0L
+        private var lastPublishedConnected = false
+
         private fun publishState() {
             try {
                 val context = appContext ?: return
                 synchronized(statePublishLock) {
+                    if (connected != lastPublishedConnected) {
+                        connectGen++
+                        lastPublishedConnected = connected
+                    }
                     val json = JSONObject()
                         .put("running", running)
                         .put("connected", connected)
                         .put("killSwitchHeld", killSwitchHeld)
+                        .put("connectGen", connectGen)
                         .put("vpnMode", isVpnMode)
                         .put("sinceMs", startedAtMs)
                         .put("up", totalUp)
@@ -2822,7 +2842,7 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                 // Build 2116 (B10-1): keep the snapshot's
                 // freshness honest for as long as the
                 // session runs.
-                if (running) armRepublish()
+                if (running || killSwitchHeld) armRepublish()
             } catch (_: Throwable) {
                 // Best-effort: the previous snapshot stays
                 // in place (AtomicFile never tears), which
@@ -2865,7 +2885,8 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                 if (!file.isFile) return false
                 val json = JSONObject(file.readText())
                 val claimsLive = json.optBoolean("running", false) ||
-                    json.optBoolean("connected", false)
+                    json.optBoolean("connected", false) ||
+                    json.optBoolean("killSwitchHeld", false)
                 val publishedAtMs = json.optLong("publishedAtMs", 0L)
                 if (claimsLive &&
                     System.currentTimeMillis() - publishedAtMs >
@@ -2909,6 +2930,7 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                 "startReturned" to true,
                 // Build 2125 (A25-04 / S-4).
                 "killSwitchHeld" to false,
+                "connectGen" to 0L,
                 "publishedAtMs" to 0L,
             )
             if (text == null) return defaults
@@ -2931,6 +2953,7 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                     // Build 2125 (A25-04 / S-4): the
                     // kill-switch hold flag.
                     "killSwitchHeld" to json.optBoolean("killSwitchHeld", false),
+                    "connectGen" to json.optLong("connectGen", 0L),
                     // Build 2116 (B10-1): the timestamp is
                     // carried through at last — it was written
                     // since 2073 and never read, so a dead
@@ -2952,7 +2975,8 @@ class PsiphonVpnService : VpnService(), PsiphonTunnel.HostService {
                 // writer either is gone or republishes under
                 // the new build within one cycle.
                 val claimsLive = parsed["running"] == true ||
-                    parsed["connected"] == true
+                    parsed["connected"] == true ||
+                    parsed["killSwitchHeld"] == true
                 if (claimsLive &&
                     nowMs - publishedAtMs > STALE_SNAPSHOT_MS
                 ) {

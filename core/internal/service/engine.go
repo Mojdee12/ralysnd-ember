@@ -565,6 +565,11 @@ func (d *Daemon) runController(engine *proxyEngine, controller *proxy.Controller
 	}
 	engine.controller = controller
 	engine.idle.sleeping = time.Time{}
+	// Build 2191 (R2191-1 round 11): installing a
+	// controller is the wake transition (first use and
+	// every wake after idle sleep) — the generation
+	// moves even when the wake reuses the same server.
+	engine.idle.sleepWakeGen++
 	engine.idle.wakeErr, engine.idle.wakeCode, engine.idle.wakeFailedAt = nil, "", time.Time{}
 	engine.idle.wakeRetryAt, engine.idle.wakeFailures, engine.idle.wakeLasting = time.Time{}, 0, false
 	engine.idle.mu.Unlock()

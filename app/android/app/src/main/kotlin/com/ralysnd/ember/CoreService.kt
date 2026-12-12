@@ -262,6 +262,168 @@ class CoreService : VpnService() {
             EngineClaim.release(this, EngineClaim.MOZILLA)
             return START_NOT_STICKY
         }
+        // Build 2191 (R2191-1 round 2): the start path
+        // re-checks the Lab marker at EXECUTION. A
+        // widget / QS tap that passed its own marker
+        // check just before the marker landed ran
+        // turnOn synchronously, but this command is
+        // delivered asynchronously — it can execute
+        // after the marker, and up to now it then
+        // claimed the slot, started the core and
+        // raised the tunnel mid-sweep, invisible to
+        // Dart's poll-cached phase. A non-Dart start
+        // (widget, QS, a system restart of the sticky
+        // service: no origin extra — the service is
+        // not exported, so the extra cannot be forged
+        // from outside) stands down here exactly as
+        // the widget/QS/notification-Stop gates do:
+        // open the app, where a connect cancels the
+        // run honestly through the Dart gate. The
+        // foreground call satisfies the
+        // startForegroundService deadline turnOn
+        // armed; turnOff undoes that same turnOn
+        // (core connect included), so nothing lands
+        // and no claim displaces a borrowed session.
+        // A Dart-initiated start carries the origin
+        // extra: Dart already cancelled the run (user
+        // action) or stood down (automatic) before
+        // setOn, and the marker outlives the cancel
+        // until the run's finally — gating it here
+        // would silently eat that connect.
+        // ACTION_RECONNECT is not a start: reconnect()
+        // only fires while a session is already up
+        // (a borrowed session's settings re-apply),
+        // and its only callers are Dart's.
+        if (intent?.action != ACTION_RECONNECT &&
+            intent?.getBooleanExtra(EXTRA_DART_START, false) != true &&
+            ConnectWidget.dpiLabRunning(this)
+        ) {
+            // Build 2191 (R2191-1 round 3, the mirror
+            // leg): the undo below must not kill a
+            // session that was already up before the
+            // marker. A pre-marker tap can reach stable
+            // phase-running across the run start's fresh
+            // reads — adopted there as borrowed — while
+            // this command is still undelivered; the
+            // round-2 undo then killed the adopted
+            // session mid-sweep and foregrounded the app
+            // over the Lab page. The marker's run-start
+            // set snapshotted the then-live session's
+            // on-since (ConnectWidget
+            // .labMarkerOnSinceAtSet, platform-thread
+            // serialized against turnOn), so:
+            //  - on-since still equals the snapshot and
+            //    the service has not adopted it yet:
+            //    this IS that pre-marker start's first
+            //    delivery — fall through to the normal
+            //    path and adopt it (claim, foreground,
+            //    TUN), exactly the borrowed session the
+            //    run start judged. Build 2191
+            //    (R2191-1 round 4): that fall-through is
+            //    a user connect LANDING, and when
+            //    delivery lags past the run's baseline
+            //    it lands mid-sweep — TUN up between
+            //    probes, claim displacing a second
+            //    borrowed session — with nothing
+            //    cancelling the run. So the adoption
+            //    advances the Lab user-stop sequence
+            //    BEFORE the claim below: delivery
+            //    before the run-start reads is absorbed
+            //    in their baseline snapshot (no spurious
+            //    cancel), delivery after it cancels the
+            //    run honestly through Dart's per-probe
+            //    checks and its verdicts drop. The
+            //    duplicate leg above does not advance:
+            //    a stable already-adopted borrowed
+            //    session is not a landing;
+            //  - on-since equals the snapshot and the
+            //    service already adopted it: a queued
+            //    duplicate over the borrowed session —
+            //    foreground (the deadline turnOn armed),
+            //    then stand down sticky with no undo,
+            //    no TUN churn and no app foregrounding;
+            //  - anything else (transitioned after the
+            //    marker, off, a system restart with no
+            //    snapshot): the round-2 undo.
+            val preMarkerOnSince = ConnectWidget.labMarkerOnSinceAtSet
+            if (on && preMarkerOnSince != 0L &&
+                onSinceMs == preMarkerOnSince
+            ) {
+                if (serviceAdoptedOnSinceMs == onSinceMs) {
+                    startInForeground()
+                    CrashLog.breadcrumb(
+                        this,
+                        "mozilla:service-start-lab-duplicate",
+                    )
+                    return START_STICKY
+                }
+                CrashLog.breadcrumb(
+                    this,
+                    "mozilla:service-start-lab-adopted",
+                )
+                // Build 2191 (R2191-1 round 5): the
+                // landing claims only on a PROVEN seq
+                // advance. Unproven (corrupt seq file,
+                // failed write, stale marker) the
+                // advance Dart cancels on does not
+                // exist, so claiming would land the
+                // TUN mid-sweep invisibly — stand down
+                // with the same undo the post-marker
+                // leg uses (foreground for the deadline
+                // turnOn armed, open the app where a
+                // connect cancels the run honestly,
+                // turnOff) instead of claiming.
+                if (!ConnectWidget.noteLabUserConnectLanding(this)) {
+                    startInForeground()
+                    CrashLog.breadcrumb(
+                        this,
+                        "mozilla:service-start-lab-adopted-unproven",
+                    )
+                    ConnectWidget.openApp(this)
+                    turnOff(this)
+                    return START_NOT_STICKY
+                }
+            } else {
+                startInForeground()
+                CrashLog.breadcrumb(
+                    this,
+                    "mozilla:service-start-lab-stand-down",
+                )
+                ConnectWidget.openApp(this)
+                turnOff(this)
+                return START_NOT_STICKY
+            }
+        }
+        // Build 2191 (R2191-3 round 4): an AUTOMATIC
+        // reconnect (the first-run defaults' mode
+        // change, stamped by setConnectionMode) stands
+        // down at execution while a Lab run is active
+        // — before the claim, so it can neither
+        // displace a borrowed session nor churn its
+        // TUN mid-run. Dart serializes the defaults
+        // call against run starts and re-checks after
+        // each await, but this command is delivered
+        // asynchronously and can execute after both;
+        // the marker is the execution-side truth. A
+        // user reconnect (Settings mode / app routing,
+        // no stamp) is untouched: Dart already
+        // cancelled the run for it. The mode pref
+        // itself already landed; only the live
+        // session's re-apply stands down, and the
+        // next connect uses the new mode.
+        if (intent?.action == ACTION_RECONNECT &&
+            intent.getBooleanExtra(
+                EXTRA_AUTOMATIC_RECONNECT,
+                false,
+            ) &&
+            ConnectWidget.dpiLabRunning(this)
+        ) {
+            CrashLog.breadcrumb(
+                this,
+                "mozilla:reconnect-lab-stand-down",
+            )
+            return START_STICKY
+        }
         // Build 2116 (B7-1, AB-08): every start of this
         // service — Dart, the QS tile, a system restart of
         // the sticky service — claims the VPN slot through
@@ -271,6 +433,11 @@ class CoreService : VpnService() {
         if (intent?.action == ACTION_RECONNECT) {
             // New settings: the apps left out of the VPN, or the mode.
             if (on) {
+                // Round 10: an executed re-apply churns
+                // the TUN (startTunnel/stopTun below) —
+                // a new connect generation for the Lab
+                // identity, even though on/onSince hold.
+                connectGen++
                 if (usesVpn(this)) {
                     if (!startTunnel()) turnOff(this)
                 } else {
@@ -290,7 +457,18 @@ class CoreService : VpnService() {
             turnOff(this)
             return START_NOT_STICKY
         }
+        // Round 3: a system restart reaches here with
+        // on still false — its on-state begins now. A
+        // turnOn-started session keeps the on-since
+        // turnOn stamped. Either way this command
+        // adopts the session (see
+        // serviceAdoptedOnSinceMs).
+        if (!on) {
+            onSinceMs = System.currentTimeMillis()
+            connectGen++
+        }
         on = true
+        serviceAdoptedOnSinceMs = onSinceMs
         offline = reportedDown
         QuickTile.refresh(this)
         ConnectWidget.updateAll(this)
@@ -302,6 +480,11 @@ class CoreService : VpnService() {
 
     /** Another VPN took over, or the user ended this one in the settings. */
     override fun onRevoke() {
+        // Build 2191 (R2191-1 round 5): a revoke-class
+        // death of a borrowed session advances the Lab
+        // sequence (marker-gated) so the run cancels
+        // instead of recording across it.
+        ConnectWidget.noteLabRevokeStop(this)
         turnOff(this)
     }
 
@@ -320,7 +503,10 @@ class CoreService : VpnService() {
         // service — no interface outlives its owner.
         closeHeldTun()
         killSwitchHeld = false
+        if (on) connectGen++
         on = false
+        onSinceMs = 0L
+        serviceAdoptedOnSinceMs = 0L
         connected = false
         QuickTile.refresh(this)
         ConnectWidget.updateAll(this)
@@ -700,6 +886,21 @@ class CoreService : VpnService() {
         // another app.
         const val ACTION_STOP = "com.ralysnd.ember.STOP"
         private const val ACTION_RECONNECT = "com.ralysnd.ember.RECONNECT"
+        // Build 2191 (R2191-1 round 2): stamped only by
+        // a Dart-initiated turnOn (MainActivity's setOn
+        // branch, behind the Dart Lab gate) so the
+        // service-start marker re-check can tell it
+        // from a widget / QS / system-restart start.
+        private const val EXTRA_DART_START =
+            "com.ralysnd.ember.DART_START"
+        // Build 2191 (R2191-3 round 4): stamped only
+        // by an automatic (first-run defaults) mode
+        // change's reconnect, so its execution-side
+        // marker gate can stand it down without
+        // eating a user reconnect Dart already
+        // cancelled the run for.
+        private const val EXTRA_AUTOMATIC_RECONNECT =
+            "com.ralysnd.ember.AUTOMATIC_RECONNECT"
         private const val PREFS = "vpn"
         private const val MODE = "app_mode"
         const val MODE_EXCLUDE = "exclude"
@@ -792,9 +993,13 @@ class CoreService : VpnService() {
         fun usesVpn(context: Context) = connectionMode(context) != MODE_PROXY
 
         /** Keeps the mode; a running service switches to it at once. */
-        fun setConnectionMode(context: Context, mode: String) {
+        fun setConnectionMode(
+            context: Context,
+            mode: String,
+            automatic: Boolean = false,
+        ) {
             prefs(context).edit().putString(CONNECTION, if (mode == MODE_PROXY) MODE_PROXY else MODE_VPN).apply()
-            reconnect(context)
+            reconnect(context, automatic)
         }
 
         /** Apps left out of the VPN, by the user. */
@@ -880,9 +1085,16 @@ class CoreService : VpnService() {
             if (mobile.Mobile.running()) mobile.Mobile.directApps().lines().filter { it.isNotBlank() } else emptyList()
 
         /** Sets the VPN interface up again, if on, with the current settings. */
-        fun reconnect(context: Context) {
+        fun reconnect(
+            context: Context,
+            automatic: Boolean = false,
+        ) {
             if (!on) return
-            context.startService(Intent(context, CoreService::class.java).setAction(ACTION_RECONNECT))
+            context.startService(
+                Intent(context, CoreService::class.java)
+                    .setAction(ACTION_RECONNECT)
+                    .putExtra(EXTRA_AUTOMATIC_RECONNECT, automatic),
+            )
         }
         private const val CHANNEL = "status"
         private const val OLD_CHANNEL = "core"
@@ -927,6 +1139,53 @@ class CoreService : VpnService() {
         @Volatile
         var on = false
             private set
+
+        /**
+         * Build 2191 (R2191-1 round 3): when the current
+         * on-state began (the off-to-on transition inside
+         * turnOn, or the service's own start after a
+         * system restart); 0 while off. A duplicate
+         * turnOn over a live session preserves it, so it
+         * names the session, not the latest start
+         * attempt. ConnectWidget snapshots it at the
+         * Lab marker's run-start set; the stand-down
+         * below compares against that snapshot.
+         */
+        @Volatile
+        var onSinceMs: Long = 0L
+            private set
+
+        /**
+         * Build 2191 (R2191-1 round 10): the Mozilla
+         * connect generation — bumped on every on-state
+         * transition (turnOn's off-to-on, the service
+         * start's system-restart on, turnOff/onDestroy
+         * on-to-off) and on an executed reconnect
+         * re-apply, never on a duplicate turnOn over a
+         * live session. Beside onSinceMs it names the
+         * session for the Lab: a turnOff+turnOn
+         * flip-flop between probes that preserves the
+         * phase (and even lands in the same
+         * millisecond on-since) still moves the
+         * generation. In-memory only, like onSinceMs.
+         */
+        @Volatile
+        var connectGen: Long = 0L
+            private set
+
+        /**
+         * Build 2191 (R2191-1 round 3): the on-since of
+         * the session this service has already adopted
+         * (a start command completed the normal path:
+         * claim, foreground, TUN); 0 while none. It
+         * separates the first delivery of a pre-marker
+         * start (not yet adopted — fall through and
+         * adopt it) from a queued duplicate over an
+         * adopted borrowed session (stand down without
+         * undo or TUN churn).
+         */
+        @Volatile
+        private var serviceAdoptedOnSinceMs: Long = 0L
 
         /**
          * On and through: the exit country is known (the notification shows
@@ -985,7 +1244,36 @@ class CoreService : VpnService() {
          * not let the service start now (from the background on Android 12
          * and later).
          */
-        fun turnOn(context: Context) {
+        fun turnOn(context: Context, dartInitiated: Boolean = false) {
+            // Build 2191 (R2191-1 round 2): the marker
+            // re-check at turnOn EXECUTION, beside the
+            // one in onStartCommandGuarded (which covers
+            // a tap whose turnOn ran before the marker
+            // but whose service command lands after
+            // it). A non-Dart caller — the widget and
+            // the QS tile are the only ones, and both
+            // already gate on the marker — stands down
+            // here too, so no present or future native
+            // entry can start Mozilla mid-run by
+            // reaching turnOn directly: open the app,
+            // start nothing, stop nothing (a borrowed
+            // session stays up). Dart's setOn passes
+            // dartInitiated: it already cancelled the
+            // run or stood down in Dart, and the marker
+            // outlives the cancel until the run's
+            // finally. The origin is stamped on the
+            // service intent for the execution-side
+            // re-check there.
+            if (!dartInitiated &&
+                ConnectWidget.dpiLabRunning(context)
+            ) {
+                CrashLog.breadcrumb(
+                    context,
+                    "mozilla:turn-on-lab-stand-down",
+                )
+                ConnectWidget.openApp(context)
+                return
+            }
             // Build 2070 (review §5.1): record-and-rethrow. The
             // gomobile connect() below ran unguarded — an Error
             // from it (or from the service start) reached the
@@ -997,6 +1285,7 @@ class CoreService : VpnService() {
             // both untouched; only the evidence is new.
             try {
                 val intent = Intent(context, CoreService::class.java)
+                    .putExtra(EXTRA_DART_START, dartInitiated)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                     context.startForegroundService(intent)
                 } else {
@@ -1005,6 +1294,15 @@ class CoreService : VpnService() {
                 startCore(context, on = true)
                 // Given up by the core if it does not reach Mozilla in a minute.
                 mobile.Mobile.connect()
+                // Round 3: stamp the transition only — a
+                // duplicate turnOn over a live session
+                // preserves the session's on-since.
+                // Round 10: the connect generation moves
+                // with the same transition.
+                if (!on) {
+                    onSinceMs = System.currentTimeMillis()
+                    connectGen++
+                }
                 on = true
                 connected = false
                 QuickTile.refresh(context)
@@ -1026,7 +1324,10 @@ class CoreService : VpnService() {
             // held interface goes with the service.
             closeHeldTun()
             killSwitchHeld = false
+            if (on) connectGen++
             on = false
+            onSinceMs = 0L
+            serviceAdoptedOnSinceMs = 0L
             connected = false
             context.stopService(Intent(context, CoreService::class.java))
             QuickTile.refresh(context)

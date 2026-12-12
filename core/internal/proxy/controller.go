@@ -98,10 +98,20 @@ type Controller struct {
 	trafficSinceReading atomic.Int64
 	quotaCheckNow       chan struct{}
 
-	renewMu    sync.Mutex
-	mu         sync.Mutex
-	auth       *runtimeAuth
-	current    *managedSession
+	renewMu sync.Mutex
+	mu      sync.Mutex
+	auth    *runtimeAuth
+	current *managedSession
+	// sessionGen counts internal session replacements
+	// (build 2191, R2191-1 round 12): bumped at the
+	// swapSession choke point — Reconnect on a network
+	// change, rebuildSession redial, adoptPass swap —
+	// which move no phase/since/upstream leg when the
+	// server is the same. The status carries it and
+	// the Lab judges it per probe. Guarded by mu;
+	// in-memory only. A retained session (in-place
+	// token update) bumps nothing.
+	sessionGen uint64
 	statusFile string
 	closed     bool
 	done       chan struct{}
@@ -545,6 +555,7 @@ func (c *Controller) swapSession(newSession proxySession, rawToken string, expir
 		return false
 	}
 	old := c.current
+	c.sessionGen++
 	c.current = &managedSession{
 		session:   newSession,
 		rawToken:  rawToken,
@@ -559,6 +570,41 @@ func (c *Controller) swapSession(newSession proxySession, rawToken string, expir
 	c.mu.Unlock()
 	c.writeStatus("session_swapped")
 	return true
+}
+
+// SessionGeneration reports the internal session
+// replacement count (see Controller.sessionGen).
+func (c *Controller) SessionGeneration() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.sessionGen
+}
+
+// PoolSlotGeneration reports the current managed
+// session's pool-slot generation (build 2191,
+// R2191-1 rounds 13-14; see
+// proxySessionPool.slotGen): slot emptyings
+// (retire, served or not), saturation fallback
+// serves and replenish installs inside
+// the pool, which move no sessionGen leg. Zero
+// when there is no current session or it is not a
+// pool (single-session config; an h1 session's
+// fresh dial per tunnel is deliberately not
+// counted — named in the Lab journal caveat).
+// Read from the CURRENT pool only: a drained
+// pool's late replenish bumps its own counter,
+// never the live session's identity, and a pool
+// replacement moves sessionGen beside this leg.
+func (c *Controller) PoolSlotGeneration() uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.current == nil {
+		return 0
+	}
+	if pool, ok := c.current.session.(*proxySessionPool); ok {
+		return pool.slotGeneration()
+	}
+	return 0
 }
 
 func (c *Controller) disableExpiredSession(now time.Time) {

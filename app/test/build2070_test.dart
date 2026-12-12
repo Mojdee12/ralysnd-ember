@@ -125,7 +125,9 @@ void main() {
         'Throwable level', () {
       final turnOn = segmentOf(
         coreService,
-        'fun turnOn(context: Context)',
+        // Build 2191 (R2191-1 round 2): the origin
+        // discriminator joined the signature.
+        'fun turnOn(context: Context, dartInitiated: Boolean = false)',
         'fun turnOff(context: Context)',
       );
       expect(
@@ -149,8 +151,12 @@ void main() {
         'startVpnGuarded with a parked start slot', () {
       final branch = branchOf(mainActivity, 'setOn', '"isRunning"');
       expect(branch.contains('startVpnGuarded('), isTrue);
+      // Build 2191 (R2191-1 round 2): Dart's start is
+      // origin-stamped for the CoreService Lab-marker
+      // re-checks (full pins in build2191_labgate).
       expect(
-        branch.contains('start = { CoreService.turnOn(this) }'),
+        branch.contains('CoreService.turnOn(') &&
+            branch.contains('dartInitiated = true'),
         isTrue,
       );
       expect(mainActivity.contains('private var pendingOnStart'), isTrue);

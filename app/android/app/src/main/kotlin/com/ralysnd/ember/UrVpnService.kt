@@ -243,7 +243,12 @@ object UrStateStore {
 
     private val republishRunnable = object : Runnable {
         override fun run() {
-            if (!running) {
+            // Build 2191 (R2191-1 round 8):
+            // republish while held too (Bridge
+            // shape) — a live hold is baselined
+            // by the Lab now and must not
+            // age-stale at the 45 s threshold.
+            if (!running && !killSwitchHeld) {
                 republishArmed = false
                 return
             }
@@ -262,15 +267,29 @@ object UrStateStore {
         republishHandler.postDelayed(republishRunnable, REPUBLISH_MS)
     }
 
+    // Build 2191 (R2191-1 round 8): reconnect
+    // generation — bumped on every connected
+    // transition observed at publish, so an
+    // internal reconnect/switch between two
+    // Lab probes (connected flip-flop, sinceMs
+    // unmoved) still moves the identity.
+    private var connectGen = 0L
+    private var lastPublishedConnected = false
+
     private fun publish() {
         try {
             val context = appContext ?: return
             synchronized(publishLock) {
+                if (connected != lastPublishedConnected) {
+                    connectGen++
+                    lastPublishedConnected = connected
+                }
                 val traffic = sessionTraffic()
                 val json = JSONObject()
                     .put("running", running)
                     .put("connected", connected)
                     .put("killSwitchHeld", killSwitchHeld)
+                    .put("connectGen", connectGen)
                     .put("stage", stage)
                     .put("exitCity", exitCity)
                     .put("exitCountry", exitCountry)
@@ -291,7 +310,7 @@ object UrStateStore {
                     json.toString(),
                 )
             }
-            if (running) armRepublish()
+            if (running || killSwitchHeld) armRepublish()
         } catch (_: Throwable) {
             // Best-effort: state publishing is evidence
             // plumbing, never behaviour.
@@ -328,6 +347,7 @@ object UrStateStore {
             "running" to false,
             "connected" to false,
             "killSwitchHeld" to false,
+            "connectGen" to 0L,
             "stage" to "idle",
             "exitCity" to "",
             "exitCountry" to "",
@@ -340,20 +360,26 @@ object UrStateStore {
             "up" to 0L,
             "down" to 0L,
             "error" to null,
+            // Build 2191 (R2191-1 round 7): see
+            // LanternStateStore — snapshot age for
+            // the Lab's per-probe judge.
+            "publishedAtMs" to 0L,
         )
         if (text == null) return defaults
         return try {
             val json = JSONObject(text)
             val claimsLive = json.optBoolean("running", false) ||
-                json.optBoolean("connected", false)
+                json.optBoolean("connected", false) ||
+                json.optBoolean("killSwitchHeld", false)
             val publishedAtMs = json.optLong("publishedAtMs", 0L)
             if (claimsLive && nowMs - publishedAtMs > STALE_SNAPSHOT_MS) {
-                return defaults
+                return defaults + ("publishedAtMs" to publishedAtMs)
             }
             mapOf(
                 "running" to json.optBoolean("running", false),
                 "connected" to json.optBoolean("connected", false),
                 "killSwitchHeld" to json.optBoolean("killSwitchHeld", false),
+                "connectGen" to json.optLong("connectGen", 0L),
                 "stage" to json.optString("stage", "idle"),
                 "exitCity" to json.optString("exitCity", ""),
                 "exitCountry" to json.optString("exitCountry", ""),
@@ -366,6 +392,7 @@ object UrStateStore {
                 "up" to json.optLong("up", 0L),
                 "down" to json.optLong("down", 0L),
                 "error" to json.optString("error", "").ifEmpty { null },
+                "publishedAtMs" to publishedAtMs,
             )
         } catch (_: Throwable) {
             defaults
@@ -1244,6 +1271,7 @@ class UrVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectWidget.noteLabRevokeStop(this)
         stopTunnel()
         super.onRevoke()
     }

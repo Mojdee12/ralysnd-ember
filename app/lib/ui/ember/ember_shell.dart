@@ -399,8 +399,17 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     // chain, emergency, bootstrap donor) refuses the run
     // start; a live non-Xray session vetoes the phase
     // borrow and the restore dial.
+    // Build 2191 (R2191-3 round 4): an automatic
+    // setMode (first-run defaults) in flight counts
+    // as connect-in-flight — the run start refuses
+    // honestly instead of starting during the
+    // defaults channel call and being cycled over
+    // (AndroidCore.setMode serializes on this).
     _xray.labExternalConnectInFlight = () =>
-        _anyEngineConnecting || _chainRunning || _emergencyRunning;
+        _anyEngineConnecting ||
+        _chainRunning ||
+        _emergencyRunning ||
+        AndroidCore.automaticSetModeInFlight;
     // Build 2190 (LC5-1): a live L3 Bridge session counts
     // here too — it is the V2Ray/WireGuard sections'
     // session (modes 1/5, so _engineActive(1)/(5) cannot
@@ -418,6 +427,122 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         _engineActive(6) ||
         _engineActive(7) ||
         _engineActive(8);
+    // Build 2191 (R2191-1 round 9): per-engine
+    // identity for the non-snapshot engines — the
+    // OR above masks a Mozilla waiting->running
+    // transition or a WARP/MASQUE landing behind an
+    // already-active engine. WARP/MASQUE ride
+    // running / connected / stage / sinceMs /
+    // server / tun, so a landing, reconnect or
+    // endpoint switch moves the string. Snapshot
+    // engines (Psiphon/Lantern/UR/Bridge/OpenVPN)
+    // are judged natively per engine and are not
+    // repeated here.
+    // Build 2191 (R2191-1 round 10): Mozilla rides a
+    // session identity, not the phase name alone —
+    // phase / state-since (the Go supervisor stamps
+    // it on every phase/message change, so a
+    // running->waiting->running flip-flop between
+    // probes moves it) / proxy upstream (the
+    // server) / country / city / transport / proxy
+    // started-at / sleeping-since / sleep-wake
+    // generation (round 11: a sleep+wake pair
+    // between probes leaves sleeping-since null
+    // again, same server — the generation moves) /
+    // session generation (round 12: an internal
+    // session replacement — Reconnect, rebuild
+    // redial, pass-renewal swap — inside the live
+    // controller moves no other leg in proxy mode)
+    // / pool-slot generation (rounds 13-14:
+    // replacement INSIDE the pool — a slot emptied
+    // by retire (served or not), a saturation
+    // fallback serve, a replenished slot
+    // installing — moves
+    // no session-generation leg; h1's fresh dial
+    // per tunnel is deliberately not counted and is
+    // named in the Lab journal caveat)
+    // / network-changed-at (round 12: the phone's
+    // last network-change report, already in the
+    // status payload) / exit IPv4+IPv6+ country /
+    // selection. A server switch
+    // preserving running moves upstream/exit; an
+    // internal reconnect moves since/started-at.
+    // The run start and the per-probe judge force
+    // fresh phase reads while it is on/non-off, so
+    // this never judges the stale cache alone (the
+    // pre-marker comparator is fresh too, round
+    // 10). Compared in memory only — the string
+    // carries the exit address and is never
+    // journaled or persisted.
+    _xray.labExternalEngineStates = () => {
+      'mozilla': core.status == null
+          ? 'unknown'
+          : '${core.status!.state.phase.name}/'
+                '${core.status!.state.since?.millisecondsSinceEpoch}/'
+                '${core.status!.proxy?.upstream}/'
+                '${core.status!.proxy?.countryCode}/'
+                '${core.status!.proxy?.cityName}/'
+                '${core.status!.proxy?.transport}/'
+                '${core.status!.proxy?.startedAt?.millisecondsSinceEpoch}/'
+                '${core.status!.proxy?.sleepingSince?.millisecondsSinceEpoch}/'
+                '${core.status!.proxy?.sleepWakeGeneration}/'
+                '${core.status!.proxy?.sessionGeneration}/'
+                '${core.status!.proxy?.poolSlotGeneration}/'
+                '${core.status!.networkChangedAt?.millisecondsSinceEpoch}/'
+                '${core.status!.exit?.ipv4}/'
+                '${core.status!.exit?.ipv6}/'
+                '${core.status!.exit?.countryCode}/'
+                '${core.status!.selection}',
+      'warp':
+          '${_warp.state.running}/${_warp.connected}/'
+          '${_warp.state.stage}/${_warp.state.sinceMs}/'
+          '${_warp.state.server}/${_warp.tunRunning}',
+      'masque':
+          '${_masque.state.running}/${_masque.connected}/'
+          '${_masque.state.stage}/${_masque.state.sinceMs}/'
+          '${_masque.state.server}/${_masque.tunRunning}',
+    };
+    // Build 2191 (R2191-1 round 2): _engineActive(0)
+    // and _engineConnecting(0) read core.status, a
+    // poll cache (30 s heartbeat while Mozilla is
+    // unfocused, and refresh() is swallowable by an
+    // in-flight poll) — the Lab run start forces
+    // this fresh, unswallowable read before its
+    // external baseline and after its settle, so a
+    // pre-marker widget/QS tap cannot hide behind
+    // the stale phase. Mozilla is the only engine a
+    // native tap can start (widget/QS; every other
+    // engine's notification action is stop-only) and
+    // the only one whose Dart connecting flag is not
+    // set synchronously by the start itself — the
+    // lag-invisible leg was this one.
+    _xray.labFreshExternalStatus = () => core.refreshFresh();
+    // Build 2191 (R2191-1 round 3): the synchronously-
+    // set native on-state beside the fresh phase —
+    // the phase flips in the Go supervisor goroutine,
+    // so a pre-marker tap fully landed can read
+    // phase-off in both fresh reads; CoreService.on /
+    // isOn() cannot lag that way. Wired here in
+    // initState, before the Lab page is reachable
+    // (the lock pins the placement: the controller's
+    // null-callback reading is no-shell only).
+    _xray.labExternalOnState = () => AndroidCore.mozillaOnState();
+    // Build 2191 (R2191-1 round 10): Mozilla's native
+    // session identity (on / on-since / connect
+    // generation) beside the on-state — a
+    // turnOff+turnOn flip-flop between probes
+    // preserving the phase moves the generation.
+    // Wired here in initState like the on-state.
+    _xray.labExternalOnIdentity = () => AndroidCore.mozillaOnIdentity();
+    // Build 2191 (R2191-3): AndroidCore.setMode's Lab
+    // gate — a user mode change (Settings) cancels
+    // the run like a user connect; an automatic one
+    // (first-run defaults below) stands down. Wired
+    // here in initState so no Settings surface is
+    // reachable unwired.
+    AndroidCore.labCancelForUserAction = () =>
+        _xray.cancelDpiLabRunForUserAction();
+    AndroidCore.labRunActive = () => _xray.dpiLabRunActive;
     // Build 2116 (audit AB-04): Mozilla pass boundaries
     // land in the connect journal the Diagnostics export
     // carries.
@@ -668,7 +793,12 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     try {
       if (core.status?.state.phase != Phase.running) {
         // 1. The connection mode: VPN.
-        await AndroidCore.setMode('vpn');
+        // Build 2191 (R2191-3): automatic — stands
+        // down (throws) while a Lab run is active;
+        // the catch below leaves the defaults flag
+        // unset so a later launch retries, instead of
+        // cycling a session mid-run.
+        await AndroidCore.setMode('vpn', automatic: true);
         // 2. Smart routing off, 3. DoH defaults in place.
         await core.editSettings((config) {
           final routing = config['routing'];
@@ -1959,7 +2089,23 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
         // shell's serializer, like every other disconnect
         // the shell issues — the raw unawaited call used to
         // race a toggle the user tapped in the same moment.
-        unawaited(_serialized(() => _disconnectMode(mode, automatic: true)));
+        // Build 2191 (SA-3): labStandDown — the gate
+        // above ran at enqueue; a Lab run starting
+        // during the serializer wait must stand this
+        // disconnect down at execution too, and the
+        // budget episode re-arms so the cap still
+        // applies on a later tick after the run.
+        unawaited(
+          _serialized(() async {
+            if (!await _disconnectMode(
+              mode,
+              automatic: true,
+              labStandDown: true,
+            )) {
+              _budgetDisconnecting = false;
+            }
+          }),
+        );
       case BudgetVerdict.ok:
         // Build 2096 (post-2095 audit M25): the warn-once
         // flag resets when the verdict returns to ok —
@@ -2700,7 +2846,38 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
     return true;
   }
 
-  Future<void> _disconnectMode(int m, {bool automatic = false}) async {
+  /// Build 2191 (SA-3): returns false only when a
+  /// [labStandDown] disconnect stood down at execution
+  /// because a Lab run is active (the budget caller
+  /// re-arms its episode on that); true when the stop
+  /// was issued. [labStandDown] is the ORIGIN
+  /// discriminator, not a synonym for [automatic]: only
+  /// the enqueue-gated timers (budget tick, screen-off)
+  /// pass it — their gate ran before the serializer
+  /// queue, so a run starting during the wait would
+  /// otherwise get its live/borrowed session stopped
+  /// mid-run with no cancel. Every other automatic
+  /// cleanup is an own-attempt cleanup (chain landing
+  /// and attempt cleanup, budget-expiry, emergency,
+  /// warp-backup) and must still stop its own attempt
+  /// even while a run is active — standing those down
+  /// would leave the landed attempt up inside the run.
+  Future<bool> _disconnectMode(
+    int m, {
+    bool automatic = false,
+    bool labStandDown = false,
+  }) async {
+    // Build 2191 (SA-3): execution-side re-check for
+    // the enqueue-gated timers — stand down means do
+    // NOT stop, and never cancel the run.
+    if (automatic && labStandDown && _xray.dpiLabRunActive) {
+      _xray.diagnostics.add(
+        'dpilab',
+        'Automatic cleanup of ${_engineLabel(m)} stood '
+            'down at execution: a DPI Lab run is active.',
+      );
+      return false;
+    }
     // Build 2190 (LC-4/LC2-3): a USER stop during a Lab
     // run is a cancel, never a fabricated verdict —
     // power and chip switch pass here. An AUTOMATIC
@@ -2758,6 +2935,7 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
       // A failed stop must not wedge the chain; the next engine's
       // own stopOtherEngine arbitration is the backstop.
     }
+    return true;
   }
 
   /// The cross-engine fallback run (build 2065, item 5): tries the
@@ -3321,7 +3499,14 @@ class _EmberShellState extends State<EmberShell> with WidgetsBindingObserver {
           );
           return;
         }
-        unawaited(_serialized(() => _disconnectMode(running, automatic: true)));
+        // Build 2191 (SA-3): labStandDown, as the
+        // budget tick — execution re-checks the run,
+        // not only this enqueue gate.
+        unawaited(
+          _serialized(
+            () => _disconnectMode(running, automatic: true, labStandDown: true),
+          ),
+        );
       }
     });
     // "Open with Ember" / share-to-Ember for an .ovpn file

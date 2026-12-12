@@ -1618,10 +1618,14 @@ class XrayController extends ChangeNotifier {
   /// run is a shade stop Dart never saw: the run cancels
   /// honestly instead of recording the post-stop network
   /// as strategy verdicts.
-  // Build 2190 (LC4-2): -1 = no successful snapshot yet
-  // (the run-start read failed); the first successful
-  // sample adopts as the baseline instead of reading as
-  // an advance past a fabricated 0.
+  // Build 2190 (LC4-2): -1 = no snapshot yet (the
+  // run-start window, before the post-marker snapshot
+  // lands); a sample in that window adopts as the
+  // baseline instead of reading as an advance past a
+  // fabricated 0. Build 2191 (SA-2): a failed
+  // run-start sample now aborts the run before the
+  // sweep, so the sweep itself always starts from a
+  // real snapshot.
   int _labXrayStopSeqAtRunStart = -1;
   int _labOtherStopSeqAtRunStart = -1;
   int _labAwgStopSeqAtRunStart = -1;
@@ -1632,6 +1636,110 @@ class XrayController extends ChangeNotifier {
   /// going away mid-run (shade stop, displacement) is a
   /// stop discriminator beside the sequences.
   bool _labBridgeRunningAtRunStart = false;
+
+  /// Build 2191 (R2191-1 round 6): the borrowed
+  /// external session's presence at the run-start
+  /// baseline — external engine active (phase running
+  /// / connected, the shell leg), Mozilla's native
+  /// on-state, and VPN-transport presence in the
+  /// baseline sample. [_checkLabNativeStopSeq] judges
+  /// disappearance against these per probe: a borrowed
+  /// session that was present at baseline and is gone
+  /// mid-run without a sequence advance (engine
+  /// process killed — onRevoke never runs in a dead
+  /// process; Mozilla proxy-mode core death — on-state
+  /// stays true, phase leaves running; a shade/revoke
+  /// death whose sequence write failed) cancels the
+  /// run honestly instead of recording verdicts across
+  /// the death. All false = nothing borrowed, no leg.
+  bool _labExternalActiveAtRunStart = false;
+  bool _labExternalOnAtRunStart = false;
+  bool _labVpnTransportAtRunStart = false;
+
+  /// Build 2191 (R2191-1 round 9): the sample's own
+  /// session identity at the run-start baseline —
+  /// running / paused / sinceMs — and whether the
+  /// baseline transport was foreign (up with no
+  /// Ember owner). The transport leg was loss-only:
+  /// a foreign VPN appearing mid-sweep from a
+  /// no-transport baseline, and the swap shape
+  /// (borrowed Xray dies, foreign tunnel rises,
+  /// transport stays up, running's flip itself no
+  /// leg), moved nothing and every verdict recorded
+  /// through the foreign tunnel. [_checkLabNativeStopSeq]
+  /// now judges transport appearance (flip either
+  /// way, and foreign-owner appearance by name),
+  /// running/bridge/paused flips and sinceMs
+  /// replacement per probe.
+  bool _labRunningAtRunStart = false;
+  bool _labPausedAtRunStart = false;
+  int _labSinceMsAtRunStart = 0;
+  bool _labForeignTransportAtRunStart = false;
+
+  /// Build 2191 (R2191-1 round 10): the transport
+  /// owner/session identity at the run-start
+  /// baseline (see XrayState.vpnTransportIdentity)
+  /// and Mozilla's native session identity (on /
+  /// on-since / connect generation). The boolean
+  /// legs saturated under a borrowed baseline: a
+  /// foreign-to-foreign swap kept transport up, and
+  /// a Mozilla turnOff+turnOn flip-flop preserved
+  /// the phase — both recorded verdicts across the
+  /// egress change. [_checkLabNativeStopSeq]
+  /// cancels per probe on either identity moving
+  /// (or reading unreadable, whatever the boolean
+  /// catch-defaulted to — round 18).
+  /// Compared in memory only, never journaled.
+  String _labTransportIdentityAtRunStart = '';
+  String _labExternalOnIdentityAtRunStart = '';
+
+  /// Build 2191 (R2191-1 round 9): per-engine
+  /// identity for the non-snapshot engines
+  /// (Mozilla session identity, WARP, MASQUE — see
+  /// [labExternalEngineStates]) at the run-start
+  /// baseline. Active is an OR: with any engine
+  /// active at baseline, a Mozilla waiting->running
+  /// transition or a WARP/MASQUE landing behind the
+  /// active engine moved no leg. Any per-engine
+  /// state change per probe cancels. Empty = no
+  /// shell wired.
+  Map<String, String> _labExternalStatesAtRunStart = const {};
+
+  /// Build 2191 (R2191-1 round 8): the Xray/AWG
+  /// kill-switch hold at the run-start baseline.
+  /// A flip either way per probe (hold engages
+  /// over a dead borrowed session, or the held
+  /// blackhole is released/reconnected) is a
+  /// network change under the run and cancels;
+  /// a stable hold is borrowed for the sweep and
+  /// vetoes the real-check begin/restore like
+  /// paused, so its protection is never silently
+  /// dropped by a brief test session.
+  bool _labKillSwitchHeldAtRunStart = false;
+
+  /// Build 2191 (R2191-1 round 7): the borrowed
+  /// own-process engines (Psiphon / Lantern / UR /
+  /// Bridge) present in their published snapshots
+  /// at the run-start baseline, by engine — the
+  /// per-engine identity the round-6 OR booleans
+  /// could not judge. A proxy-only Psiphon
+  /// underlay under the chain Xray TUN died
+  /// invisibly: transport stayed up (Xray's), the
+  /// Dart cache read connected until the snapshot
+  /// stale-demoted at 120 s, and one death behind
+  /// a second presence moved no boolean.
+  /// [_checkLabNativeStopSeq] re-reads the
+  /// snapshots per probe and cancels when a
+  /// baselined engine is gone, replaced
+  /// (sinceMs moved), its process is dead, or its
+  /// snapshot age passes the republish threshold
+  /// below — disappearance at probe granularity,
+  /// not demotion granularity. The real-check
+  /// begin/restore vetoes also refuse while this
+  /// is non-empty (a baselined engine is a
+  /// borrowed session whatever the Dart caches
+  /// read by then). Empty = none borrowed.
+  final Map<String, LabEngineSnapshot> _labEngineBaseline = {};
 
   /// Build 2190 (LC2-2): the sinceMs of the Lab's current
   /// test session (0 = none), so a stop-cancel teardown
@@ -1661,11 +1769,21 @@ class XrayController extends ChangeNotifier {
   /// the attempt's legs).
   bool _reconnectAttemptInFlight = false;
 
-  /// Build 2190 (LC2-1): last native Lab marker refresh
-  /// (the marker expires after 30 minutes native-side so
-  /// a killed process cannot gate the widget forever;
-  /// the poll refreshes it during a long run).
-  int _labMarkerRefreshedAtMs = 0;
+  /// Build 2191 (SA-1): the run-owned native-marker
+  /// heartbeat (the marker expires after 30 minutes
+  /// native-side so a killed process cannot gate the
+  /// widget forever; up to 2190 the session poll
+  /// refreshed it, but the poll does not run during a
+  /// disconnected sweep, so the marker went stale 30
+  /// minutes into exactly that run and every native
+  /// gate lifted mid-run). Armed synchronously when a
+  /// Lab run starts — before any await, whatever the
+  /// session state (disconnected sweep included) —
+  /// and cancelled in the run's finally on every exit
+  /// path, before the marker is cleared, so no tick
+  /// can re-set the marker over the clear. Null
+  /// outside a run.
+  Timer? _labMarkerHeartbeat;
 
   /// Build 2190 (LC2-1): set by the shell — another
   /// engine is connecting / a chain or emergency walk is
@@ -1682,6 +1800,79 @@ class XrayController extends ChangeNotifier {
   /// restore dial's stopOtherEngine must never stop a
   /// session that landed legitimately during the run.
   bool Function()? labExternalEngineActive;
+
+  /// Build 2191 (R2191-1 round 9): set by the shell —
+  /// per-engine state identity for the non-snapshot
+  /// engines (Mozilla's session identity; WARP/MASQUE
+  /// running/connected/stage/sinceMs/server/tun),
+  /// read synchronously. The OR boolean above masks
+  /// a landing behind an already-active engine; the
+  /// run start captures this map before the marker
+  /// and the per-probe judge cancels on any change.
+  /// OpenVPN/Psiphon/Lantern/UR/Bridge ride the
+  /// native snapshot set instead (round 9 added
+  /// OpenVPN). Null (no shell wired) reads as no
+  /// external engines, the callbacks' standing
+  /// no-shell reading.
+  Map<String, String> Function()? labExternalEngineStates;
+
+  /// Build 2191 (R2191-1 round 2): set by the shell —
+  /// force a FRESH Mozilla core-status read (never
+  /// the poll cache, never swallowed by an in-flight
+  /// poll) and report whether it landed. The Lab run
+  /// start awaits it before capturing the external
+  /// baseline and again after the settle, so both
+  /// external legs and the connect-in-flight leg
+  /// judge the live phase: a widget/QS tap that
+  /// executed turnOn just before the marker is
+  /// starting/running in a fresh read even while
+  /// the 30 s heartbeat cache still reads off. A
+  /// failed fresh read aborts the run start
+  /// (fail-closed) instead of sweeping on a stale
+  /// phase. Null (no shell wired) reads as proven:
+  /// no external engine exists in that composition,
+  /// the same reading the two callbacks above take.
+  Future<bool> Function()? labFreshExternalStatus;
+
+  /// Build 2191 (R2191-1 round 3): set by the shell —
+  /// Mozilla's synchronously-set native on-state
+  /// (CoreService.on / the Go core's isOn(), both set
+  /// inside turnOn itself). The fresh phase alone
+  /// cannot close the pre-marker tap: Go Connect()
+  /// only flips the off-flag and requests a restart,
+  /// and PhaseStarting is set later by the supervisor
+  /// goroutine, so a tap that fully landed before the
+  /// marker can still read phase-off in both fresh
+  /// reads while its TUN is already up. The run start
+  /// reads this beside each fresh phase read and
+  /// aborts on an on-state change/appearance between
+  /// them; stable-on across both is a borrowed
+  /// session, exactly as a stable phase-running is.
+  /// Build 2191 (R2191-1 round 4): the borrow /
+  /// restore / pre-dial vetoes consult it too (see
+  /// [_labExternalOn]) — stable-on in a non-running
+  /// phase is borrowed for the vetoes as well, not
+  /// only at run start. A null result is a failed
+  /// read and aborts / vetoes fail-closed. Null
+  /// callback (no shell wired)
+  /// reads as off: no native Mozilla entry exists in
+  /// that composition, the same reading the callbacks
+  /// above take (production wiring is lock-pinned in
+  /// the shell's initState).
+  Future<bool?> Function()? labExternalOnState;
+
+  /// Build 2191 (R2191-1 round 10): set by the
+  /// shell — Mozilla's native session identity (on /
+  /// on-since / connect generation, CoreService).
+  /// The run start reads it pre-marker (comparator)
+  /// and post-settle, and the per-probe judge reads
+  /// it beside the on-state: a flip-flop preserving
+  /// the phase still moves the generation. A null
+  /// result is a failed read and aborts / cancels
+  /// fail-closed. Null callback (no shell wired)
+  /// reads as the empty identity, the callbacks'
+  /// standing no-shell reading.
+  Future<String?> Function()? labExternalOnIdentity;
 
   /// Build 2190: the auto-reconnect deferral during a Lab
   /// run has journaled for this run (once, not per
@@ -1850,10 +2041,24 @@ class XrayController extends ChangeNotifier {
   /// but begin checked only xrayUserStopSeq, so a
   /// corrupt other-engine sequence opened the phase
   /// with that discriminator dead for the run.
+  /// Build 2191 (R2191-1 round 18): an unreadable
+  /// transport identity fails the sample too,
+  /// regardless of the vpnTransportUp boolean — the
+  /// boolean's native read catch-defaults to false
+  /// on exactly the ConnectivityManager failures
+  /// the identity marks 'unreadable', so a
+  /// persistent failure beside a foreign TUN read
+  /// as proven no-transport at every judge that
+  /// required the boolean (run-start abort,
+  /// per-probe cancel, caveat, foreign vetoes).
+  /// The marker alone proves the read failed; every
+  /// judge-before-acting point now refuses /
+  /// vetoes / cancels on it through this predicate.
   bool _labSampleFailed(XrayState sample) =>
       sample.xrayUserStopSeq < 0 ||
       sample.labUserStopSeq < 0 ||
-      sample.awgUserStopSeq < 0;
+      sample.awgUserStopSeq < 0 ||
+      sample.vpnTransportIdentity == 'unreadable';
 
   /// Build 2190 (LC5-2): a state sample for a Lab
   /// judge-before-acting point, retried briefly (the
@@ -1868,6 +2073,63 @@ class XrayController extends ChangeNotifier {
       sample = await XrayPlatform.state();
     }
     return sample;
+  }
+
+  /// Build 2191 (R2191-4): one run-start read judged
+  /// against the fresh phase's total [deadline] and
+  /// the cancel latch. Up to now each fresh read
+  /// could run ~110 s (the refreshFresh wait bound
+  /// plus an unbounded own refresh) and the run start
+  /// did two, marker up and page spinning, with a
+  /// user connect's cancel latch unjudged until the
+  /// abort check after both. This races the read
+  /// against the deadline and the latch (checked
+  /// every 50 ms), returning ok:false promptly on
+  /// either — the underlying read still completes in
+  /// the background, but the run start aborts
+  /// fail-closed instead of sweeping on a phase it
+  /// never proved, and a cancel is honoured during
+  /// the read, not after it. A null [read] (no shell
+  /// wired) returns [absent] proven, the callbacks'
+  /// standing no-shell reading; a throwing read is
+  /// ok:false, never a proven value.
+  Future<({bool ok, T value})> _labBoundedRead<T>(
+    Future<T> Function()? read,
+    T absent,
+    DateTime deadline,
+    bool Function()? isCancelled,
+  ) async {
+    bool cancelled() =>
+        _dpiLabCancelRequested || (isCancelled?.call() ?? false);
+    if (read == null) return (ok: true, value: absent);
+    if (cancelled() || DateTime.now().isAfter(deadline)) {
+      return (ok: false, value: absent);
+    }
+    var done = false;
+    T? result;
+    Object? error;
+    unawaited(
+      Future<T>.sync(read).then(
+        (v) {
+          done = true;
+          result = v;
+        },
+        onError: (Object e) {
+          done = true;
+          error = e;
+        },
+      ),
+    );
+    while (!done) {
+      if (cancelled() || DateTime.now().isAfter(deadline)) {
+        return (ok: false, value: absent);
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (error != null || cancelled()) {
+      return (ok: false, value: absent);
+    }
+    return (ok: true, value: result as T);
   }
 
   /// Build 2190 (LC3-2): true when [sample]'s native
@@ -1888,14 +2150,227 @@ class XrayController extends ChangeNotifier {
           sample.labUserStopSeq >= 0 &&
           !sample.bridgeRunning);
 
-  /// Build 2190 (LC4-2): the run-start snapshot read
-  /// failed (-1) — adopt the first successful sample as
-  /// the baseline, per sequence, so detection works for
-  /// the rest of the run instead of staying dead (or,
-  /// with the old 0, false-cancelling on a pre-run stop).
-  /// A stop inside the failed-snapshot window itself is
-  /// indistinguishable from a pre-run stop and is the
-  /// named residual; the run-start retry narrows it.
+  /// Build 2191 (R2191-1 round 4): Mozilla's native
+  /// on-state for the borrow / restore / pre-dial
+  /// vetoes. Run start accepts stable-on as a
+  /// borrowed session whatever the phase, but the
+  /// vetoes judged only phase==running /
+  /// phase==starting — a stable-on Mozilla in
+  /// PhaseWaiting / PhaseError / supervisor lag
+  /// read external=false, connecting=false at every
+  /// veto, so the real-check phase opened over the
+  /// very session the run had adopted as borrowed
+  /// and its brief test sessions claim-displaced it
+  /// with no cancel and no restore. Every veto now
+  /// consults this beside the phase legs: true
+  /// vetoes, and a FAILED read (null result or a
+  /// throw) vetoes too — fail-closed, exactly as a
+  /// failed state sample refuses the borrow. Null
+  /// callback (no shell wired) reads off, the
+  /// callbacks' standing no-shell reading. Callers
+  /// await this BEFORE their state sample, so the
+  /// sample and the synchronous phase / seq / latch
+  /// legs after it judge anything that landed
+  /// during the read (an adopted landing advances
+  /// the Lab sequence; a Dart connect sets the
+  /// cancel latch).
+  Future<bool?> _labExternalOn() async {
+    final read = labExternalOnState;
+    if (read == null) return false;
+    try {
+      return await read();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Build 2191 (R2191-1 round 10): Mozilla's native
+  /// session identity for the per-probe judge, the
+  /// [_labExternalOn] shape — null callback reads
+  /// the empty identity (no shell), a failed read
+  /// is null and cancels fail-closed.
+  Future<String?> _labExternalOnIdentityNow() async {
+    final read = labExternalOnIdentity;
+    if (read == null) return '';
+    try {
+      return await read();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Build 2191 (R2191-1 round 7): snapshot-age
+  /// thresholds per engine — 1.5x the republish
+  /// cadence (Psiphon / Lantern / UR republish
+  /// every 30 s while running; Bridge every
+  /// 10 s), so one missed or slow cycle never
+  /// cancels a live session, and a dead process
+  /// or wedged publisher is judged at the first
+  /// probe past the threshold instead of the
+  /// 120 s / 30 s stale-demotion bound. A
+  /// negative age (never published, or a clock
+  /// rollback moved publishedAtMs into the
+  /// future) is unproven, never fresh.
+  static const _labSnapshotAgeLimitMs = <String, int>{
+    'psiphon': 45000,
+    'lantern': 45000,
+    'ur': 45000,
+    'bridge': 20000,
+    // Round 9: OpenVPN is read directly in the main
+    // process (age 0 by construction); the entry
+    // names it in the set, the limit never binds.
+    'openvpn': 45000,
+  };
+
+  bool _labSnapshotStale(String engine, LabEngineSnapshot snap) =>
+      snap.ageMs < 0 || snap.ageMs > (_labSnapshotAgeLimitMs[engine] ?? 45000);
+
+  /// Build 2191 (R2191-1 round 7): a baselined
+  /// engine is gone when its fresh snapshot is
+  /// missing/unreadable, no longer present, a
+  /// different session (sinceMs moved — replaced
+  /// under the run), its process is dead, or
+  /// its snapshot stopped republishing.
+  bool _labEngineGone(
+    String engine,
+    LabEngineSnapshot baseline,
+    LabEngineSnapshot? now,
+  ) =>
+      now == null ||
+      !now.present ||
+      now.sinceMs != baseline.sinceMs ||
+      // Round 8: reconnect identity — an internal
+      // reconnect/switch or a hold transition
+      // moves connected/held/connectGen while
+      // sinceMs stays put; any move is a changed
+      // egress under the borrowed session.
+      now.connected != baseline.connected ||
+      now.killSwitchHeld != baseline.killSwitchHeld ||
+      now.connectGen != baseline.connectGen ||
+      !now.processAlive ||
+      _labSnapshotStale(engine, now);
+
+  /// Build 2191 (R2191-1 round 8): snapshot
+  /// identity change between the run start's two
+  /// reads — an engine landing, dying, reconnecting
+  /// or entering/leaving a hold during the settle
+  /// aborts instead of being baselined as borrowed
+  /// (age/process excluded: the stale/dead-present
+  /// leg judges those on the second read).
+  bool _labSnapshotsChanged(
+    Map<String, LabEngineSnapshot> before,
+    Map<String, LabEngineSnapshot> after,
+  ) => after.entries.any((e) {
+    final b = before[e.key];
+    return b == null ||
+        b.present != e.value.present ||
+        b.sinceMs != e.value.sinceMs ||
+        b.connected != e.value.connected ||
+        b.killSwitchHeld != e.value.killSwitchHeld ||
+        b.connectGen != e.value.connectGen;
+  });
+
+  /// Build 2191 (R2191-1 round 9): per-engine
+  /// state identity change for the non-snapshot
+  /// engines — any key added, removed or moved
+  /// (Mozilla waiting->running behind an active OR,
+  /// a WARP/MASQUE landing/reconnect/endpoint
+  /// switch behind it) is a changed egress.
+  bool _labExternalStatesChanged(
+    Map<String, String> before,
+    Map<String, String> after,
+  ) =>
+      before.length != after.length ||
+      before.entries.any((e) => after[e.key] != e.value);
+
+  /// Build 2191 (R2191-1 round 8): any snapshot
+  /// engine present right now (running, connected
+  /// or kill-switch-held), for the real-check
+  /// vetoes — a hold or landing that appeared
+  /// after the baseline (per-probe appearance
+  /// cancels the sweep, but the phase legs race
+  /// it) vetoes named as another engine, never
+  /// journaled as another app's VPN. Null =
+  /// unreadable, vetoes fail-closed.
+  Future<bool?> _labSnapshotEnginePresent() async {
+    final snaps = await XrayPlatform.labEngineSnapshots();
+    if (snaps == null) return null;
+    return snaps.values.any((s) => s.present);
+  }
+
+  /// Build 2191 (R2191-1 round 7): VPN transport
+  /// is up and no Ember session owns it — another
+  /// app's VPN. The sweep borrows it by design
+  /// (and its disappearance cancels), but the
+  /// real-check begin/restore must refuse over
+  /// it exactly as over bridgeRunning: up to
+  /// round 6 the phase opened, every brief
+  /// session failed VpnService.prepare() against
+  /// the foreign tunnel, and candidates graded
+  /// real-failed instead of unverified/refused
+  /// with no journal naming it. Ownership is
+  /// every Ember leg that can hold the transport:
+  /// the Xray sample running or kill-switch-held,
+  /// the Bridge claim, Mozilla's native on-state,
+  /// or any external engine active (Psiphon /
+  /// Lantern / OpenVPN / WARP / MASQUE / UR —
+  /// those veto on their own legs, named as
+  /// another engine). What remains is foreign.
+  bool _labForeignTransport(
+    XrayState sample,
+    bool? externalOn,
+    bool externalActive,
+  ) =>
+      sample.vpnTransportUp &&
+      !sample.running &&
+      !sample.killSwitchHeld &&
+      !sample.bridgeRunning &&
+      externalOn == false &&
+      !externalActive;
+
+  /// Build 2191 (SA-2 + R2191-1): true when the
+  /// session state changed between the two
+  /// post-marker reads at run start — a shade
+  /// connect/stop that landed just before the native
+  /// marker could gate it (or was still invisible at
+  /// the first read through service-start lag) moved
+  /// a stop sequence or the session identity itself
+  /// across the settle between the reads.
+  /// Only identity fields compare: byte counters and
+  /// handshake ages move on their own and prove
+  /// nothing. The caller aborts the run honestly on a
+  /// change instead of sweeping through a tunnel (or
+  /// a stop) it never saw land.
+  bool _labRunStartChanged(XrayState before, XrayState after) =>
+      before.xrayUserStopSeq != after.xrayUserStopSeq ||
+      before.labUserStopSeq != after.labUserStopSeq ||
+      before.awgUserStopSeq != after.awgUserStopSeq ||
+      before.running != after.running ||
+      before.sinceMs != after.sinceMs ||
+      before.paused != after.paused ||
+      before.killSwitchHeld != after.killSwitchHeld ||
+      before.userStopped != after.userStopped ||
+      before.bridgeRunning != after.bridgeRunning ||
+      before.vpnTransportUp != after.vpnTransportUp ||
+      // Round 10: a foreign-to-foreign swap inside
+      // the start window keeps the boolean up — the
+      // owner/session identity is the leg that sees
+      // it, against the pre-marker comparator and
+      // across the settle alike.
+      before.vpnTransportIdentity != after.vpnTransportIdentity;
+
+  /// Build 2190 (LC4-2): no snapshot yet (-1) — adopt
+  /// the first successful sample as the baseline, per
+  /// sequence, so detection works instead of staying
+  /// dead (or, with the old 0, false-cancelling on a
+  /// pre-run stop). Build 2191 (SA-2 + R2191-1): this
+  /// now only covers the run-start window itself — a
+  /// failed or unstable run-start read aborts before
+  /// the sweep (adopted values are then inert: every
+  /// reader is gated on the run flag, and the next
+  /// run resets them), and the verified second read
+  /// overwrites any window adoption with the stable
+  /// baseline.
   void _adoptLabStopSeqSnapshot(XrayState sample) {
     if (_labXrayStopSeqAtRunStart < 0 && sample.xrayUserStopSeq >= 0) {
       _labXrayStopSeqAtRunStart = sample.xrayUserStopSeq;
@@ -1921,6 +2396,113 @@ class XrayController extends ChangeNotifier {
   /// otherwise record post-stop churn.
   Future<void> _checkLabNativeStopSeq() async {
     if (!_dpiLabRunning || _dpiLabCancelRequested) return;
+    // Build 2191 (R2191-1 round 6): external
+    // disappearance, judged per probe against the
+    // run-start baseline. The sequence legs cannot
+    // see a death that advances nothing: a borrowed
+    // Psiphon/Lantern/UR/Bridge session whose engine
+    // process is killed (onRevoke never runs in a
+    // dead process; its claim and published snapshot
+    // outlive it, so Dart caches read connected for
+    // up to the snapshot's stale bound), a Mozilla
+    // proxy-mode core death (no TUN, no revoke,
+    // on-state stays true — only the phase leaves
+    // running), or a shade/revoke death whose
+    // sequence write failed (the note's unproven
+    // result is ignored by those callers by design).
+    // Presence at baseline (external active, native
+    // on-state, or VPN transport) that is gone now
+    // cancels honestly; an unreadable leg (failed
+    // fresh phase, failed on-state read) cancels
+    // fail-closed — the run never records verdicts
+    // across a session it can no longer see. The
+    // fresh/on reads run BEFORE the sample, so the
+    // sample's sequences and transport judge
+    // anything that landed during them (the vetoes'
+    // order). Round 7: the own-process engines are
+    // judged per engine against their snapshot
+    // baseline (presence / sinceMs identity /
+    // process liveness / snapshot age past the
+    // republish threshold), read fresh before the
+    // sample like the on-state — a proxy-only
+    // underlay death behind another session's
+    // transport, and one death behind a second
+    // presence, now cancel at the next probe
+    // instead of at the 120 s stale demotion.
+    // Round 8: appearance is judged too — an
+    // engine absent at baseline that auto-lands
+    // mid-sweep (always-on/sticky restart, hold
+    // auto-reconnect; the marker gates widget/QS/
+    // notification, not the system) moved no leg:
+    // snapshots were read only when the baseline
+    // was non-empty and the active/on legs were
+    // gated on baseline-true. Snapshots and the
+    // on-state are now read per probe regardless
+    // of baseline, absent->present cancels, the
+    // active/on legs judge flips either way
+    // (Mozilla waiting->running included), a
+    // connect-in-flight appearance (internal
+    // reconnect) cancels, and the Xray/AWG
+    // kill-switch hold flip cancels. Nothing
+    // borrowed is no longer a reason to skip the
+    // judge. Round 9: appearance is judged for the
+    // transport and the non-snapshot engines too —
+    // a foreign VPN landing from a no-transport
+    // baseline, the Xray-death/foreign-rise swap
+    // (running/bridge/paused/sinceMs flips, foreign
+    // owner appearance), a Mozilla waiting->running
+    // or WARP/MASQUE landing masked by the active
+    // OR (per-engine state identity), and OpenVPN
+    // in the snapshot set (hold present, named
+    // another engine, never another app). Round
+    // 10: identity, not class — a foreign-to-foreign
+    // swap under a foreign baseline (transport
+    // owner/session identity in the sample) and a
+    // Mozilla flip-flop/server switch preserving
+    // running (session identity in the external
+    // states + the native connect generation) move
+    // a leg now; both saturated every boolean.
+    var externalUnreadable = false;
+    bool? externalOnNow;
+    final mozillaBaselineState = _labExternalStatesAtRunStart['mozilla'];
+    if (_labExternalOnAtRunStart ||
+        (mozillaBaselineState != null &&
+            !mozillaBaselineState.startsWith('off/') &&
+            mozillaBaselineState != 'unknown')) {
+      // Fresh phase first: a proxy-mode core death
+      // leaves the on-state true and only the phase
+      // moves, and the phase leg below reads the
+      // poll cache without this.
+      final fresh = labFreshExternalStatus;
+      if (fresh != null) {
+        try {
+          externalUnreadable = !await fresh();
+        } catch (_) {
+          externalUnreadable = true;
+        }
+      }
+    }
+    // Round 8: the on-state per probe even when
+    // absent at baseline — its appearance is an
+    // auto-landing. A failed read is unreadable.
+    externalOnNow = await _labExternalOn();
+    if (externalOnNow == null) externalUnreadable = true;
+    // Round 10: Mozilla's native session identity
+    // beside the on-state, before the sample like
+    // it — a flip-flop preserving the phase moves
+    // the connect generation. A failed read is
+    // unreadable, fail-closed below.
+    final externalOnIdentityNow = await _labExternalOnIdentityNow();
+    if (externalOnIdentityNow == null) {
+      externalUnreadable = true;
+    }
+    // Round 7/8: fresh per-engine snapshots before
+    // the sample, ALWAYS (even baseline empty —
+    // appearance has no other leg). A failed read
+    // is unreadable, fail-closed below — never
+    // "still present" and never "still absent".
+    final engineSnapshotsNow = await XrayPlatform.labEngineSnapshots();
+    if (engineSnapshotsNow == null) externalUnreadable = true;
     // Build 2190 (LC6-2): through the sampler — a failed
     // raw read here read seq -1 / paused false and the
     // sweep verdict this check exists to drop was
@@ -1944,6 +2526,103 @@ class XrayController extends ChangeNotifier {
     }
     _adoptLabStopSeqSnapshot(sample);
     if (_dpiLabRunning && _labNativeStopAdvanced(sample)) {
+      _cancelDpiLabRunForConnect(stopOrigin: true);
+      return;
+    }
+    if (!_dpiLabRunning || _dpiLabCancelRequested) {
+      return;
+    }
+    final engineAppeared =
+        engineSnapshotsNow?.entries.any(
+          (e) => e.value.present && !_labEngineBaseline.containsKey(e.key),
+        ) ??
+        false;
+    // Round 9: per-engine identity for the
+    // non-snapshot engines, read with the sample so
+    // a landing behind an already-active OR (Mozilla
+    // waiting->running, WARP/MASQUE behind another
+    // engine) judges here, not by the OR boolean.
+    final externalStatesNow =
+        labExternalEngineStates?.call() ?? const <String, String>{};
+    final externalStatesChanged = _labExternalStatesChanged(
+      _labExternalStatesAtRunStart,
+      externalStatesNow,
+    );
+    final externalActiveNow = labExternalEngineActive?.call() ?? false;
+    // Round 9: transport appearance and the swap
+    // shape. A snapshot engine present now (an
+    // OpenVPN hold included) is an Ember owner, so
+    // its transport is never named foreign; what
+    // remains up with no owner, when the baseline
+    // transport was not foreign, is another app's
+    // VPN appearing (or replacing a dead borrowed
+    // session) mid-sweep.
+    final snapshotPresentNow =
+        engineSnapshotsNow?.values.any((s) => s.present) ?? false;
+    final foreignTransportNow =
+        _labForeignTransport(sample, externalOnNow, externalActiveNow) &&
+        !snapshotPresentNow;
+    final foreignAppeared =
+        foreignTransportNow && !_labForeignTransportAtRunStart;
+    // Round 10: the identity legs. Transport
+    // identity moving (a foreign-to-foreign swap
+    // under a foreign baseline, or any owner/session
+    // replacement) and Mozilla's native identity
+    // moving (a flip-flop preserving the phase)
+    // cancel; an unreadable transport identity
+    // cannot prove the owner held, so it cancels
+    // fail-closed too — round 18: regardless of
+    // the vpnTransportUp boolean, whose native
+    // read catch-defaults to false on the same
+    // failure the identity marks unreadable (the
+    // sample-failed leg above already cancels on
+    // it; this leg keeps the identity judge itself
+    // boolean-free).
+    final transportIdentityChanged =
+        sample.vpnTransportIdentity != _labTransportIdentityAtRunStart ||
+        sample.vpnTransportIdentity == 'unreadable';
+    final externalOnIdentityChanged =
+        externalOnIdentityNow != null &&
+        externalOnIdentityNow != _labExternalOnIdentityAtRunStart;
+    final foreignSwapped = foreignTransportNow && transportIdentityChanged;
+    final externalChanged =
+        externalUnreadable ||
+        engineAppeared ||
+        externalStatesChanged ||
+        externalOnIdentityChanged ||
+        transportIdentityChanged ||
+        foreignAppeared ||
+        sample.vpnTransportUp != _labVpnTransportAtRunStart ||
+        sample.running != _labRunningAtRunStart ||
+        sample.bridgeRunning != _labBridgeRunningAtRunStart ||
+        sample.paused != _labPausedAtRunStart ||
+        sample.sinceMs != _labSinceMsAtRunStart ||
+        externalOnNow != _labExternalOnAtRunStart ||
+        externalActiveNow != _labExternalActiveAtRunStart ||
+        (labExternalConnectInFlight?.call() ?? false) ||
+        sample.killSwitchHeld != _labKillSwitchHeldAtRunStart ||
+        _labEngineBaseline.entries.any(
+          (e) => _labEngineGone(e.key, e.value, engineSnapshotsNow?[e.key]),
+        );
+    if (externalChanged) {
+      diagnostics.add(
+        'dpilab',
+        engineAppeared || externalStatesChanged || externalOnIdentityChanged
+            ? 'DPI Lab run cancelled: another engine '
+                  'connected while the run was '
+                  'measuring, so the network changed '
+                  'under the run.'
+            : foreignAppeared || foreignSwapped
+            ? 'DPI Lab run cancelled: another app\'s VPN '
+                  'connected while the run was '
+                  'measuring, so the network changed '
+                  'under the run.'
+            : 'DPI Lab run cancelled: the session that was '
+                  'connected when the run started is gone or '
+                  'could not be read, so the network changed '
+                  'under the run.',
+        ok: false,
+      );
       _cancelDpiLabRunForConnect(stopOrigin: true);
     }
   }
@@ -7883,12 +8562,11 @@ class XrayController extends ChangeNotifier {
       // the app's own stops carry an origin extra and do
       // not advance it) and the paused flag are the
       // discriminators the Lab's own stops cannot forge.
-      if (_dpiLabRunning &&
-          DateTime.now().millisecondsSinceEpoch - _labMarkerRefreshedAtMs >
-              60000) {
-        _labMarkerRefreshedAtMs = DateTime.now().millisecondsSinceEpoch;
-        unawaited(AndroidCore.setDpiLabRunning(true));
-      }
+      // Build 2191 (SA-1): no marker heartbeat here —
+      // this poll does not run during a disconnected
+      // sweep, so the heartbeat is the run-owned
+      // _labMarkerHeartbeat timer instead (armed at run
+      // start regardless of session state).
       if (_dpiLabRunning &&
           _labRealPhaseOpen &&
           (_labSeqAdvanced(sample.xrayUserStopSeq, _labNativeStopSeqAtPhase) ||
@@ -12647,6 +13325,23 @@ class XrayController extends ChangeNotifier {
       _labRealPhaseRefused = true;
       return false;
     }
+    // Build 2191 (R2191-1 round 4): Mozilla's native
+    // on-state beside the phase legs below — a
+    // stable-on session in PhaseWaiting/Error/lag
+    // (adopted as borrowed at run start) reads
+    // external=false, connecting=false, and the
+    // phase must not open over it. Read BEFORE the
+    // sample so the sample/seq/latch legs judge
+    // anything landing during the read; a failed
+    // read vetoes fail-closed.
+    final externalOnAtBegin = await _labExternalOn();
+    // Build 2191 (R2191-1 round 8): snapshot
+    // engines present right now (hold included),
+    // read before the sample like the on-state —
+    // a hold/landing that appeared after the
+    // baseline vetoes named as another engine;
+    // unreadable vetoes fail-closed below.
+    final snapshotPresentAtBegin = await _labSnapshotEnginePresent();
     // Build 2190 (LC2-2): judge the borrow against a
     // fresh native sample, and snapshot the notification
     // stop sequence before the borrow disconnect — an
@@ -12687,15 +13382,38 @@ class XrayController extends ChangeNotifier {
       );
       return false;
     }
-    if (labExternalEngineActive?.call() ?? false) {
-      // Build 2190 (LC2-1): another engine landed during
-      // the sweep — brief test sessions would displace
-      // it through the native claim. Refuse honestly.
+    if (state.killSwitchHeld) {
+      // Build 2191 (R2191-1 round 8): an Xray/AWG
+      // kill-switch hold is a user protection, like
+      // paused — brief test sessions would reuse
+      // and clear the blackhole and restoreId is
+      // empty (running was false), silently
+      // dropping the protection. Refuse; the hold
+      // stands exactly as the user left it.
       _labRealPhaseRefused = true;
       diagnostics.add(
         'dpilab',
-        'The real check could not run: another engine '
-            'is holding the tunnel.',
+        'The real check could not run: the kill '
+            'switch is holding the tunnel.',
+        ok: false,
+      );
+      return false;
+    }
+    final externalActiveAtBegin = labExternalEngineActive?.call() ?? false;
+    if (externalOnAtBegin != false || externalActiveAtBegin) {
+      // Build 2190 (LC2-1): another engine landed during
+      // the sweep — brief test sessions would displace
+      // it through the native claim. Refuse honestly.
+      // Round 4: native-on in a non-running phase (or
+      // an unreadable on-state) refuses the same way.
+      _labRealPhaseRefused = true;
+      diagnostics.add(
+        'dpilab',
+        externalOnAtBegin == null
+            ? 'The real check could not run: the session '
+                  'state could not be read.'
+            : 'The real check could not run: another engine '
+                  'is holding the tunnel.',
         ok: false,
       );
       return false;
@@ -12749,10 +13467,47 @@ class XrayController extends ChangeNotifier {
       _labRealPhaseRefused = true;
       return false;
     }
+    // Build 2191 (R2191-1 round 7): transport up
+    // with no Ember owner is another app's VPN —
+    // refuse like bridgeRunning, naming it, so
+    // candidates grade unverified/refused instead
+    // of real-failed against prepare(). A
+    // baselined own-process engine refuses the
+    // same way whatever the Dart caches read by
+    // now (dual-presence: the OR active leg can
+    // read false over a snapshot-present engine).
+    if (_labEngineBaseline.isNotEmpty ||
+        snapshotPresentAtBegin != false ||
+        _labForeignTransport(state, externalOnAtBegin, externalActiveAtBegin)) {
+      diagnostics.add(
+        'dpilab',
+        _labEngineBaseline.isNotEmpty || snapshotPresentAtBegin == true
+            ? 'The real check could not run: another '
+                  'engine is holding the tunnel.'
+            : snapshotPresentAtBegin == null
+            ? 'The real check could not run: the session '
+                  'state could not be read.'
+            : 'The real check could not run: another '
+                  'app\'s VPN is holding the tunnel, so '
+                  'the candidates stay unverified.',
+        ok: false,
+      );
+      _labRealPhaseRefused = true;
+      return false;
+    }
     _labRealPhaseOpen = true;
     _labRealCheckActive = true;
     var bridgeAfterBorrow = false;
+    var foreignAfterBorrow = false;
     var borrowSampleFailed = false;
+    // Round 8: snapshot engine present after the
+    // borrow (hold/landing), judged in the abort
+    // test below; false until the borrow reads it.
+    bool? snapshotPresentAfterBorrow = false;
+    // Build 2191 (R2191-1 round 4): the post-borrow
+    // on-state re-check (judged in the abort test
+    // below); false until the borrow window reads it.
+    bool? externalOnAfterBorrow = false;
     if (state.running && _connectedProfileId.isNotEmpty) {
       _labRealRestoreProfileId = _connectedProfileId;
     }
@@ -12784,8 +13539,40 @@ class XrayController extends ChangeNotifier {
       // shade stop (or a landed Bridge session) it never
       // saw. Retry, then abort the phase honestly —
       // the same refusal begin makes at its entry.
+      // Round 4: the native on-state re-read before
+      // the sample, for the abort test below.
+      externalOnAfterBorrow = await _labExternalOn();
+      snapshotPresentAfterBorrow = await _labSnapshotEnginePresent();
       final afterBorrow = await _labStateSample();
       bridgeAfterBorrow = afterBorrow.bridgeRunning;
+      // Round 7: the borrow disconnect dropped
+      // Ember's transport; transport still up with
+      // no Ember owner is a foreign tunnel that
+      // was masked by (or landed behind) the
+      // borrowed session — abort named, below.
+      foreignAfterBorrow = _labForeignTransport(
+        afterBorrow,
+        externalOnAfterBorrow,
+        labExternalEngineActive?.call() ?? false,
+      );
+      if (foreignAfterBorrow) {
+        diagnostics.add(
+          'dpilab',
+          // Round 8: a snapshot engine's hold is
+          // Ember's own — name it another engine,
+          // never another app's VPN.
+          snapshotPresentAfterBorrow == true
+              ? 'The real check could not run: another '
+                    'engine is holding the tunnel.'
+              : snapshotPresentAfterBorrow == null
+              ? 'The real check could not run: the session '
+                    'state could not be read.'
+              : 'The real check could not run: another '
+                    'app\'s VPN is holding the tunnel, so '
+                    'the candidates stay unverified.',
+          ok: false,
+        );
+      }
       borrowSampleFailed = _labSampleFailed(afterBorrow);
       if (borrowSampleFailed) {
         diagnostics.add(
@@ -12801,7 +13588,8 @@ class XrayController extends ChangeNotifier {
             _labNativeStopSeqAtPhase,
           ) ||
           _labNativeStopAdvanced(afterBorrow) ||
-          afterBorrow.paused) {
+          afterBorrow.paused ||
+          afterBorrow.killSwitchHeld) {
         _cancelDpiLabRunForConnect(stopOrigin: true);
       }
     }
@@ -12822,7 +13610,10 @@ class XrayController extends ChangeNotifier {
     if (_dpiLabCancelRequested ||
         connecting ||
         bridgeAfterBorrow ||
+        foreignAfterBorrow ||
+        snapshotPresentAfterBorrow != false ||
         borrowSampleFailed ||
+        externalOnAfterBorrow != false ||
         (labExternalEngineActive?.call() ?? false) ||
         (labExternalConnectInFlight?.call() ?? false)) {
       _labRealPhaseOpen = false;
@@ -12886,18 +13677,72 @@ class XrayController extends ChangeNotifier {
       // it never saw (the pre-dial sample re-checked
       // most of it, but this gate must not act on a
       // dead read either).
+      // Build 2191 (R2191-1 round 4): the native
+      // on-state beside the phase legs — a stable-on
+      // Mozilla in a non-running phase vetoes the
+      // restore exactly as phase-running does, and a
+      // failed read vetoes fail-closed. Read before
+      // the sample, as at begin.
+      final externalOnAtEnd = await _labExternalOn();
+      // Round 8: snapshot presence + the Xray/AWG
+      // hold veto the restore like paused — the
+      // dial must never clear a kill-switch
+      // blackhole or claim over a held engine.
+      final snapshotPresentAtEnd = await _labSnapshotEnginePresent();
       final landed = await _labStateSample();
       // Build 2190 (LC3-1/LC3-2): still-connecting counts
       // beside landed — the restore dial's stopOtherEngine
       // must never stop a session that is landing, and a
       // shade stop during the run vetoes the restore
       // exactly as the cancel latch does.
+      final externalActiveAtEnd = labExternalEngineActive?.call() ?? false;
+      // Round 7: transport with no Ember owner
+      // (another app's VPN) and a baselined
+      // own-process engine veto the restore like
+      // bridgeRunning — the dial's prepare() /
+      // claim must never run against either.
+      final foreignTransportAtEnd = _labForeignTransport(
+        landed,
+        externalOnAtEnd,
+        externalActiveAtEnd,
+      );
+      if (landed.killSwitchHeld) {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab: your session was not reconnected '
+              'after the real checks: the kill switch '
+              'is holding the tunnel.',
+          ok: false,
+        );
+      } else if (_labEngineBaseline.isNotEmpty ||
+          snapshotPresentAtEnd == true) {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab: your session was not reconnected '
+              'after the real checks: another engine '
+              'is holding the tunnel.',
+          ok: false,
+        );
+      } else if (foreignTransportAtEnd) {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab: your session was not reconnected '
+              'after the real checks: another app\'s '
+              'VPN is holding the tunnel.',
+          ok: false,
+        );
+      }
       final foreignSession =
           _labSampleFailed(landed) ||
-          (labExternalEngineActive?.call() ?? false) ||
+          externalOnAtEnd != false ||
+          externalActiveAtEnd ||
           (labExternalConnectInFlight?.call() ?? false) ||
           _labNativeStopAdvanced(landed) ||
           landed.bridgeRunning ||
+          landed.killSwitchHeld ||
+          snapshotPresentAtEnd != false ||
+          _labEngineBaseline.isNotEmpty ||
+          foreignTransportAtEnd ||
           (landed.running && landed.sinceMs != _labTestSessionSinceMs);
       if (!_dpiLabCancelRequested &&
           !foreignSession &&
@@ -12930,6 +13775,10 @@ class XrayController extends ChangeNotifier {
           // inside the dial first. Retry, then veto the
           // dial on a still-failed sample, exactly as
           // begin refuses a failed entry sample.
+          // Round 4: the pre-dial on-state re-read
+          // before the sample, judged in dialVetoed.
+          final externalOnBeforeDial = await _labExternalOn();
+          final snapshotPresentBeforeDial = await _labSnapshotEnginePresent();
           final beforeDial = await _labStateSample();
           final seqBeforeDial = beforeDial.xrayUserStopSeq;
           if (_labSampleFailed(beforeDial)) {
@@ -12941,17 +13790,36 @@ class XrayController extends ChangeNotifier {
               ok: false,
             );
           }
+          final externalActiveBeforeDial =
+              labExternalEngineActive?.call() ?? false;
           final dialVetoed =
               _labSampleFailed(beforeDial) ||
               _dpiLabCancelRequested ||
               _labRestoreStopRequested ||
               _tunnelGen != _labRealPhaseGen ||
-              (labExternalEngineActive?.call() ?? false) ||
+              externalOnBeforeDial != false ||
+              externalActiveBeforeDial ||
               (labExternalConnectInFlight?.call() ?? false) ||
               _labNativeStopAdvanced(beforeDial) ||
               beforeDial.bridgeRunning ||
+              beforeDial.killSwitchHeld ||
+              snapshotPresentBeforeDial != false ||
+              _labEngineBaseline.isNotEmpty ||
+              _labForeignTransport(
+                beforeDial,
+                externalOnBeforeDial,
+                externalActiveBeforeDial,
+              ) ||
               (beforeDial.running &&
                   beforeDial.sinceMs != _labTestSessionSinceMs);
+          // Build 2191 (R2191-1 round 5): the
+          // "reconnected" journal below fires only
+          // when the post-dial judgement proves the
+          // restored session still stands — the old
+          // gate read the pre-restore sample, so it
+          // could fire over a session a landing
+          // during the dial had already displaced.
+          var restoreStood = false;
           if (!dialVetoed) {
             _labRestoreDial = true;
             _labRestoreCompleter = Completer<void>();
@@ -12981,6 +13849,30 @@ class XrayController extends ChangeNotifier {
               // connect during the dial is still waiting
               // on the completer, so nothing of the
               // user's is stopped).
+              // Build 2191 (R2191-1 round 5): the dial
+              // was the one await with no native-stop
+              // leg after it — an adopted landing
+              // during it advances the LAB sequence,
+              // which the old post-dial test read and
+              // ignored (only the 2 s poll could rescue,
+              // and a landing in its last interval
+              // escaped). Either order harmed: landing
+              // first, the dial's claim displaced the
+              // landed session and the restored one
+              // stood with no cancel; dial first, the
+              // landing displaced the restored session
+              // and the test still passed. The on-state
+              // re-read (before the sample, as at every
+              // veto, so the sample judges a landing
+              // during the read) and the native-stop
+              // advance now judge here with the same
+              // stop/cancel consequence: a restored
+              // session still running is stopped, a
+              // landed session that displaced it
+              // (afterDial not running) is left standing.
+              final externalOnAfterDial = await _labExternalOn();
+              final snapshotPresentAfterDial =
+                  await _labSnapshotEnginePresent();
               final afterDial = await _labStateSample();
               if (_labSampleFailed(afterDial)) {
                 diagnostics.add(
@@ -12994,12 +13886,23 @@ class XrayController extends ChangeNotifier {
               }
               if (_labRestoreStopRequested ||
                   _labSampleFailed(afterDial) ||
+                  externalOnAfterDial != false ||
+                  _labForeignTransport(
+                    afterDial,
+                    externalOnAfterDial,
+                    labExternalEngineActive?.call() ?? false,
+                  ) ||
+                  _labNativeStopAdvanced(afterDial) ||
                   _labSeqAdvanced(afterDial.xrayUserStopSeq, seqBeforeDial) ||
+                  snapshotPresentAfterDial != false ||
+                  afterDial.killSwitchHeld ||
                   afterDial.paused) {
                 _cancelDpiLabRunForConnect(stopOrigin: true);
                 if (afterDial.running || _labSampleFailed(afterDial)) {
                   await _stopTunnel();
                 }
+              } else {
+                restoreStood = afterDial.running;
               }
             } finally {
               _labRestoreDial = false;
@@ -13010,7 +13913,9 @@ class XrayController extends ChangeNotifier {
               _labRestoreCompleter = null;
             }
           }
-          if (state.running && !_labRestoreStopRequested) {
+          if (restoreStood &&
+              !_dpiLabCancelRequested &&
+              !_labRestoreStopRequested) {
             diagnostics.add(
               'dpilab',
               'DPI Lab: your session (${target.name}) was '
@@ -13131,7 +14036,12 @@ class XrayController extends ChangeNotifier {
       // cancel to stop-origin.
       final prepState = await _labStateSample();
       if (_dpiLabCancelRequested) return null;
+      // Round 4: the shared Lab sequence too — an
+      // adopted Mozilla landing during prep advanced
+      // it, and connecting the brief session now
+      // would claim-displace that user session.
       if (_labSampleFailed(prepState) ||
+          _labNativeStopAdvanced(prepState) ||
           _labSeqAdvanced(prepState.xrayUserStopSeq, seqAtCheckStart) ||
           prepState.paused) {
         if (_labSampleFailed(prepState)) {
@@ -13189,6 +14099,7 @@ class XrayController extends ChangeNotifier {
         final judge = await _labStateSample();
         if (!_dpiLabCancelRequested &&
             (_labSampleFailed(judge) ||
+                _labNativeStopAdvanced(judge) ||
                 _labSeqAdvanced(judge.xrayUserStopSeq, seqAtCheckStart) ||
                 judge.paused ||
                 judge.userStopped)) {
@@ -13219,7 +14130,13 @@ class XrayController extends ChangeNotifier {
       // grade unverified, exactly as a seen stop does.
       final settled = await _labStateSample();
       if (_dpiLabCancelRequested) return null;
+      // Round 4: a landing during the settle advanced
+      // the shared sequence even while a session
+      // still reads running (the landed Mozilla) —
+      // fetching now could pass through ITS tunnel
+      // and grade the candidate on it.
       if (_labSampleFailed(settled) ||
+          _labNativeStopAdvanced(settled) ||
           (!settled.running &&
               (_labSeqAdvanced(settled.xrayUserStopSeq, seqAtCheckStart) ||
                   settled.paused ||
@@ -13246,6 +14163,32 @@ class XrayController extends ChangeNotifier {
         socksPass: _lanPass,
         ipv6Route: settings.ipv6Route,
       );
+      // Build 2191 (R2191-1 round 4): judge the fetch
+      // against a post-fetch sample BEFORE any
+      // verdict — a user connect landing during the
+      // fetch (the adopted fall-through advancing
+      // the shared sequence, displacing the test
+      // session) could let the fetch pass through
+      // the landed tunnel, and the pass below would
+      // grade the candidate on the user's session.
+      // Advanced or unreadable: cancel, grade
+      // could-not-run, verdict drops. The failure
+      // branch below judges this same sample.
+      final after = await _labStateSample();
+      if (_dpiLabCancelRequested) return null;
+      if (_labSampleFailed(after) || _labNativeStopAdvanced(after)) {
+        if (_labSampleFailed(after)) {
+          diagnostics.add(
+            'dpilab',
+            'The real check could not run: the session '
+                'state could not be read.',
+            ok: false,
+          );
+        }
+        _cancelDpiLabRunForConnect(stopOrigin: true);
+        _releaseLabPhaseConnecting();
+        return null;
+      }
       if (r == null) return null;
       if (r.error == 'no-vpn') return null;
       if (!r.ok) {
@@ -13261,21 +14204,13 @@ class XrayController extends ChangeNotifier {
         // strategy failure (realFailed, recorded). Still
         // failed cannot rule the stop out, so it grades
         // could-not-run and cancels, never a failure.
-        final after = await _labStateSample();
-        if (_dpiLabCancelRequested) return null;
-        if (_labSampleFailed(after) ||
-            (!after.running &&
-                (after.userStopped ||
-                    after.paused ||
-                    _labSeqAdvanced(after.xrayUserStopSeq, seqAtCheckStart)))) {
-          if (_labSampleFailed(after)) {
-            diagnostics.add(
-              'dpilab',
-              'The real check could not run: the session '
-                  'state could not be read.',
-              ok: false,
-            );
-          }
+        // (The post-fetch sample above already judged
+        // failed/advanced; this leg is the Xray
+        // session's own stop marks.)
+        if (!after.running &&
+            (after.userStopped ||
+                after.paused ||
+                _labSeqAdvanced(after.xrayUserStopSeq, seqAtCheckStart))) {
           _cancelDpiLabRunForConnect(stopOrigin: true);
           _releaseLabPhaseConnecting();
           return null;
@@ -13392,6 +14327,18 @@ class XrayController extends ChangeNotifier {
       return const [];
     }
     _dpiLabRunning = true;
+    // Build 2191 (SA-1): arm the run-owned marker
+    // heartbeat NOW, synchronously and unconditionally
+    // — no session-state precondition. A disconnected
+    // sweep has no session poll ticking, and the
+    // marker must stay fresh for the WHOLE run either
+    // way (it reads stale native-side at 30 minutes).
+    // Cancelled in the finally below on every exit.
+    _labMarkerHeartbeat?.cancel();
+    _labMarkerHeartbeat = Timer.periodic(const Duration(seconds: 60), (_) {
+      if (!_dpiLabRunning) return;
+      unawaited(AndroidCore.setDpiLabRunning(true, heartbeat: true));
+    });
     // Build 2190: per-run cancellation state resets at
     // run start (the cancel latch itself is read by the
     // page after the run, so it is never reset at run
@@ -13408,36 +14355,539 @@ class XrayController extends ChangeNotifier {
     _labOtherStopSeqAtRunStart = -1;
     _labAwgStopSeqAtRunStart = -1;
     _labBridgeRunningAtRunStart = false;
+    _labExternalActiveAtRunStart = false;
+    _labExternalOnAtRunStart = false;
+    _labVpnTransportAtRunStart = false;
+    _labRunningAtRunStart = false;
+    _labPausedAtRunStart = false;
+    _labSinceMsAtRunStart = 0;
+    _labForeignTransportAtRunStart = false;
+    _labTransportIdentityAtRunStart = '';
+    _labExternalOnIdentityAtRunStart = '';
+    _labExternalStatesAtRunStart = const {};
+    _labKillSwitchHeldAtRunStart = false;
+    _labEngineBaseline.clear();
     _labTestSessionSinceMs = 0;
     _labTestSessionGen = -1;
     _labReconnectDeferJournaled = false;
-    // Build 2190 (LC3-2): snapshot the native shade-stop
-    // sequences BEFORE the marker is set — a shade stop
-    // after the marker advances a sequence past this
-    // snapshot and cancels the run (poll + per-probe
-    // check); a stop before it changed the network
-    // before the sweep measured anything.
-    // Build 2190 (LC4-2): a failed snapshot read (-1)
-    // retries briefly before the marker is set — a
-    // snapshot that never succeeds adopts the first
-    // good sample instead (see
-    // _adoptLabStopSeqSnapshot), never a fabricated 0
-    // a pre-run shade stop would then "advance" past.
-    // LC6-2: the one sampler, not a hand-rolled copy —
-    // every Lab judge point reads through it, so the
-    // lock's raw-site count can pin the rest.
-    final atStart = await _labStateSample();
-    _labXrayStopSeqAtRunStart = atStart.xrayUserStopSeq;
-    _labOtherStopSeqAtRunStart = atStart.labUserStopSeq;
-    _labAwgStopSeqAtRunStart = atStart.awgUserStopSeq;
-    _labBridgeRunningAtRunStart = atStart.bridgeRunning;
-    // Build 2190 (LC2-1): the native marker gates the
-    // widget / QS tile / notification Resume, which
-    // never reach Dart — they stand down (open the app /
-    // stay paused) instead of landing a connect mid-run.
-    await AndroidCore.setDpiLabRunning(true);
-    _labMarkerRefreshedAtMs = DateTime.now().millisecondsSinceEpoch;
     try {
+      // Build 2191 (R2191-4 + R2191-1 round 9): the
+      // whole start phase — the pre-marker comparator
+      // reads, both fresh reads, both native on-state
+      // reads, both samples and the settle between
+      // them — shares ONE 20 s deadline. A sick core
+      // used to hold the marker for minutes here
+      // (each fresh read up to ~110 s, twice), with
+      // the cancel latch unjudged until the abort
+      // check below; now every read races the
+      // deadline and the latch through
+      // _labBoundedRead, and a timeout aborts
+      // fail-closed exactly as a failed read does.
+      // The marker set below stays awaited and
+      // unbounded: it is a synchronous platform-thread
+      // file write, and racing it could let a late set
+      // land after the finally's clear.
+      final freshDeadline = DateTime.now().add(const Duration(seconds: 20));
+      // Build 2191 (R2191-1 round 9): pre-marker
+      // COMPARATOR reads — per-engine states, the
+      // snapshot set and the session sample, all
+      // BEFORE the marker and the fresh window. Up
+      // to round 8 the first snapshot read sat after
+      // the marker, the fresh Mozilla read and the
+      // on-state read (a 20 s window): a snapshot
+      // engine auto-landing, reconnecting or entering
+      // a hold in that window was present/stable in
+      // both snapshot reads and baselined as borrowed
+      // (activeBefore caught a plain landing, not a
+      // reconnect/hold flip behind active-true nor a
+      // direct-to-hold landing behind active-false).
+      // These reads are comparators, never the
+      // baseline: the abort check below compares the
+      // post-settle reads against them, so anything
+      // landing/reconnecting/holding after this point
+      // — before the marker, during the fresh window
+      // or across the settle — aborts instead of
+      // baselining. A session already up and stable
+      // from here through the settle is the borrowed
+      // session, exactly as before. The synchronous
+      // resets above are the only code between the
+      // heartbeat arm and these reads (they must
+      // precede the first await, so a cancel landing
+      // during it is never reset away).
+      // Build 2191 (R2191-1 round 11): the Mozilla
+      // on-state + native identity comparator pair
+      // is read FIRST — before the snapshot/sample
+      // comparators and before the fresh read.
+      // Round 10 read the pair after the fresh
+      // read: a proxy-mode widget/QS tap landing
+      // during the snapshot/sample/fresh window
+      // (marker not yet up, so ungated; no TUN, so
+      // the sample comparator saw nothing) reached
+      // running before the states capture and was
+      // baselined as borrowed, every Mozilla
+      // comparator having been captured after the
+      // landing. The pair now precedes every other
+      // comparator read and is judged against the
+      // post-settle pair in the abort check below,
+      // so a landing anywhere after this point
+      // moves on/identity and aborts; only a
+      // session already up and stable from here
+      // through the settle is borrowed.
+      final onPreRead = await _labBoundedRead<bool?>(
+        labExternalOnState,
+        false,
+        freshDeadline,
+        isCancelled,
+      );
+      final identityPreRead = await _labBoundedRead<String?>(
+        labExternalOnIdentity,
+        '',
+        freshDeadline,
+        isCancelled,
+      );
+      final engineSnapshotsBeforeRead =
+          await _labBoundedRead<Map<String, LabEngineSnapshot>?>(
+            XrayPlatform.labEngineSnapshots,
+            null,
+            freshDeadline,
+            isCancelled,
+          );
+      final preMarkerRead = await _labBoundedRead(
+        _labStateSample,
+        XrayState.stopped,
+        freshDeadline,
+        isCancelled,
+      );
+      final preMarker = preMarkerRead.value;
+      // Build 2191 (R2191-1 round 10): the Mozilla
+      // comparator is FRESH, not the poll cache.
+      // Round 9 captured externalStatesBefore
+      // synchronously before any fresh read, and
+      // externalActive / the on-state had no
+      // pre-marker comparator at all: a
+      // waiting->running landing in the
+      // comparator/fresh window aliased as
+      // running->running when the cache already read
+      // running stale (30 s unfocused heartbeat) and
+      // baselined as borrowed. Now a fresh core
+      // read lands BEFORE the states/active capture
+      // (the on-state + native identity pair sits
+      // before even this read, round 11), all
+      // inside the one deadline;
+      // the abort check judges the post-settle reads
+      // against every comparator, so a landing in
+      // the window aborts instead of baselining. A
+      // failed fresh/on/identity comparator read
+      // aborts fail-closed, exactly as the
+      // post-marker reads do.
+      final freshPreRead = await _labBoundedRead(
+        labFreshExternalStatus,
+        true,
+        freshDeadline,
+        isCancelled,
+      );
+      final freshPre = freshPreRead.ok && freshPreRead.value;
+      final externalStatesBefore =
+          labExternalEngineStates?.call() ?? const <String, String>{};
+      final externalActiveBefore = labExternalEngineActive?.call() ?? false;
+      // Build 2191 (R2191-1): the native marker goes
+      // up before any BASELINE sample — awaited,
+      // gating every later native tap; the two
+      // post-marker reads below must agree with each
+      // other AND with the pre-marker comparators
+      // above. A tap that landed just before the
+      // marker shows as identity/external change
+      // against a comparator or across the settle, or
+      // as a connecting state, and aborts honestly.
+      // Build 2190 (LC2-1): the marker gates the
+      // widget / QS tile / notification Resume, which
+      // never reach Dart — they stand down (open the
+      // app / stay paused) instead of landing a connect
+      // mid-run.
+      await AndroidCore.setDpiLabRunning(true);
+      final freshBeforeRead = await _labBoundedRead(
+        labFreshExternalStatus,
+        true,
+        freshDeadline,
+        isCancelled,
+      );
+      final freshBefore = freshBeforeRead.ok && freshBeforeRead.value;
+      final onBeforeRead = await _labBoundedRead<bool?>(
+        labExternalOnState,
+        false,
+        freshDeadline,
+        isCancelled,
+      );
+      // Captured immediately after the marker and the
+      // fresh read, before the first sample — the
+      // re-check below compares against THIS value,
+      // so an external engine landing during the
+      // settle aborts; capturing it after the reads
+      // would make that leg tautological (the
+      // R2191-1 lock pins the timing).
+      final externalBefore = labExternalEngineActive?.call() ?? false;
+      // LC6-2: the one sampler, not a hand-rolled copy —
+      // every Lab judge point reads through it, so the
+      // lock's raw-site count can pin the rest. The
+      // settle between the reads gives a native start
+      // already in flight when the marker landed time
+      // to flip running/sinceMs, a sequence, the
+      // external-engine state or a connecting flag
+      // where the second read can see it.
+      // Round 8/9: snapshot identity is compared
+      // against the pre-marker comparator read above
+      // (round 8 read it here, before the settle;
+      // round 9 moved it before the marker/fresh
+      // window so a landing in that window aborts
+      // too, not only one across the settle).
+      final firstReadRead = await _labBoundedRead(
+        _labStateSample,
+        XrayState.stopped,
+        freshDeadline,
+        isCancelled,
+      );
+      final firstRead = firstReadRead.value;
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      // Build 2191 (R2191-1 round 2): fresh again
+      // after the settle, so the external re-check
+      // and the connect-in-flight leg below also
+      // judge the live phase, not the cache the
+      // first fresh read left behind. Round 3: the
+      // native on-state again beside it, for the
+      // change/appearance leg.
+      final freshAfterRead = await _labBoundedRead(
+        labFreshExternalStatus,
+        true,
+        freshDeadline,
+        isCancelled,
+      );
+      final freshAfter = freshAfterRead.ok && freshAfterRead.value;
+      final onAfterRead = await _labBoundedRead<bool?>(
+        labExternalOnState,
+        false,
+        freshDeadline,
+        isCancelled,
+      );
+      // Round 10: the native identity again after
+      // the settle, judged against the pre-marker
+      // comparator — a flip-flop inside the start
+      // window aborts instead of baselining.
+      final identityAfterRead = await _labBoundedRead<String?>(
+        labExternalOnIdentity,
+        '',
+        freshDeadline,
+        isCancelled,
+      );
+      // Build 2190 (LC3-2): this second read is the
+      // run's baseline snapshot — a shade stop after
+      // the marker advances a sequence past it and
+      // cancels the run (poll + per-probe check). A
+      // poll adoption during the start window is
+      // overwritten by it once stability is proven.
+      final atStartRead = await _labBoundedRead(
+        _labStateSample,
+        XrayState.stopped,
+        freshDeadline,
+        isCancelled,
+      );
+      final atStart = atStartRead.value;
+      // Build 2191 (R2191-1 round 7): the borrowed
+      // own-process engines' snapshots, inside the
+      // same deadline — baselined below only after
+      // stability is proven. A present snapshot
+      // already stale-aged or process-dead at
+      // baseline is a session that died before the
+      // run (its Dart cache may still read
+      // connected): abort, never adopt it as
+      // borrowed and sweep across its absence.
+      final engineSnapshotsRead =
+          await _labBoundedRead<Map<String, LabEngineSnapshot>?>(
+            XrayPlatform.labEngineSnapshots,
+            null,
+            freshDeadline,
+            isCancelled,
+          );
+      final engineSnapshots = engineSnapshotsRead.value;
+      final engineSnapshotsBefore = engineSnapshotsBeforeRead.value;
+      // Round 9: per-engine states again after the
+      // settle (freshAfter above refreshed the
+      // Mozilla phase), judged against the
+      // pre-marker capture in the abort check.
+      final externalStatesAfter =
+          labExternalEngineStates?.call() ?? const <String, String>{};
+      final engineSnapshotUnproven =
+          !engineSnapshotsBeforeRead.ok ||
+          engineSnapshotsBefore == null ||
+          !engineSnapshotsRead.ok ||
+          engineSnapshots == null ||
+          _labSnapshotsChanged(engineSnapshotsBefore, engineSnapshots) ||
+          engineSnapshots.entries.any(
+            (e) =>
+                e.value.present &&
+                (!e.value.processAlive || _labSnapshotStale(e.key, e.value)),
+          );
+      // Build 2191 (SA-2 + R2191-1): stability
+      // re-check before sweeping — seq/session
+      // identity unchanged across the two reads, no
+      // external engine landed, no native on-state
+      // change/appearance, no connect started or
+      // in flight, no cancel arrived in the window,
+      // both fresh core-status reads and both
+      // on-state reads landed inside the deadline,
+      // and both samples actually read (a failed
+      // fresh read, on-state read or sample cannot
+      // prove "unchanged", so it aborts
+      // honestly here instead of adopting a baseline
+      // over a window it never saw; the first
+      // per-probe check would cancel on the same dead
+      // read anyway).
+      if (!freshPre ||
+          !freshBefore ||
+          !freshAfter ||
+          !onPreRead.ok ||
+          !onBeforeRead.ok ||
+          !onAfterRead.ok ||
+          onPreRead.value == null ||
+          onBeforeRead.value == null ||
+          onAfterRead.value == null ||
+          onPreRead.value != onAfterRead.value ||
+          onBeforeRead.value != onAfterRead.value ||
+          !identityPreRead.ok ||
+          !identityAfterRead.ok ||
+          identityPreRead.value == null ||
+          identityAfterRead.value == null ||
+          identityPreRead.value != identityAfterRead.value ||
+          externalActiveBefore != externalBefore ||
+          atStart.vpnTransportIdentity == 'unreadable' ||
+          !preMarkerRead.ok ||
+          !firstReadRead.ok ||
+          !atStartRead.ok ||
+          engineSnapshotUnproven ||
+          _labSampleFailed(preMarker) ||
+          _labSampleFailed(firstRead) ||
+          _labSampleFailed(atStart) ||
+          _labRunStartChanged(preMarker, atStart) ||
+          _labRunStartChanged(firstRead, atStart) ||
+          _labExternalStatesChanged(
+            externalStatesBefore,
+            externalStatesAfter,
+          ) ||
+          (labExternalEngineActive?.call() ?? false) != externalBefore ||
+          _dpiLabCancelRequested ||
+          (isCancelled?.call() ?? false) ||
+          connecting ||
+          _switchBusy ||
+          _reconnectAttemptInFlight ||
+          (labExternalConnectInFlight?.call() ?? false)) {
+        if (!_dpiLabCancelRequested && !(isCancelled?.call() ?? false)) {
+          diagnostics.add(
+            'dpilab',
+            'DPI Lab run did not start: the session state '
+                'changed or could not be read while the '
+                'run was starting. Run the Lab again.',
+            ok: false,
+          );
+        }
+        return const [];
+      }
+      // Build 2191 (R2191-1 round 4): the baseline
+      // snapshot is atStart's sequences, taken only
+      // after the two reads proved stable — so an
+      // adopted landing delivered before both reads
+      // (its sequence advance included in firstRead
+      // AND atStart) is absorbed here with no
+      // spurious cancel, delivery between the reads
+      // aborted above on the seq change, and delivery
+      // after this snapshot advances past it and
+      // cancels through the per-probe check. A poll
+      // adoption during the start window is
+      // overwritten by this assignment either way.
+      _labXrayStopSeqAtRunStart = atStart.xrayUserStopSeq;
+      _labOtherStopSeqAtRunStart = atStart.labUserStopSeq;
+      _labAwgStopSeqAtRunStart = atStart.awgUserStopSeq;
+      _labBridgeRunningAtRunStart = atStart.bridgeRunning;
+      // Build 2191 (R2191-1 round 6): the borrowed
+      // external presence baseline, from the same
+      // proven-stable reads — externalBefore (the
+      // re-check above proved it unchanged at
+      // atStart), the stable native on-state, and
+      // the baseline sample's VPN transport. The
+      // per-probe disappearance leg judges against
+      // exactly this.
+      _labExternalActiveAtRunStart = externalBefore;
+      _labExternalOnAtRunStart = onAfterRead.value ?? false;
+      _labVpnTransportAtRunStart = atStart.vpnTransportUp;
+      // Round 9: sample identity + foreign-owner
+      // baseline for the appearance/swap legs — a
+      // baselined foreign transport (up, no Ember
+      // owner, snapshot set empty of present
+      // engines) is borrowed for the sweep by
+      // design; foreign appearing later cancels.
+      _labRunningAtRunStart = atStart.running;
+      _labPausedAtRunStart = atStart.paused;
+      _labSinceMsAtRunStart = atStart.sinceMs;
+      _labForeignTransportAtRunStart =
+          _labForeignTransport(atStart, onAfterRead.value, externalBefore) &&
+          !engineSnapshots.values.any((s) => s.present);
+      _labExternalStatesAtRunStart = externalStatesBefore;
+      // Round 10: the identity baselines from the
+      // same proven-stable reads — transport
+      // owner/session identity from atStart, Mozilla
+      // native identity from the post-settle read
+      // (proven equal to the pre-marker comparator).
+      _labTransportIdentityAtRunStart = atStart.vpnTransportIdentity;
+      _labExternalOnIdentityAtRunStart = identityAfterRead.value ?? '';
+      _labKillSwitchHeldAtRunStart = atStart.killSwitchHeld;
+      // Round 7/8: baseline exactly the present
+      // engines (identity + age + liveness proven
+      // above; present includes a kill-switch
+      // hold); absent engines are not borrowed
+      // and their later appearance cancels per
+      // probe (round 8).
+      _labEngineBaseline
+        ..clear()
+        ..addEntries(engineSnapshots.entries.where((e) => e.value.present));
+      // Build 2191 (R2191-1 round 12, gate widened
+      // rounds 13-16): the residual no leg can see,
+      // named where the verdicts are read. A
+      // borrowed foreign transport's identity names
+      // its TUN and the validated underlying set,
+      // not the egress behind it: an egress switch
+      // behind the same tunnel (persist-tun
+      // reconnect, MOBIKE/endpoint roaming, a roam
+      // inside the validated set) moves no leg, so
+      // the journal says so once, in a fixed string
+      // carrying no identity data (privacy law),
+      // whenever the run borrows that baseline.
+      // Round 12 gated on the pure foreign baseline
+      // only; round 13 added a transport beside a
+      // snapshot kill-switch hold or a borrowed
+      // Mozilla, but still excluded a connected
+      // snapshot engine — so a foreign TUN beside a
+      // connected proxy-only Psiphon (connected, no
+      // TUN of its own) got no caveat, and beside a
+      // connected proxy-only WARP/MASQUE (neither
+      // snapshot nor Mozilla) likewise. Round 14
+      // gates on the transport itself: any
+      // baselined VPN transport is named, beside
+      // whatever borrowed engine — no suppression
+      // leg proves Ember ownership (round 17
+      // dropped the last two, below). Round 14
+      // also suppressed on a
+      // WARP/MASQUE tunRunning leg; round 15 drops
+      // that suppression: tunRunning is the shared
+      // Ember TUN's poll-cached running flag
+      // (2 s / 30 s) and alone never proves the TUN
+      // is that engine's (ownership is the tunName
+      // identity, which this string does not carry
+      // and no fresh read forces here), so a
+      // foreign VPN revoking the Ember TUN inside
+      // one poll interval could suppress the caveat
+      // on a stale leg — indefinitely if the refresh
+      // channel stuck. Round 16 drops the
+      // bridgeRunning suppression the same way:
+      // it is EngineClaim.owner == BRIDGE, a
+      // cross-process claim file whose own doc
+      // calls it evidence, not proof of life — a
+      // killed :bridge process never releases it,
+      // its snapshot demotes to absent after 30 s
+      // so no stale/dead abort fires and no bridge
+      // baseline cancels per probe, and a stable
+      // foreign TUN beside the stale claim would
+      // suppress the caveat indefinitely. The
+      // claim still baselines and cancels on
+      // change exactly as before; it just no
+      // longer suppresses this note. A connected
+      // snapshot engine or a borrowed Mozilla may
+      // likewise be proxy-only / proxy-mode, so
+      // neither proves ownership. The wording
+      // stays conditional ("if it is another
+      // app's VPN") because beside a borrowed
+      // Ember engine the transport may be that
+      // engine's own TUN — Dart cannot name the
+      // owner, and the note must never claim a
+      // foreign owner it cannot prove — beside a
+      // borrowed WARP/MASQUE, Bridge or Xray TUN the
+      // conditional note now fires too, costing
+      // one honest conditional line instead of a
+      // possibly-stale suppression.
+      // Round 17 drops the running /
+      // killSwitchHeld suppressions the same way:
+      // in-process statics they are, but they clear
+      // only after async revoke teardown
+      // (onRevoke queues stopTunnel on
+      // actionWorker; the clears sit after
+      // stopUnderlay + stopProcesses, with no
+      // try/finally — a throw/hang leaves them set
+      // indefinitely), and the AWG merge reads them
+      // from a backend snapshot. A foreign VPN
+      // revoking the Ember TUN can therefore
+      // baseline stable beside stale running /
+      // killSwitchHeld and suppress the note for
+      // exactly the window it exists for. No leg
+      // proves ownership (the transport identity
+      // carries no owner uid this gate can judge),
+      // so proven owners are none: the conditional
+      // note fires beside Ember's own TUN too,
+      // costing one honest conditional line. The
+      // appearance/swap legs keep judging the pure
+      // foreign baseline exactly as before; only
+      // the caveat gate widened. Round 18: the gate
+      // also fires on an unreadable identity
+      // regardless of the boolean catch-default —
+      // the abort above already refuses that start,
+      // so this is the caveat judge itself staying
+      // boolean-free if the abort leg ever moves.
+      final mozillaStateAtStart = externalStatesBefore['mozilla'];
+      final mozillaBorrowedAtStart =
+          (onAfterRead.value ?? false) ||
+          (mozillaStateAtStart != null &&
+              !mozillaStateAtStart.startsWith('off/') &&
+              mozillaStateAtStart != 'unknown');
+      if (atStart.vpnTransportUp ||
+          atStart.vpnTransportIdentity == 'unreadable') {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab note: a VPN transport is part of '
+              'the borrowed baseline for this run; if '
+              'it is another app\'s VPN, an '
+              'egress switch behind the same tunnel '
+              'cannot be seen, so verdicts may span it.',
+          ok: false,
+        );
+      }
+      // Build 2191 (R2191-1 rounds 13-16): a
+      // borrowed Mozilla baseline names its own
+      // residual, scoped to what is proven. A pooled
+      // affinity move (at the move itself, served
+      // or not — round 16), a slot emptying with
+      // no accounted move, a fallback serve whose
+      // call bumped nothing yet (saturation, a
+      // retired-slot skip) and a replenish install
+      // each move the
+      // pool-slot generation in the Mozilla identity
+      // and cancel per probe / abort across the
+      // start window. The h1 churn is named conditionally:
+      // only h1 dials fresh per tunnel by design
+      // (bumping per dial would cancel every h1
+      // run), and an h2/h3 baseline must not be told
+      // it churns — the transport segment is in the
+      // identity string, but the note does not parse
+      // it, so it says "if".
+      if (mozillaBorrowedAtStart) {
+        diagnostics.add(
+          'dpilab',
+          'DPI Lab note: Mozilla is part of the '
+              'borrowed baseline for this run; a pooled '
+              'upstream affinity move, slot emptying, '
+              'fallback serve or replenishment moves a '
+              'generation and cancels the run; if the '
+              'transport is h1, it dials fresh for '
+              'every tunnel, so its egress may churn '
+              'per tunnel unseen.',
+          ok: false,
+        );
+      }
       return await _runDpiLabGuarded(
         p,
         onResult: onResult,
@@ -13446,6 +14896,15 @@ class XrayController extends ChangeNotifier {
         soloCandidateId: soloCandidateId,
       );
     } finally {
+      // Build 2191 (SA-1): the heartbeat dies first, on
+      // every exit path (sweep done, start abort,
+      // throw) — before the flag drops and the marker
+      // clears, so no tick can re-set the marker over
+      // the clear and gate the widget after the run.
+      _labMarkerHeartbeat?.cancel();
+      _labMarkerHeartbeat = null;
+      _labEngineBaseline.clear();
+      _labExternalStatesAtRunStart = const {};
       _dpiLabRunning = false;
       await AndroidCore.setDpiLabRunning(false);
     }

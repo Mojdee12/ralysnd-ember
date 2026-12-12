@@ -150,24 +150,16 @@ void main() {
       // post-await re-checks —
       // deleting any fails the count.
       // LC2-2: + phase native-stop detection;
-      // LC2-1: + native marker heartbeat;
       // LC3-2: + shade-stop sequence discriminator.
       // LC4-2: + failed-snapshot adoption.
-      expect(_count(poll, '_dpiLabRunning'), 8);
-      // LC3-4: the heartbeat itself, chained — deleting
-      // the refresh (marker expires mid-run, native
-      // gates lift) fails here, not only on the count.
-      expect(
-        poll,
-        contains(
-          'if (_dpiLabRunning && '
-          'DateTime.now().millisecondsSinceEpoch - '
-          '_labMarkerRefreshedAtMs > 60000) { '
-          '_labMarkerRefreshedAtMs = '
-          'DateTime.now().millisecondsSinceEpoch; '
-          'unawaited(AndroidCore.setDpiLabRunning(true)); }',
-        ),
-      );
+      // Build 2191 (SA-1): the LC2-1 marker heartbeat
+      // LEFT the poll (it never ticks during a
+      // disconnected sweep) for the run-owned timer —
+      // count drops by its one guard, and the poll
+      // must never re-acquire the heartbeat.
+      expect(_count(poll, '_dpiLabRunning'), 7);
+      expect(poll, isNot(contains('AndroidCore.setDpiLabRunning')));
+      expect(poll, isNot(contains('_labMarkerHeartbeat')));
       _before(
         poll,
         'if (_dpiLabRunning || _labRealCheckActive)',
@@ -520,6 +512,12 @@ void main() {
         run,
         contains(
           '_dpiLabRunning = true; '
+          '_labMarkerHeartbeat?.cancel(); '
+          '_labMarkerHeartbeat = Timer.periodic('
+          'const Duration(seconds: 60), (_) { '
+          'if (!_dpiLabRunning) return; '
+          'unawaited(AndroidCore.setDpiLabRunning(true, heartbeat: true)); '
+          '}); '
           '_dpiLabCancelRequested = false; '
           '_labCancelWasStop = false; '
           '_labRestoreStopRequested = false; '
@@ -528,10 +526,23 @@ void main() {
           '_labOtherStopSeqAtRunStart = -1; '
           '_labAwgStopSeqAtRunStart = -1; '
           '_labBridgeRunningAtRunStart = false; '
+          '_labExternalActiveAtRunStart = false; '
+          '_labExternalOnAtRunStart = false; '
+          '_labVpnTransportAtRunStart = false; '
+          '_labRunningAtRunStart = false; '
+          '_labPausedAtRunStart = false; '
+          '_labSinceMsAtRunStart = 0; '
+          '_labForeignTransportAtRunStart = false; '
+          // Round 10 identity baselines reset too.
+          "_labTransportIdentityAtRunStart = ''; "
+          "_labExternalOnIdentityAtRunStart = ''; "
+          '_labExternalStatesAtRunStart = const {}; '
+          '_labKillSwitchHeldAtRunStart = false; '
+          '_labEngineBaseline.clear(); '
           '_labTestSessionSinceMs = 0; '
           '_labTestSessionGen = -1; '
           '_labReconnectDeferJournaled = false; '
-          'final atStart = await _labStateSample();',
+          'try { final freshDeadline = ',
         ),
       );
       expect(
@@ -726,8 +737,8 @@ void main() {
       );
     });
 
-    test('pubspec is 2.2.0+2190', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2190'));
+    test('pubspec is 2.2.0+2191', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
     });
   });
 
@@ -868,7 +879,7 @@ void main() {
       );
       final disconnectMode = _region(
         shell,
-        'Future<void> _disconnectMode(int m,',
+        'Future<bool> _disconnectMode(',
         'Future<void> _connectWithChain(',
       );
       _before(
@@ -976,7 +987,10 @@ void main() {
         begin,
         contains(
           'if (_dpiLabCancelRequested || connecting || '
-          'bridgeAfterBorrow || borrowSampleFailed || '
+          'bridgeAfterBorrow || foreignAfterBorrow || '
+          'snapshotPresentAfterBorrow != false || '
+          'borrowSampleFailed || '
+          'externalOnAfterBorrow != false || '
           '(labExternalEngineActive?.call() ?? false) || '
           '(labExternalConnectInFlight?.call() ?? '
           'false)) { '
@@ -1105,10 +1119,7 @@ void main() {
           'final after = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
           'if (_labSampleFailed(after) || '
-          '(!after.running && (after.userStopped || '
-          'after.paused || '
-          '_labSeqAdvanced(after.xrayUserStopSeq, '
-          'seqAtCheckStart)))) {',
+          '_labNativeStopAdvanced(after)) {',
         ),
       );
       final guarded = _region(
@@ -1203,7 +1214,11 @@ void main() {
       expect(
         run,
         contains(
-          '} finally { _dpiLabRunning = false; '
+          '} finally { _labMarkerHeartbeat?.cancel(); '
+          '_labMarkerHeartbeat = null; '
+          '_labEngineBaseline.clear(); '
+          '_labExternalStatesAtRunStart = const {}; '
+          '_dpiLabRunning = false; '
           'await AndroidCore.setDpiLabRunning(false); }',
         ),
       );
@@ -1244,13 +1259,37 @@ void main() {
       _before(run, 'labExternalConnectInFlight', '_dpiLabRunning = true;');
       expect(run, contains('await AndroidCore.setDpiLabRunning(true);'));
       expect(run, contains('await AndroidCore.setDpiLabRunning(false);'));
+      // Build 2191 (R2191-1 round 2): the external
+      // legs judge a FRESH core status, forced
+      // before the capture and again after the
+      // settle (full chains in build2191_labgate).
+      _before(
+        run,
+        'await AndroidCore.setDpiLabRunning(true);',
+        'final freshBeforeRead = await _labBoundedRead( '
+            'labFreshExternalStatus, true, freshDeadline,',
+      );
+      _before(
+        run,
+        'const Duration(milliseconds: 500));',
+        'final freshAfterRead = await _labBoundedRead( '
+            'labFreshExternalStatus, true, freshDeadline,',
+      );
+      expect(
+        shellFlat,
+        contains(
+          '_xray.labFreshExternalStatus = '
+          '() => core.refreshFresh();',
+        ),
+      );
       // Shell wiring: chain/emergency/bootstrap count.
       expect(
         shellFlat,
         contains(
           '_xray.labExternalConnectInFlight = () => '
           '_anyEngineConnecting || _chainRunning || '
-          '_emergencyRunning;',
+          '_emergencyRunning || '
+          'AndroidCore.automaticSetModeInFlight;',
         ),
       );
       expect(shellFlat, contains('_xray.labExternalEngineActive = () =>'));
@@ -1306,7 +1345,7 @@ void main() {
       final tryMode = _region(
         shell,
         'Future<bool> _tryConnectMode(',
-        'Future<void> _disconnectMode(',
+        'Future<bool> _disconnectMode(',
       );
       expect(tryMode, contains('if (_labRunStartedAfterAction) {'));
       expect(
@@ -1408,10 +1447,15 @@ void main() {
         contains(
           'final foreignSession = '
           '_labSampleFailed(landed) || '
-          '(labExternalEngineActive?.call() ?? false) || '
+          'externalOnAtEnd != false || '
+          'externalActiveAtEnd || '
           '(labExternalConnectInFlight?.call() ?? false) || '
           '_labNativeStopAdvanced(landed) || '
           'landed.bridgeRunning || '
+          'landed.killSwitchHeld || '
+          'snapshotPresentAtEnd != false || '
+          '_labEngineBaseline.isNotEmpty || '
+          'foreignTransportAtEnd || '
           '(landed.running && '
           'landed.sinceMs != _labTestSessionSinceMs);',
         ),
@@ -1449,6 +1493,22 @@ void main() {
         contains(
           'final afterBorrow = await _labStateSample(); '
           'bridgeAfterBorrow = afterBorrow.bridgeRunning; '
+          'foreignAfterBorrow = _labForeignTransport( '
+          'afterBorrow, externalOnAfterBorrow, '
+          'labExternalEngineActive?.call() ?? false, '
+          '); '
+          'if (foreignAfterBorrow) { '
+          "diagnostics.add( 'dpilab', "
+          'snapshotPresentAfterBorrow == true '
+          "? 'The real check could not run: another ' "
+          "'engine is holding the tunnel.' "
+          ': snapshotPresentAfterBorrow == null '
+          "? 'The real check could not run: the session ' "
+          "'state could not be read.' "
+          ": 'The real check could not run: another ' "
+          "'app\\'s VPN is holding the tunnel, so ' "
+          "'the candidates stay unverified.', "
+          'ok: false, ); } '
           'borrowSampleFailed = '
           '_labSampleFailed(afterBorrow); '
           'if (borrowSampleFailed) { diagnostics.add(',
@@ -1461,7 +1521,8 @@ void main() {
           'afterBorrow.xrayUserStopSeq, '
           '_labNativeStopSeqAtPhase, ) || '
           '_labNativeStopAdvanced(afterBorrow) || '
-          'afterBorrow.paused) { '
+          'afterBorrow.paused || '
+          'afterBorrow.killSwitchHeld) { '
           '_cancelDpiLabRunForConnect(stopOrigin: true); }',
         ),
       );
@@ -1493,6 +1554,7 @@ void main() {
           'final settled = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
           'if (_labSampleFailed(settled) || '
+          '_labNativeStopAdvanced(settled) || '
           '(!settled.running && '
           '(_labSeqAdvanced(settled.xrayUserStopSeq, '
           'seqAtCheckStart) || '
@@ -1512,10 +1574,19 @@ void main() {
       expect(
         end,
         contains(
+          // 2191 round 5: + on-state / native-stop legs.
           'if (_labRestoreStopRequested || '
           '_labSampleFailed(afterDial) || '
+          'externalOnAfterDial != false || '
+          '_labForeignTransport( afterDial, '
+          'externalOnAfterDial, '
+          'labExternalEngineActive?.call() ?? false, '
+          ') || '
+          '_labNativeStopAdvanced(afterDial) || '
           '_labSeqAdvanced(afterDial.xrayUserStopSeq, '
           'seqBeforeDial) || '
+          'snapshotPresentAfterDial != false || '
+          'afterDial.killSwitchHeld || '
           'afterDial.paused) {',
         ),
       );
@@ -1563,14 +1634,17 @@ void main() {
         'stop does; budget/screen-off stand down', () {
       final disconnectMode = _region(
         shell,
-        'Future<void> _disconnectMode(',
+        'Future<bool> _disconnectMode(',
         'Future<void> _connectWithChain(',
       );
       expect(
         disconnectMode,
         contains(
-          'Future<void> _disconnectMode(int m, '
-          '{bool automatic = false}) async { if (automatic) {',
+          'Future<bool> _disconnectMode( int m, '
+          '{ bool automatic = false, '
+          'bool labStandDown = false, }) async { '
+          'if (automatic && labStandDown && '
+          '_xray.dpiLabRunActive) {',
         ),
       );
       expect(disconnectMode, contains("'without cancelling the DPI Lab run.'"));
@@ -1585,14 +1659,29 @@ void main() {
       // reverse) breaks a shape count. Automatic: chain
       // cleanup/landing/budget (m ×3) + emergency
       // lambdas (m ×2) + warp-backup (0, 6) + budget
-      // tick (mode) + screen-off (running) = 9. User:
+      // tick (mode) + screen-off (running), those two
+      // labStandDown since 2191 (SA-3) = 9. User:
       // chip/power (running ×2) + ensure-off (m) = 3.
       // Plus the definition = 13 call sites in all.
       expect(_count(shellFlat, '_disconnectMode(m, automatic: true)'), 5);
       expect(_count(shellFlat, '_disconnectMode(0, automatic: true)'), 1);
       expect(_count(shellFlat, '_disconnectMode(6, automatic: true)'), 1);
-      expect(_count(shellFlat, '_disconnectMode(mode, automatic: true)'), 1);
-      expect(_count(shellFlat, '_disconnectMode(running, automatic: true)'), 1);
+      expect(
+        _count(
+          shellFlat,
+          '_disconnectMode( mode, automatic: true, '
+          'labStandDown: true,',
+        ),
+        1,
+      );
+      expect(
+        _count(
+          shellFlat,
+          '_disconnectMode(running, automatic: true, '
+          'labStandDown: true)',
+        ),
+        1,
+      );
       expect(_count(shellFlat, '_disconnectMode(running)'), 2);
       expect(_count(shellFlat, '_disconnectMode(m)'), 1);
       expect(_count(shellFlat, '_disconnectMode('), 13);
@@ -1624,7 +1713,8 @@ void main() {
       _before(
         screenOff,
         'if (_xray.dpiLabRunActive) {',
-        '_disconnectMode(running, automatic: true)',
+        '_disconnectMode(running, automatic: true, '
+            'labStandDown: true)',
       );
       // Controller: automatic disconnect exemption.
       final disconnect = _region(
@@ -1753,7 +1843,8 @@ void main() {
       // + external-active + external-connecting + shade-
       // stop + awg/warp-held + borrow abort = 8 sites.
       // LC4-1/LC4-2: + failed-sample + bridge-held = 10.
-      expect(_count(begin, '_labRealPhaseRefused = true;'), 10);
+      // 2191 round 8: + kill-switch-held refusal = 12.
+      expect(_count(begin, '_labRealPhaseRefused = true;'), 12);
       final page = _flat(_src(_pagePath));
       expect(page, contains('xray.dpiLabRealPhaseRefused'));
     });
@@ -1835,7 +1926,8 @@ void main() {
         contains(
           '_xray.labExternalConnectInFlight = () => '
           '_anyEngineConnecting || _chainRunning || '
-          '_emergencyRunning;',
+          '_emergencyRunning || '
+          'AndroidCore.automaticSetModeInFlight;',
         ),
       );
     });
@@ -1933,8 +2025,10 @@ void main() {
       expect(
         widget,
         contains(
-          'fun noteLabNotificationStop(context: Context) { '
-          'if (!dpiLabRunning(context)) return ',
+          // 2191 round 5: proven-advance Boolean.
+          'fun noteLabNotificationStop(context: Context): '
+          'Boolean { if (!dpiLabRunning(context)) '
+          'return false ',
         ),
       );
       expect(widget, contains('fun labUserStopSeq(context: Context): Long'));
@@ -1996,7 +2090,13 @@ void main() {
 
     test('LC3-2: run snapshot, poll discriminator and '
         'per-probe check cancel on a shade stop', () {
-      // Snapshot before the marker is set.
+      // Build 2191 (SA-2 + R2191-1): marker FIRST
+      // (awaited, before any sample), then two
+      // post-marker reads across a settle, verified
+      // stable — the baseline assignment lands only
+      // after that (the 2190 snapshot-first order left
+      // the snapshot await ungated, and SA-2's
+      // pre-marker read could itself be poisoned).
       final run = _region(
         controller,
         'Future<List<DpiLabResult>> runDpiLab(',
@@ -2004,8 +2104,18 @@ void main() {
       );
       _before(
         run,
-        '_labOtherStopSeqAtRunStart = atStart.labUserStopSeq;',
         'await AndroidCore.setDpiLabRunning(true);',
+        'final firstReadRead = await _labBoundedRead(',
+      );
+      _before(
+        run,
+        'final firstReadRead = await _labBoundedRead(',
+        'final atStartRead = await _labBoundedRead(',
+      );
+      _before(
+        run,
+        'final atStartRead = await _labBoundedRead(',
+        '_labOtherStopSeqAtRunStart = atStart.labUserStopSeq;',
       );
       // The discriminator covers Xray/Aether (no
       // _expectRunning), other engines and AWG.
@@ -2196,8 +2306,18 @@ void main() {
       expect(
         widget,
         contains(
-          'fun setDpiLabRunning(context: Context, '
-          'on: Boolean) { '
+          'fun setDpiLabRunning( context: Context, '
+          'on: Boolean, heartbeat: Boolean = false, ) { '
+          'if (on && !heartbeat) { '
+          'labMarkerOnSinceAtSet = '
+          'if (CoreService.on) CoreService.onSinceMs '
+          'else 0L '
+          'if (!dpiLabRunning(context)) { '
+          'repairLabStopSeq(context) } '
+          '} else if (!on) { '
+          'labMarkerOnSinceAtSet = 0L '
+          'if (!dpiLabRunning(context)) { '
+          'repairLabStopSeq(context) } } '
           'val now = System.currentTimeMillis() try { '
           'AtomicFile.writeText( labMarkerFile(context), '
           'if (on) now.toString() else "0", ) }',
@@ -2219,8 +2339,9 @@ void main() {
       expect(
         widget,
         contains(
-          'fun noteLabNotificationStop(context: Context) { '
-          'if (!dpiLabRunning(context)) return try { '
+          'fun noteLabNotificationStop(context: Context): '
+          'Boolean { if (!dpiLabRunning(context)) '
+          'return false return try { '
           'synchronized(labStopSeqMonitor) {',
         ),
       );
@@ -2228,17 +2349,25 @@ void main() {
       expect(
         widget,
         contains(
-          'val next = labUserStopSeq(context) '
-          '.coerceAtLeast(0L) + 1L '
+          // 2191 round 5: unreadable previous writes
+          // nothing (never coerced); re-read proves.
+          'val previous = labUserStopSeq(context) '
+          'if (previous < 0L || '
+          'previous == Long.MAX_VALUE ) { false } else { '
+          'val next = previous + 1L '
           'AtomicFile.writeText( '
-          'labStopSeqFile(context), next.toString(), )',
+          'labStopSeqFile(context), next.toString(), ) '
+          'labUserStopSeq(context) > previous }',
         ),
       );
-      expect(_count(widget, 'AtomicFile.writeText('), 2);
+      expect(_count(widget, 'AtomicFile.writeText('), 3);
       // MainActivity writes the marker through the file
       // writer and reads the sequence from the file.
       final main = kt('MainActivity.kt');
-      expect(main, contains('ConnectWidget.setDpiLabRunning(this, on)'));
+      expect(
+        main,
+        contains('ConnectWidget.setDpiLabRunning(this, on, heartbeat)'),
+      );
       expect(
         main,
         contains(
@@ -2360,21 +2489,25 @@ void main() {
       // borrow + restore + prep/settle/fetch +
       // did-not-start judge (LC6-2) = 11 sites.
       expect(_count(flat, '_labSeqAdvanced('), 11);
-      // No Lab sequence comparison may return to != —
-      // the only two left are the WG peer walk's own
-      // fail-safe teardown checks (a failed read there
-      // ends the walk rather than reconnecting over a
-      // possible user stop).
-      expect(_count(flat, 'StopSeq !='), 2);
-      // Failed run-start snapshot: retry, then adopt the
-      // first good sample per sequence.
+      // No Lab advance comparison may return to != —
+      // the WG peer walk's two fail-safe teardown
+      // checks (a failed read there ends the walk
+      // rather than reconnecting over a possible user
+      // stop) plus, since 2191 (SA-2), the run-start
+      // identity compare's three: ANY sequence move
+      // across the marker aborts the start, which is
+      // an identity check, not an advance check.
+      expect(_count(flat, 'StopSeq !='), 5);
+      // Failed run-start sample: retry through the
+      // sampler, then abort honestly before the sweep
+      // (SA-2); adoption covers only the start window.
       final run = _region(
         controller,
         'Future<List<DpiLabResult>> runDpiLab(',
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
       );
       // LC6-2: the one sampler, not a hand-rolled copy.
-      expect(run, contains('final atStart = await _labStateSample();'));
+      expect(run, contains('final atStart = atStartRead.value;'));
       expect(
         flat,
         contains(
@@ -2431,7 +2564,10 @@ void main() {
         begin,
         contains(
           'if (_dpiLabCancelRequested || connecting || '
-          'bridgeAfterBorrow || borrowSampleFailed || '
+          'bridgeAfterBorrow || foreignAfterBorrow || '
+          'snapshotPresentAfterBorrow != false || '
+          'borrowSampleFailed || '
+          'externalOnAfterBorrow != false || '
           '(labExternalEngineActive?.call() ?? false) || '
           '(labExternalConnectInFlight?.call() ?? '
           'false)) {',
@@ -2450,6 +2586,10 @@ void main() {
       expect(
         end,
         contains(
+          'final externalOnBeforeDial = '
+          'await _labExternalOn(); '
+          'final snapshotPresentBeforeDial = '
+          'await _labSnapshotEnginePresent(); '
           'final beforeDial = await _labStateSample(); '
           'final seqBeforeDial = '
           'beforeDial.xrayUserStopSeq; '
@@ -2465,12 +2605,20 @@ void main() {
           '_dpiLabCancelRequested || '
           '_labRestoreStopRequested || '
           '_tunnelGen != _labRealPhaseGen || '
-          '(labExternalEngineActive?.call() ?? false) || '
+          'externalOnBeforeDial != false || '
+          'externalActiveBeforeDial || '
           '(labExternalConnectInFlight?.call() ?? false) || '
           '_labNativeStopAdvanced(beforeDial) || '
           'beforeDial.bridgeRunning || '
+          'beforeDial.killSwitchHeld || '
+          'snapshotPresentBeforeDial != false || '
+          '_labEngineBaseline.isNotEmpty || '
+          '_labForeignTransport( beforeDial, '
+          'externalOnBeforeDial, '
+          'externalActiveBeforeDial, ) || '
           '(beforeDial.running && beforeDial.sinceMs != '
           '_labTestSessionSinceMs); '
+          'var restoreStood = false; '
           'if (!dialVetoed) { _labRestoreDial = true;',
         ),
       );
@@ -2632,13 +2780,19 @@ void main() {
       // The one failed-sample predicate: ANY of the
       // three sequences at -1 (channel failure or a
       // corrupt sequence file) fails the sample.
+      // Round 18 (2191): an unreadable transport
+      // identity fails it too, regardless of the
+      // vpnTransportUp catch-default false — every
+      // judge through this predicate refuses /
+      // vetoes / cancels on the marker alone.
       expect(
         flat,
         contains(
           'bool _labSampleFailed(XrayState sample) => '
           'sample.xrayUserStopSeq < 0 || '
           'sample.labUserStopSeq < 0 || '
-          'sample.awgUserStopSeq < 0;',
+          'sample.awgUserStopSeq < 0 || '
+          "sample.vpnTransportIdentity == 'unreadable';",
         ),
       );
       // The retrying sampler every judge-before-acting
@@ -2661,12 +2815,17 @@ void main() {
       // + retry loop + per-probe + begin + borrow +
       // landed + pre-dial x2 + post-dial x3 +
       // check-start + prep x2 + judge + settle x2 +
-      // fetch x2 + teardown + disconnect = 21; sampler
-      // definition + those 14 call sites = 15. The raw
+      // fetch x2 + teardown + disconnect = 21, plus
+      // 2191 (SA-2) run-start before/after = 23;
+      // sampler definition + 13 direct call sites
+      // = 14 (2191 round 3: the two run-start
+      // samples ride _labBoundedRead as tear-offs,
+      // pinned in build2191_labgate). The raw
       // count pin in round 7 is what catches a NEW
       // acting point on a raw sample (LC6-3).
-      expect(_count(flat, '_labSampleFailed('), 21);
-      expect(_count(flat, '_labStateSample('), 15);
+      // Round 9: + the pre-marker comparator leg.
+      expect(_count(flat, '_labSampleFailed('), 24);
+      expect(_count(flat, '_labStateSample('), 14);
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
@@ -2750,21 +2909,24 @@ void main() {
         widget,
         contains(
           'synchronized(labStopSeqMonitor) { '
-          'val lockFile = File( context.filesDir, '
-          '"\$LAB_STOP_SEQ_FILE.lock", ) '
+          'val lockFile = labStopSeqLockFile(context) '
           'java.io.RandomAccessFile(lockFile, "rw") '
           '.use { raf -> val lock = try { '
           'raf.channel.lock() } '
           'catch (e: Exception) { null } '
-          'try { val next = labUserStopSeq(context) '
-          '.coerceAtLeast(0L) + 1L '
+          'try { val previous = labUserStopSeq(context) '
+          'if (previous < 0L || '
+          'previous == Long.MAX_VALUE ) { false } else { '
+          'val next = previous + 1L '
           'AtomicFile.writeText( '
           'labStopSeqFile(context), next.toString(), ) '
+          'labUserStopSeq(context) > previous } '
           '} finally { try { lock?.release()',
         ),
       );
-      expect(_count(widget, 'raf.channel.lock()'), 1);
-      expect(_count(widget, r'"$LAB_STOP_SEQ_FILE.lock"'), 1);
+      expect(_count(widget, 'raf.channel.lock()'), 2);
+      // 2 = lock helper construction + legacy-purge delete (2191 SA-5).
+      expect(_count(widget, r'"$LAB_STOP_SEQ_FILE.lock"'), 2);
       // EngineClaim.owner's claim-file read behind
       // bridgeRunning, pinned with the file it reads:
       // a renamed claim file or a gutted read blinds
@@ -2950,6 +3112,7 @@ void main() {
           'final prepState = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
           'if (_labSampleFailed(prepState) || '
+          '_labNativeStopAdvanced(prepState) || '
           '_labSeqAdvanced(prepState.xrayUserStopSeq, '
           'seqAtCheckStart) || prepState.paused) {',
         ),
@@ -2960,6 +3123,7 @@ void main() {
           'final judge = await _labStateSample(); '
           'if (!_dpiLabCancelRequested && '
           '(_labSampleFailed(judge) || '
+          '_labNativeStopAdvanced(judge) || '
           '_labSeqAdvanced(judge.xrayUserStopSeq, '
           'seqAtCheckStart) || judge.paused || '
           'judge.userStopped)) { '
@@ -2979,10 +3143,7 @@ void main() {
           'final after = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
           'if (_labSampleFailed(after) || '
-          '(!after.running && (after.userStopped || '
-          'after.paused || '
-          '_labSeqAdvanced(after.xrayUserStopSeq, '
-          'seqAtCheckStart)))) {',
+          '_labNativeStopAdvanced(after)) {',
         ),
       );
       // Teardown: sampler, sinceMs identification, and
@@ -3168,11 +3329,7 @@ void main() {
         _flat(bridgeKt),
         contains('const val STALE_SNAPSHOT_MS = 30_000L'),
       );
-      final parse = _region(
-        bridgeKt,
-        'fun parsePublishedState(',
-        '@Volatile',
-      );
+      final parse = _region(bridgeKt, 'fun parsePublishedState(', '@Volatile');
       expect(
         parse,
         contains(
@@ -3189,7 +3346,10 @@ void main() {
           '"kind" to "", '
           '"stage" to "", '
           '"error" to "", '
-          '"killSwitchHeld" to false, ) } '
+          '"killSwitchHeld" to false, '
+          '"connectGen" to 0L, '
+          '"sinceMs" to 0L, '
+          '"publishedAtMs" to 0L, ) } '
           'return try { '
           'val json = JSONObject(raw) '
           'val running = json.optBoolean("running", false) '
@@ -3213,7 +3373,10 @@ void main() {
           '"error" to json.optString("error", ""), '
           '"killSwitchHeld" to '
           '(json.optBoolean("killSwitchHeld", false) '
-          '&& !stale), ) '
+          '&& !stale), '
+          '"connectGen" to json.optLong("connectGen", 0L), '
+          '"sinceMs" to json.optLong("sinceMs", 0L), '
+          '"publishedAtMs" to publishedAt, ) '
           '} catch (_: Exception) { '
           'parsePublishedState(null) } }',
         ),
@@ -3250,10 +3413,7 @@ void main() {
       // directory: one shared constant, exactly its
       // definition plus the two uses, and the wrapper's
       // workDir is the filesDir the writer writes to.
-      expect(
-        flatKt,
-        contains('const val STATE_FILE = "bridge_state.json"'),
-      );
+      expect(flatKt, contains('const val STATE_FILE = "bridge_state.json"'));
       expect(_count(flatKt, 'STATE_FILE'), 3);
       expect(
         flatKt,
@@ -3322,6 +3482,8 @@ void main() {
         contains(
           'private fun publishState() { try { '
           'synchronized(statePublishLock) { '
+          'if (ready != lastPublishedReady) { '
+          'connectGen++ lastPublishedReady = ready } '
           'val json = JSONObject() '
           '.put("running", running) '
           '.put("ready", ready) '
@@ -3334,10 +3496,12 @@ void main() {
           '.put("stage", stage) '
           '.put("error", error) '
           '.put("killSwitchHeld", killSwitchHeld) '
+          '.put("connectGen", connectGen) '
           '.put("publishedAtMs", System.currentTimeMillis()) '
           'AtomicFile.writeText('
           'File(filesDir, STATE_FILE), json.toString()) '
-          '} } catch (_: Throwable) { } }',
+          '} if (running || killSwitchHeld) '
+          'armRepublish() } catch (_: Throwable) { } }',
         ),
       );
       expect(_count(publish, '.put("stage", stage)'), 1);

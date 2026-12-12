@@ -79,6 +79,20 @@ void _mockBlockedProbes() {
             'awgUserStopSeq': 0,
           };
         }
+        // Build 2191 (R2191-1 round 7): the run
+        // start baselines the own-process engines'
+        // snapshots; none borrowed here.
+        if (call.method == 'labEngineSnapshots') {
+          return {
+            for (final e in ['psiphon', 'lantern', 'ur', 'bridge', 'openvpn'])
+              e: {
+                'present': false,
+                'sinceMs': 0,
+                'ageMs': -1,
+                'processAlive': false,
+              },
+          };
+        }
         return null;
       });
 }
@@ -440,6 +454,23 @@ void main() {
                 'xrayUserStopSeq': 0,
                 'labUserStopSeq': 0,
                 'awgUserStopSeq': 0,
+              };
+            }
+            if (call.method == 'labEngineSnapshots') {
+              return {
+                for (final e in [
+                  'psiphon',
+                  'lantern',
+                  'ur',
+                  'bridge',
+                  'openvpn',
+                ])
+                  e: {
+                    'present': false,
+                    'sinceMs': 0,
+                    'ageMs': -1,
+                    'processAlive': false,
+                  },
               };
             }
             return null;

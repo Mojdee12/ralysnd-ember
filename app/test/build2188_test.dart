@@ -56,8 +56,8 @@ String _fnBody(String src, String marker) {
 
 void main() {
   group('build 2188 — A-1 test-config credential retention', () {
-    test('pubspec is 2.2.0+2190', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2190'));
+    test('pubspec is 2.2.0+2191', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
     });
 
     test('startInstance: unique name, returns file, cleans failures', () {

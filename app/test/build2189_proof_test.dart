@@ -287,7 +287,17 @@ void main() {
           'private fun resolveViaCoreDoh( host: String, '
           'socksPort: Int, ipv6Route: Boolean, '
           'remainingMs: () -> Int, '
-          '): List<String> { val out = mutableListOf<String>() '
+          // Build 2191 (SA-4): a validated literal host
+          // short-circuits before the DoH machinery
+          // (pinned in full by the 2190 lock's SA-4
+          // group); re-pointed, not loosened.
+          '): List<String> { '
+          'val bareHost = host.removePrefix("[") '
+          '.removeSuffix("]") '
+          'if (isIpv4Literal(bareHost) || '
+          'isIpv6Literal(bareHost)) { '
+          'return listOf(bareHost) } '
+          'val out = mutableListOf<String>() '
           'val queries = if (ipv6Route) { '
           'listOf("type=A", "type=AAAA") } else { '
           'listOf("type=A") } for (query in queries) { '
@@ -363,7 +373,7 @@ void main() {
       // TLS peer name is the real host; status token index.
       expect(
         fetch,
-        contains('factory.createSocket( socket, host, port,'),
+        contains('factory.createSocket( socket, bareHost, port,'),
       );
       expect(fetch, contains('.getOrNull(1)'));
       expect(fetch, isNot(contains('"http--1"')));
@@ -444,12 +454,17 @@ void main() {
       expect(
         resolve,
         contains(
-          'if (octets.size == 4 && octets.all { part -> '
+          // Build 2191 (SA-4): the predicate moved
+          // verbatim into isIpv4Literal (shared with the
+          // literal-host short-circuit); the A branch
+          // calls it. Re-pointed, not loosened.
+          'private fun isIpv4Literal(data: String): Boolean { '
+          'val octets = data.split(".") '
+          'return octets.size == 4 && octets.all { part -> '
           'part.isNotEmpty() && '
           "part.all { it in '0'..'9' } && "
           '(part.length == 1 || !part.startsWith("0")) && '
-          '(part.toIntOrNull() ?: 256) <= 255 } ) { '
-          'found.add(data) }',
+          '(part.toIntOrNull() ?: 256) <= 255 } }',
         ),
       );
       expect(resolve, contains('body.write(buffer, 0, read)'));
@@ -508,7 +523,9 @@ void main() {
       expect(count(fetch, 'break'), 3);
       // Build 2190 (S-1): resolve gains the AAAA branch +
       // isIpv6Literal helper in this region.
-      expect(count(resolve, 'return'), 10);
+      // Build 2191 (SA-4): + the literal short-circuit
+      // return and the extracted isIpv4Literal return.
+      expect(count(resolve, 'return'), 12);
       expect(count(resolve, 'continue'), 7);
       expect(count(resolve, 'break'), 4);
     });
@@ -563,10 +580,13 @@ void main() {
             'InetSocketAddress( '
             'java.net.InetAddress.getByName(address), port, ), '
             'remaining().coerceAtLeast(1), )',
+        // Build 2191 (SA-4): SNI is hostname-only; a
+        // literal target sends no server_name.
         'true, ) as javax.net.ssl.SSLSocket tls = ssl '
             'val params = ssl.sslParameters '
-            'params.serverNames = '
-            'listOf(javax.net.ssl.SNIHostName(host))',
+            'params.serverNames = if (hostIsLiteral) { '
+            'emptyList() } else { '
+            'listOf(javax.net.ssl.SNIHostName(host)) }',
         'ssl.soTimeout = remaining().coerceAtLeast(1) '
             'val handshakeWatchdog = armWatchdog(remaining())',
         r'val request = "GET $path HTTP/1.1\r\n" + '
@@ -616,7 +636,7 @@ void main() {
             'val answer = answers.optJSONObject(i) ?: continue '
             'val data = answer.optString("data")',
         'val octets = data.split(".") '
-            'if (octets.size == 4 &&',
+            'return octets.size == 4 &&',
       ]) {
         expect(resolve, contains(chain), reason: chain);
       }

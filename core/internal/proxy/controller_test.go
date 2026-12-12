@@ -334,3 +334,45 @@ func TestProxyControllerSkipsRebuildWhenSessionAlreadyReplaced(t *testing.T) {
 		t.Fatalf("expected rebuild to be skipped, got %d rebuilds", rebuilds.Load())
 	}
 }
+
+// Build 2191 (R2191-1 round 12): the session
+// generation bumps at every swapSession install
+// (Reconnect / rebuild redial / adoptPass all pass
+// through it) and only there — a refused swap on a
+// closed controller replaces nothing and bumps
+// nothing.
+func TestProxyControllerSessionGenerationBumpsOnSwap(t *testing.T) {
+	t.Parallel()
+
+	controller := &Controller{
+		current: &managedSession{
+			session:   &fakeProxySession{},
+			expiresAt: time.Now().Add(10 * time.Minute),
+			accepting: true,
+		},
+	}
+	if got := controller.SessionGeneration(); got != 0 {
+		t.Fatalf("initial generation = %d, want 0", got)
+	}
+	if !controller.swapSession(&fakeProxySession{}, "tok-1", time.Now().Add(time.Hour)) {
+		t.Fatal("first swap refused")
+	}
+	if got := controller.SessionGeneration(); got != 1 {
+		t.Fatalf("generation after first swap = %d, want 1", got)
+	}
+	if !controller.swapSession(&fakeProxySession{}, "tok-2", time.Now().Add(time.Hour)) {
+		t.Fatal("second swap refused")
+	}
+	if got := controller.SessionGeneration(); got != 2 {
+		t.Fatalf("generation after second swap = %d, want 2", got)
+	}
+	controller.mu.Lock()
+	controller.closed = true
+	controller.mu.Unlock()
+	if controller.swapSession(&fakeProxySession{}, "tok-3", time.Now().Add(time.Hour)) {
+		t.Fatal("swap on closed controller accepted")
+	}
+	if got := controller.SessionGeneration(); got != 2 {
+		t.Fatalf("generation after refused swap = %d, want 2", got)
+	}
+}

@@ -29,6 +29,22 @@
 // (re-review): the R-1 anti-bypass counts also pin
 // `val remainingMs` == 1, so an inner re-shadow of the
 // capped lambda cannot uncap the endpoint loop.
+//
+// Build 2191 (SA-4, build2190-strict-analysis.md): a
+// literal target host could never reach the Host
+// bracketing above — resolution always DoH-queried it
+// first (name=::1&type=A, fails dns) and SNIHostName
+// would throw on the literal; and the explicit-port
+// Host append fired even with ipv6Route OFF, so OFF was
+// not byte-identical 2189 for explicit-port hostname
+// targets. Fix locked in the SA-4 group below: literal
+// hosts short-circuit resolution (validated v4/v6
+// literal -> address list, no DoH query), SNI is
+// skipped for literals while HTTPS endpoint
+// identification runs against the bare literal, Host
+// is bracketed for v6 with the port only when explicit
+// and non-default, and hostname+OFF never appends the
+// port (2189's bare host).
 
 import 'dart:io';
 
@@ -147,7 +163,7 @@ void main() {
       expect(
         platform,
         contains(
-          "String socksPass = '', bool ipv6Route = false}) async {",
+          "String socksPass = '', bool ipv6Route = false, }) async {",
         ),
       );
       expect(platform, contains("'ipv6Route': ipv6Route"));
@@ -355,7 +371,8 @@ void main() {
           'if (answer.optInt("type") != 28) { continue } '
           'if (isIpv6Literal(data)) { found.add(data) } '
           '} else { '
-          'if (answer.optInt("type") != 1) { continue }',
+          'if (answer.optInt("type") != 1) { continue } '
+          'if (isIpv4Literal(data)) { found.add(data) }',
         ),
       );
     });
@@ -441,15 +458,20 @@ void main() {
           'remaining().coerceAtLeast(1), )',
         ),
       );
+      // Build 2191 (SA-4): peer host is the bare form
+      // (identical for hostname/v4, unbracketed for v6)
+      // and SNI is hostname-only; endpoint identification
+      // is unchanged. Full chains in the SA-4 group.
       expect(
         fetch,
-        contains('factory.createSocket( socket, host, port,'),
+        contains('factory.createSocket( socket, bareHost, port,'),
       );
       expect(
         fetch,
         contains(
-          'params.serverNames = '
-          'listOf(javax.net.ssl.SNIHostName(host)) '
+          'params.serverNames = if (hostIsLiteral) { '
+          'emptyList() } else { '
+          'listOf(javax.net.ssl.SNIHostName(host)) } '
           'params.endpointIdentificationAlgorithm = "HTTPS" '
           'ssl.sslParameters = params',
         ),
@@ -457,17 +479,18 @@ void main() {
     });
 
     test('Host header bracketed for a v6-literal host, '
-        'explicit port appended, common form unchanged', () {
+        'port only explicit non-default, hostname+OFF '
+        'byte-identical 2189 (SA-4)', () {
       expect(
         fetch,
         contains(
-          r'val bareHost = host.removePrefix("[") '
-          r'.removeSuffix("]") '
+          r'val hostPort = if (target.port > 0 && '
+          r'target.port != 443 && '
+          r'(hostIsLiteral || ipv6Route) ) { '
+          r'":${target.port}" } else { "" } '
           r'val hostHeader = if (bareHost.contains(":")) { '
-          r'if (target.port > 0) { '
-          r'"[$bareHost]:${target.port}" } else { '
-          r'"[$bareHost]" } } else if (target.port > 0) { '
-          r'"$bareHost:${target.port}" } else { bareHost }',
+          r'"[$bareHost]$hostPort" } else { '
+          r'"$bareHost$hostPort" }',
         ),
       );
       expect(fetch, contains(r'"Host: $hostHeader\r\n" +'));
@@ -488,8 +511,149 @@ void main() {
       );
     });
 
-    test('pubspec is 2.2.0+2190', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2190'));
+    test('pubspec is 2.2.0+2191', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
+    });
+  });
+
+  group('2191 SA-4 — literal target hosts', () {
+    final tester = _src(_testerPath);
+    final fetch = _region(
+      tester,
+      'fun realPathFetch(',
+      'private fun resolveViaCoreDoh(',
+    );
+    final resolve = _region(
+      tester,
+      'private fun resolveViaCoreDoh(',
+      'fun exitInfo(',
+    );
+
+    test('fetch derives bareHost + hostIsLiteral at the '
+        'loop head, before resolution', () {
+      expect(
+        fetch,
+        contains(
+          'val host = target.host '
+          'val port = if (target.port > 0) target.port '
+          'else 443 '
+          'val path = target.file.ifEmpty { "/" } '
+          'val bareHost = host.removePrefix("[") '
+          '.removeSuffix("]") '
+          'val hostIsLiteral = isIpv4Literal(bareHost) || '
+          'isIpv6Literal(bareHost)',
+        ),
+      );
+      // The literal verdict is computed before the
+      // resolve call it gates the TLS/Host shape on.
+      expect(
+        fetch.indexOf('val hostIsLiteral'),
+        lessThan(fetch.indexOf('resolveViaCoreDoh(host,')),
+      );
+      // One literal check per family in the fetch; no
+      // second, divergent predicate can creep in.
+      expect(_count(fetch, 'isIpv4Literal('), 1);
+      expect(_count(fetch, 'isIpv6Literal('), 1);
+    });
+
+    test('resolution short-circuits a validated literal: '
+        'address list out, no DoH query, either route', () {
+      // Head-anchored: signature -> bracket strip ->
+      // literal return -> the DoH machinery. The return
+      // sits before the query list is even built, so no
+      // endpoint can be reached for a literal host, and
+      // ipv6Route is not consulted on this path.
+      expect(
+        resolve,
+        contains(
+          'private fun resolveViaCoreDoh( host: String, '
+          'socksPort: Int, ipv6Route: Boolean, '
+          'remainingMs: () -> Int, ): List<String> { '
+          'val bareHost = host.removePrefix("[") '
+          '.removeSuffix("]") '
+          'if (isIpv4Literal(bareHost) || '
+          'isIpv6Literal(bareHost)) { '
+          'return listOf(bareHost) } '
+          'val out = mutableListOf<String>() '
+          'val queries = if (ipv6Route) {',
+        ),
+      );
+      expect(_count(resolve, 'return listOf(bareHost)'), 1);
+      expect(
+        resolve.indexOf('return listOf(bareHost)'),
+        lessThan(resolve.indexOf('cloudflare-dns.com')),
+      );
+      // Validator call sites in this region: the
+      // short-circuit, the answer branch, the definition
+      // — exactly three per family, no bypass predicate.
+      expect(_count(resolve, 'isIpv4Literal('), 3);
+      expect(_count(resolve, 'isIpv6Literal('), 3);
+    });
+
+    test('the v4 validator is the extracted 2189 '
+        'dotted-quad predicate, whole', () {
+      expect(
+        resolve,
+        contains(
+          'private fun isIpv4Literal(data: String): Boolean { '
+          'val octets = data.split(".") '
+          'return octets.size == 4 && '
+          'octets.all { part -> part.isNotEmpty() && '
+          "part.all { it in '0'..'9' } && "
+          '(part.length == 1 || '
+          '!part.startsWith("0")) && '
+          '(part.toIntOrNull() ?: 256) <= 255 } }',
+        ),
+      );
+    });
+
+    test('SNI skipped for literals, endpoint '
+        'identification against the bare literal', () {
+      expect(
+        fetch,
+        contains(
+          'val ssl = factory.createSocket( socket, '
+          'bareHost, port, true, ) '
+          'as javax.net.ssl.SSLSocket tls = ssl '
+          'val params = ssl.sslParameters '
+          'params.serverNames = if (hostIsLiteral) { '
+          'emptyList() } else { '
+          'listOf(javax.net.ssl.SNIHostName(host)) } '
+          'params.endpointIdentificationAlgorithm = "HTTPS" '
+          'ssl.sslParameters = params',
+        ),
+      );
+      // SNIHostName is constructed exactly once, on the
+      // hostname arm only — never on a literal.
+      expect(_count(fetch, 'SNIHostName('), 1);
+      expect(_count(fetch, 'emptyList()'), 1);
+    });
+
+    test('Host: v6 bracketed, port explicit non-default '
+        'only, hostname+OFF is 2189 bare host', () {
+      // The whole construction, chained into the request
+      // line: hostPort is non-empty only for an explicit
+      // non-443 port AND (literal target OR route ON) —
+      // so hostname+OFF appends nothing at any explicit
+      // port (2189 sent the bare host), hostname+ON and
+      // literal targets get host:port / [v6]:port, and
+      // an explicit :443 never appears.
+      expect(
+        fetch,
+        contains(
+          'val hostPort = if (target.port > 0 && '
+          'target.port != 443 && '
+          '(hostIsLiteral || ipv6Route) ) { '
+          r'":${target.port}" } else { "" } '
+          'val hostHeader = if (bareHost.contains(":")) { '
+          r'"[$bareHost]$hostPort" } else { '
+          r'"$bareHost$hostPort" } '
+          r'val request = "GET $path HTTP/1.1\r\n" + '
+          r'"Host: $hostHeader\r\n" +',
+        ),
+      );
+      expect(_count(fetch, 'val hostPort'), 1);
+      expect(_count(fetch, 'val hostHeader'), 1);
     });
   });
 }

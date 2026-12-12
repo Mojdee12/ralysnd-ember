@@ -38,6 +38,35 @@ type proxyView struct {
 	// from its start until it is first used, and after proxy.idle_sleep.
 	// Zero while connected to Mozilla.
 	SleepingSince time.Time `json:"sleeping_since,omitzero"`
+	// SleepWakeGeneration counts sleep<->wake transitions
+	// (build 2191, R2191-1 round 11): a sleep+wake pair
+	// between two status reads leaves SleepingSince null
+	// again with phase/upstream unmoved; the generation
+	// is the leg that names the session replacement.
+	SleepWakeGeneration uint64 `json:"sleep_wake_generation"`
+	// SessionGeneration counts internal session
+	// replacements inside the live controller (build
+	// 2191, R2191-1 round 12): Reconnect / rebuild
+	// redial / pass-renewal swap on the same server
+	// move no phase/since/upstream leg; this is the
+	// leg that names the replacement. Zero while
+	// asleep (no controller) — a wake installs a new
+	// controller and moves SleepWakeGeneration.
+	SessionGeneration uint64 `json:"session_generation"`
+	// PoolSlotGeneration counts slot replacements
+	// INSIDE the managed session's pool (build
+	// 2191, R2191-1 rounds 13-14): a slot emptied
+	// by retire after the affinity slot failed /
+	// was unhealthy (served or not), a saturation
+	// fallback serve, or a replenished slot
+	// installing. SessionGeneration
+	// names replacement of the pool; this names
+	// replacement inside it — neither moves phase/
+	// since/upstream in proxy mode. Zero while
+	// asleep (no controller) and for a non-pool
+	// session; h1's fresh dial per tunnel is
+	// deliberately not counted.
+	PoolSlotGeneration uint64 `json:"pool_slot_generation"`
 	// WakeError is why the last attempt to connect to Mozilla for a
 	// connection or a test failed (at WakeFailedAt); empty after a
 	// successful one.
@@ -259,22 +288,29 @@ func (d *Daemon) StatusView() (StatusView, error) {
 	d.mu.Unlock()
 
 	if engine != nil {
+		var sessionGeneration uint64
+		var poolSlotGeneration uint64
 		if controller := engine.currentController(); controller != nil {
 			status := controller.CurrentStatus("")
 			view.Pass = &status
+			sessionGeneration = controller.SessionGeneration()
+			poolSlotGeneration = controller.PoolSlotGeneration()
 		}
 		selected, source := engine.selection()
 		view.Proxy = &proxyView{
-			SleepingSince:   engine.asleepSince(),
-			Listen:          engine.listener.Addr().String(),
-			Upstream:        selected.Addr,
-			CountryCode:     selected.CountryCode,
-			CountryName:     selected.CountryName,
-			CityName:        selected.CityName,
-			SelectionSource: source,
-			Transport:       engine.currentTransport(),
-			StartedAt:       engine.startedAt,
-			LoginRequired:   cfg.Proxy.Username != "",
+			SleepingSince:       engine.asleepSince(),
+			SleepWakeGeneration: engine.sleepWakeGeneration(),
+			SessionGeneration:   sessionGeneration,
+			PoolSlotGeneration:  poolSlotGeneration,
+			Listen:              engine.listener.Addr().String(),
+			Upstream:            selected.Addr,
+			CountryCode:         selected.CountryCode,
+			CountryName:         selected.CountryName,
+			CityName:            selected.CityName,
+			SelectionSource:     source,
+			Transport:           engine.currentTransport(),
+			StartedAt:           engine.startedAt,
+			LoginRequired:       cfg.Proxy.Username != "",
 		}
 		view.ExitMismatch = exitMismatch(engine.cfg.Proxy, selected, view.Exit)
 		if at, code, err := engine.wakeFailure(); err != nil {

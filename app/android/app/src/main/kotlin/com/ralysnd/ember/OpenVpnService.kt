@@ -167,6 +167,18 @@ object OpenVpnTrace {
 object OpenVpnCore {
     /** idle | connecting | verifying | connected | reconnecting | error */
     @Volatile var phase: String = "idle"
+        set(value) {
+            // Build 2191 (R2191-1 round 9): a
+            // connected transition bumps the Lab
+            // snapshot's connectGen (see
+            // OpenVpnService.connectGen) — an internal
+            // reconnect flip-flops connected while
+            // sinceMs stays the start stamp.
+            if ((field == "connected") != (value == "connected")) {
+                OpenVpnService.noteLabConnectTransition()
+            }
+            field = value
+        }
 
     /**
      * Build 2126 (audit A26-04): latched true the moment
@@ -640,6 +652,7 @@ class OpenVpnService : VpnService() {
     }
 
     override fun onRevoke() {
+        ConnectWidget.noteLabRevokeStop(this)
         stopTunnel()
         super.onRevoke()
     }
@@ -1639,9 +1652,34 @@ class OpenVpnService : VpnService() {
          *  between CONNECTED events (build 2030, defect B). */
         private const val MAX_CREDS_RESUPPLY = 3
 
+        /**
+         * Build 2191 (R2191-1 round 9): the Lab
+         * snapshot's reconnect generation — bumped on
+         * every running / connected / kill-switch-held
+         * transition (the setters below and
+         * OpenVpnCore.phase), so an internal reconnect
+         * or a hold engage/release between two Lab
+         * probes moves the identity even when the
+         * sampled booleans read the same at both.
+         * MainActivity's labEngineSnapshots reads it
+         * directly (main process, like [running]).
+         */
+        @Volatile
+        var connectGen = 0L
+            private set
+
+        fun noteLabConnectTransition() {
+            connectGen++
+        }
+
         @Volatile
         var running = false
-            private set
+            private set(value) {
+                if (field != value) {
+                    field = value
+                    connectGen++
+                }
+            }
 
         /**
          * Build 2125 (audit A25-25 / P-04 remainder): whether
@@ -1665,6 +1703,12 @@ class OpenVpnService : VpnService() {
          *  replaces it. */
         @Volatile
         var killSwitchHeld = false
+            set(value) {
+                if (field != value) {
+                    field = value
+                    connectGen++
+                }
+            }
 
         @Volatile
         var startedAtMs = 0L

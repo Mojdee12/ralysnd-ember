@@ -66,6 +66,13 @@ class CoreController extends ChangeNotifier {
   bool _polling = false;
   int _tick = 0;
 
+  /// Build 2191 (R2191-1 round 2): counts successful
+  /// status reads in [refresh] — [refreshFresh]
+  /// compares it around its own call to prove the
+  /// status it leaves behind came from a read that
+  /// started after the call, not the poll cache.
+  int _statusReadGen = 0;
+
   /// Failed reads in a row while the core answered before; the first one
   /// is retried at once instead of showing the core as lost.
   int _failures = 0;
@@ -157,6 +164,7 @@ class CoreController extends ChangeNotifier {
     final api = _api;
     if (api != null) await _mirrorCoreLog(api);
   }
+
   bool _disposed = false;
 
   CoreStatus? status;
@@ -187,8 +195,7 @@ class CoreController extends ChangeNotifier {
     if (s.noNetwork || s.confirmedBy(lastTest)) return false;
     final started = s.proxy?.startedAt;
     if (started == null) return false;
-    return DateTime.now().difference(started) >
-        const Duration(seconds: 20);
+    return DateTime.now().difference(started) > const Duration(seconds: 20);
   }
 
   /// When the phone may test the connection again (_retestUnconfirmed).
@@ -285,13 +292,11 @@ class CoreController extends ChangeNotifier {
       final mirrorLogs = _tick % 3 == 0;
       _tick++;
       status = next;
+      _statusReadGen++;
       // Build 2116 (audit AB-04): a pass boundary (the
       // session's start, a renewal landing) is journaled
       // with the session age and the new countdown.
-      final boundary = next.passBoundaryLine(
-        _passExpiresAt,
-        DateTime.now(),
-      );
+      final boundary = next.passBoundaryLine(_passExpiresAt, DateTime.now());
       if (next.passExpiresAt > 0) _passExpiresAt = next.passExpiresAt;
       if (boundary != null) journalLine?.call(boundary);
       // Build 2119 (audit F-01): the core's own journal
@@ -386,6 +391,56 @@ class CoreController extends ChangeNotifier {
     }
   }
 
+  /// Build 2191 (R2191-1 round 2): a status read that
+  /// cannot be swallowed — the DPI Lab run start
+  /// judges the external-engine leg on [status], a
+  /// poll cache whose heartbeat is 30 s while Mozilla
+  /// is unfocused, and [refresh] returns at once when
+  /// a poll is already in flight (that poll's request
+  /// may predate the native tap being judged, so
+  /// merely awaiting it proves nothing). This waits
+  /// the in-flight poll out, then runs a refresh of
+  /// its own and reports whether THAT read landed:
+  /// true only when a status read starting after
+  /// this call succeeded. False — disposed, the
+  /// in-flight poll outliving the wait bound, or the
+  /// fresh read itself failing — leaves the cache
+  /// unproven and the caller must fail closed, never
+  /// judge on the stale phase.
+  /// Build 2191 (R2191-4): the 20 s deadline bounds
+  /// the WHOLE call, not only the wait — up to now
+  /// the own refresh that followed was unbounded by
+  /// it (status, log mirror and accounts, each up to
+  /// three 10 s HTTP stages), so one call could hold
+  /// a Lab run start for ~110 s. The generation
+  /// already proves the read at `status = next`, so
+  /// this also returns as soon as it advances instead
+  /// of awaiting the mirror/accounts tail (the tail
+  /// still completes in the background; a following
+  /// refreshFresh waits it out inside its own bound).
+  Future<bool> refreshFresh() async {
+    if (_disposed) return false;
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (_polling) {
+      if (_disposed || DateTime.now().isAfter(deadline)) return false;
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    if (_disposed) return false;
+    // No await between the loop exit and this call:
+    // refresh claims _polling synchronously, so no
+    // timer poll can slip in and swallow it.
+    final gen = _statusReadGen;
+    var done = false;
+    unawaited(refresh().whenComplete(() => done = true));
+    while (!done && _statusReadGen == gen) {
+      if (_disposed || DateTime.now().isAfter(deadline)) {
+        return _statusReadGen > gen;
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+    }
+    return _statusReadGen > gen;
+  }
+
   /// What a poll's outcome looks like to the UI, as one
   /// comparable string (build 2050).
   String _pollSignature() {
@@ -405,7 +460,8 @@ class CoreController extends ChangeNotifier {
       // Account state the Accounts tab renders (status/reason
       // flips, usage movement) rides the signature too.
       if (accounts != null)
-        for (final a in accounts!.accounts) '${a.id}:${a.status}:${a.usedPercent}',
+        for (final a in accounts!.accounts)
+          '${a.id}:${a.status}:${a.usedPercent}',
     ].join('|');
   }
 

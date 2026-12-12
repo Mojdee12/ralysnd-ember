@@ -755,6 +755,7 @@ class XrayVpnService : VpnService() {
         // not a drop — mark it like ACTION_STOP does, so
         // the pause machinery cannot resurrect a phantom
         // "Paused" state for a session the system ended.
+        ConnectWidget.noteLabRevokeStop(this)
         userStopped = true
         // Same reason as ACTION_STOP: off the main thread.
         // Build 2125 (A25-02): serialized on actionWorker,
