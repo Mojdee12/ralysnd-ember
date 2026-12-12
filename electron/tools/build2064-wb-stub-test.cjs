@@ -782,6 +782,129 @@ const echDialer = (cfg, tag) => {
         domain: ['regexp:' + rx], outboundTag: 'direct' }]).rules.length === 1 &&
       buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
   }
+  /* BUILD 2065 F4 (H-1R4, adversarial round 4): three
+   * enumeration spellings one step sideways from F3 —
+   * optional/quantified leading dot, optional group
+   * suffix, exact factored common-gTLD enumeration.
+   * Closed structurally: quantifier-aware pre-strips
+   * (no atom stripped without its quantifier, no
+   * quantifier stripped off a staying group), sound
+   * substring pruning for factored long labels, and
+   * complete exact-or-false. Per-row locks editor +
+   * raw + custom, legit controls beside them. */
+  const alt12 = cc58.slice(0, 12).join('|');
+  const alt11 = cc58.slice(0, 11).join('|');
+  const gtldFactored =
+    'c(om|o)|n(et|ews)|o(rg|nline)|i(o|nfo)|x(yz)|t(op|ech)|s(ite|hop)';
+  for (const [name, rx] of [
+      ['optional leading dot 58', '\\.?(' + alt + ')$'],
+      ['optional leading dot 12 at bar', '\\.?(' + alt12 + ')$'],
+      ['optional leading dot caret', '^\\.?(' + alt + ')$'],
+      ['optional leading dot factored',
+        '\\.?(' + factored(cc58) + ')$'],
+      ['optional leading dot (d)e branches',
+        '\\.?(' + cc58.map(c => '(' + c[0] + ')' + c[1]).join('|') + ')$'],
+      ['optional leading dot + trailing bare-end',
+        '\\.?(' + alt + ')(\\.|$)'],
+      ['optional leading dot (?i)', '(?i)\\.?(' + alt + ')$'],
+      ['optional leading dot lazy', '\\.??(' + alt12 + ')$'],
+      ['optional leading [.] class', '[.]?(' + alt12 + ')$'],
+      ['leading dot {0,1}', '\\.{0,1}(' + alt12 + ')$'],
+      ['leading dot {0,2}', '\\.{0,2}(' + alt12 + ')$'],
+      ['leading dot *', '\\.*(' + alt12 + ')$'],
+      ['leading dot +', '\\.+(' + alt12 + ')$'],
+      ['leading dot group (\\.)?', '(\\.)?(' + alt12 + ')$'],
+      ['optional group suffix (com)?',
+        '\\.(' + alt12 + ')(com)?$'],
+      ['optional group suffix (x)?', '\\.(' + alt12 + ')(x)?$'],
+      ['optional group suffix (com)*',
+        '\\.(' + alt12 + ')(com)*$'],
+      ['optional group suffix (com){0,1}',
+        '\\.(' + alt12 + ')(com){0,1}$'],
+      ['optional group suffix (com|net)?',
+        '\\.(' + alt12 + ')(com|net)?$'],
+      ['optional group suffix ([a-z])?',
+        '\\.(' + alt12 + ')([a-z])?$'],
+      ['optional group suffix generic prefix',
+        '^[^.]+\\.(' + alt12 + ')(com)?$'],
+      ['optional group suffix {0,2}',
+        '\\.(' + alt12 + ')(com){0,2}$'],
+      ['optional group suffix lazy',
+        '\\.(' + alt12 + ')(com)??$'],
+      ['optional group suffix (?:com)?',
+        '\\.(' + alt12 + ')(?:com)?$'],
+      ['optional suffix double (com)?(net)?',
+        '\\.(' + alt12 + ')(com)?(net)?$'],
+      ['generic prefix optional atom x?',
+        '^[^.]+\\.(' + alt12 + ')x?$'],
+      ['generic prefix optional class [a-z]?',
+        '^[^.]+\\.(' + alt12 + ')[a-z]?$'],
+      ['factored gTLD 13 exact', '\\.(' + gtldFactored + ')$'],
+      ['mixed cc-factored + gTLD-factored exact 12',
+        '\\.(d(e|k)|f(r|i)|i(t|e)|n(l|o)|c(om|o)|n(et|ews))$'],
+      ['factored gTLD nested',
+        '\\.(c(o(m|)|)|n(e(t|ws)|)|o(r(g|)|nline)|i(o|nfo)|' +
+        'x(yz)|t(op|ech)|s(ite|hop))$'],
+      ['factored cross suffix-first',
+        '\\.(c|n|o|i|x|t|s)(om|o|et|ews|rg|nline|nfo|yz|op|ech|ite|hop)$'],
+      ['per-branch trailing dot',
+        '\\.(' + cc58.slice(0, 12).map(c => c + '\\.').join('|') + ')$'],
+      ['generic mandatory enumeration group +',
+        '^[^.]+\\.(' + alt12 + ')+$'],
+      ['two generic optional factored gTLD group',
+        '^[^.]+\\.[^.]+\\.(' + gtldFactored + ')?$'],
+      ['optional dot + optional suffix combo',
+        '\\.?(' + alt12 + ')(com)?$']]) {
+    check('F4 H-1R4 enumeration spelling refused editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: ['regexp:' + rx], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: ['regexp:' + rx], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom(['regexp:' + rx]), CUSTOM_NAMED));
+  }
+  /* F4 negative controls: legit narrow / specific /
+   * mandatory-suffix / below-bar rules in the same
+   * spellings stay accepted editor+raw+custom. */
+  for (const [name, rx] of [
+      ['specific SLD optional leading dot 58',
+        '^example\\.?(' + alt + ')$'],
+      ['11 optional leading dot below bar', '\\.?(' + alt11 + ')$'],
+      ['mandatory group suffix (com)+',
+        '\\.(' + alt12 + ')(com)+$'],
+      ['mandatory group suffix (com){1,2}',
+        '\\.(' + alt12 + ')(com){1,2}$'],
+      ['11 optional group suffix below bar',
+        '\\.(' + alt11 + ')(com)?$'],
+      ['specific SLD optional group suffix',
+        '^example\\.(' + alt12 + ')(com)?$'],
+      ['generic 11 optional (com|net)? suffix',
+        '^[^.]+\\.(' + alt11 + ')(com|net)?$'],
+      ['generic mandatory group suffix',
+        '^[^.]+\\.(' + alt12 + ')(com)+$'],
+      ['narrow factored gTLD',
+        '\\.(c(om|o)|n(et|ews))$'],
+      ['11 factored gTLD below bar',
+        '\\.(c(om|o)|n(et|ews)|o(rg|nline)|i(o|nfo)|x(yz)|t(op|ech))$'],
+      ['specific SLD factored gTLD 13',
+        '^example\\.(' + gtldFactored + ')$'],
+      ['mandatory www factored gTLD 13',
+        '^www\\.[^.]+\\.(' + gtldFactored + ')$'],
+      ['mandatory www optional-dot enumeration',
+        '^www\\.[^.]+\\.?(' + alt + ')$'],
+      ['narrow optional-dot gTLD', '\\.?(com|org|net|io)$'],
+      ['specific SLD double optional suffix',
+        '^example\\.(' + alt12 + ')(com)?(net)?$'],
+      ['second-level wildcard-dot enumeration 12',
+        '\\.(' + ('co.uk co.jp com.br com.au co.nz co.za ' +
+          'com.mx com.ar co.kr com.tr com.pl co.id')
+          .split(' ').join('|') + ')$']]) {
+    check('F4 H-1R4 legit narrow still accepted editor+raw+custom: ' + name,
+      editorOk(['regexp:' + rx]) &&
+      P.compileRoutingRules([{ type: 'field',
+        domain: ['regexp:' + rx], outboundTag: 'direct' }]).rules.length === 1 &&
+      buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
+  }
 
 }
 
