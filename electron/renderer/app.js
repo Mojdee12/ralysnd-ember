@@ -6217,21 +6217,39 @@ function wireDpiLabCard(card) {
   const stateEl = wrap.querySelector('#dpi-state');
   const btn = wrap.querySelector('[data-action="dpi-toggle"]');
   const enabled = settingGet('dpiLabEnabled') === true;
-  stateEl.textContent = BYEDPI.running
+  stateEl.textContent = BYEDPI.hopInUse
+    ? 'Running as the V2Ray ByeDPI hop — disconnect V2Ray before starting or stopping the DPI Lab.'
+    : BYEDPI.running
     ? 'Running — strategy ' + (BYEDPI.strategy || '') + ' · ciadpi SOCKS on 127.0.0.1:20864 (no TUN; point an app at it).'
     : (enabled ? 'Stopped. Start runs ciadpi with the chosen desync strategy.'
                : 'The DPI Lab is off — turn it on above first.');
-  if (!enabled && !BYEDPI.running) {
-    disableWithReason(btn, 'The DPI Lab is off — turn it on above first (settings.dpiLabEnabled).');
-  } else {
-    btn.onclick = async () => {
-      try {
-        await BYEDPI.toggle(selected);
-        showSvcNote(BYEDPI.running ? 'DPI Lab running — ciadpi SOCKS on 127.0.0.1:20864.' : 'DPI Lab stopped.');
-      } catch (e) { showSvcError(e); }
-      render();
-    };
-  }
+  /* BUILD 2067 fix ADV8-2: the toggle button is disabled
+   * WITH its reason while a hop rides ciadpi or a scan is
+   * active (never a dead button); BYEDPI.toggle refuses
+   * the same shapes at the controller door, so a tap that
+   * races a state change still surfaces the honest error
+   * toast instead of killing ciadpi under the hop or
+   * being overridden by the scan. wireToggleBtn re-runs
+   * after a scan so the button re-enables in place. */
+  const wireToggleBtn = () => {
+    btn.classList.remove('dis'); btn.title = ''; btn.style.cursor = '';
+    if (!enabled && !BYEDPI.running) {
+      disableWithReason(btn, 'The DPI Lab is off — turn it on above first (settings.dpiLabEnabled).');
+    } else if (BYEDPI.hopInUse) {
+      disableWithReason(btn, 'ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before starting or stopping the DPI Lab.');
+    } else if (BYEDPI.dpiScanActive) {
+      disableWithReason(btn, 'The DPI strategy scan is running — cancel the scan before starting or stopping the DPI Lab.');
+    } else {
+      btn.onclick = async () => {
+        try {
+          await BYEDPI.toggle(selected);
+          showSvcNote(BYEDPI.running ? 'DPI Lab running — ciadpi SOCKS on 127.0.0.1:20864.' : 'DPI Lab stopped.');
+        } catch (e) { showSvcError(e); }
+        render();
+      };
+    }
+  };
+  wireToggleBtn();
   /* BUILD 2047 (item 11): the strategy scan UI + the Senpai rows
    * as its entry point. No render() after a scan — render would
    * wipe the results; the state line is repainted in place. */
@@ -6246,6 +6264,10 @@ function wireDpiLabCard(card) {
     if (dpiScanning) return;
     dpiScanning = true;
     scanBtn.classList.add('dis'); cancelBtn.style.display = ''; cancelBtn.classList.remove('dis');
+    /* ADV8-2: disable the Lab toggle for the scan's
+     * duration, with the reason — Cancel scan is the
+     * honoured stop; the toggle re-enables below. */
+    disableWithReason(btn, 'The DPI strategy scan is running — cancel the scan before starting or stopping the DPI Lab.');
     scanResultsEl.textContent = 'Scanning — each strategy is started, fetched through, and stopped in turn…';
     try {
       const list = await scanDpiStrategies((entry, all, note) => {
@@ -6262,6 +6284,7 @@ function wireDpiLabCard(card) {
       ? 'Running — strategy ' + (BYEDPI.strategy || '') + ' · ciadpi SOCKS on 127.0.0.1:20864 (no TUN; point an app at it).'
       : 'Stopped.';
     btn.textContent = BYEDPI.running ? 'Stop' : 'Start';
+    wireToggleBtn(); // ADV8-2: re-enable (or re-disable with reason) after the scan
   };
   if (!enabled && !BYEDPI.running) {
     disableWithReason(scanBtn, 'The DPI Lab is off — turn it on above first (settings.dpiLabEnabled).');

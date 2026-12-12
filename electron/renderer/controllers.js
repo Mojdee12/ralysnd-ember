@@ -3025,6 +3025,11 @@ class ByeDpiController {
   /* ADV7-4: a hop session rides ciadpi when it owns it OR
    * shares the Lab's — the scan must refuse/stop for both. */
   get hopInUse() { return this.hopOwned || this._hopShared; }
+  /* ADV8-2: public read of the scan claim for the Lab card
+   * (disable-with-reason at render, incl. a re-render that
+   * lands mid-scan) — the claim itself stays controller-
+   * owned (begin/endDpiScan). */
+  get dpiScanActive() { return this._dpiScanActive; }
   /* ADV7-4: claim the scan synchronously at entry (the
    * scan's first await comes later, so no hop claim can
    * interleave), refusing a second scan and any hop in
@@ -3293,7 +3298,41 @@ class ByeDpiController {
     } catch { return false; }
   }
   async state() { return svc('proc.state', { name: this.proc }); }
-  async toggle(strategyId) { return this.running ? this.stop() : this.start(strategyId); }
+  /* BUILD 2067 fix ADV8-2 (adversarial round-8 Low): the Lab
+   * Start/Stop toggle consulted neither ownership flag
+   * ADV7-4 added — Stop killed ciadpi under a live V2Ray hop
+   * session (fail-closed, ownership flag left true over a
+   * dead proc), and a Stop during the strategy scan landed
+   * (running=false) only for the scan to start the remaining
+   * strategies anyway, overriding the user's stop. The
+   * toggle now refuses synchronously, before issuing
+   * anything, while a hop rides ciadpi (owned or shared —
+   * disconnect V2Ray first) or a scan is active (the scan's
+   * own Cancel button is the honoured stop; a toggle Start
+   * between strategies would equally compete with the
+   * scan). The card disables the button with the same
+   * reason; this refusal is the door itself, so no caller
+   * shape can bypass it. Direct stop() callers are
+   * stopForHop and the scan's stopVerified only — both are
+   * the owners, deliberately unguarded. */
+  async toggle(strategyId) {
+    if (this.hopInUse) {
+      throw new Error('ciadpi is currently the V2Ray ByeDPI hop — disconnect V2Ray before starting or stopping the DPI Lab.');
+    }
+    /* stopForHop clears the ownership flags at issue, before
+     * its stop settles — a toggle in that window would race
+     * the hop teardown, so an unsettled hop-stop refuses
+     * too (the hop session is ending; retry once it lands). */
+    for (const op of this._unsettledOps) {
+      if (op.kind === 'hop-stop') {
+        throw new Error('The V2Ray ByeDPI hop is stopping — wait for it to finish before starting or stopping the DPI Lab.');
+      }
+    }
+    if (this._dpiScanActive) {
+      throw new Error('The DPI strategy scan is running — cancel the scan before starting or stopping the DPI Lab.');
+    }
+    return this.running ? this.stop() : this.start(strategyId);
+  }
 }
 
 /* Mozilla Guardian / Prepare (UI-S-B2 task 1) — LIVE via the

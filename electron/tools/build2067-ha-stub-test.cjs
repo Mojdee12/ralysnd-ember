@@ -2431,10 +2431,12 @@ const firstIdxAfter = (method, idx) =>
       }
       /* LA-16 MUTATION: host quit seal removed — a set
        * issuing during the settle reaches the helper after
-       * the quit restore queued. */
+       * the quit restore queued. BUILD 2067 MB (ADV8-3)
+       * added the execution-time seal recheck, so the
+       * mutation removes BOTH seal checks. */
       {
         const mutated = wrapFn.replace(
-          "if (verb === 'set' && sysproxySealed) {", 'if (false) {');
+          /if \(verb === 'set' && sysproxySealed\) \{/g, 'if (false) {');
         ok(mutated !== wrapFn, 'LA-16 harness: seal mutation applied');
         const { H, ctx } = makeHost(mutated);
         H.holdSet = deferred();
