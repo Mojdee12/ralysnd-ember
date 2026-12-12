@@ -187,11 +187,22 @@ const S = {
   calls: [], daemonRunning: true, vpnWord: 'disconnected',
   statusScript: null, holdConnect: false, connectRelease: null,
   connectPosts: 0, connectFlips: true, disconnectFlips: true, selected: null,
+  /* BUILD 2066 (A-L1/A-L2/A-L3): scriptable failures —
+   * statusScript entry 'FAIL' = that status read HTTP 500s;
+   * disconnectFail = disconnect POST HTTP 500s;
+   * adapterStatsQueue = scripted stats answers (fieldless /
+   * idle / decreasing) before the moving-counter default;
+   * exitDirect = exit IP stays direct despite 'connected'
+   * (bypass); fetchLog records vendor reads vs connect. */
+  disconnectPosts: 0, disconnectFail: false,
+  adapterStatsQueue: null, exitDirect: false, fetchLog: [],
 };
 function resetLanternFake() {
   S.calls = []; S.daemonRunning = true; S.vpnWord = 'disconnected';
   S.statusScript = null; S.holdConnect = false; S.connectRelease = null;
   S.connectPosts = 0; S.connectFlips = true; S.disconnectFlips = true; S.selected = null;
+  S.disconnectPosts = 0; S.disconnectFail = false;
+  S.adapterStatsQueue = null; S.exitDirect = false; S.fetchLog = [];
 }
 async function svcImpl(method, params) {
   S.calls.push([method, params]);
@@ -205,6 +216,9 @@ async function svcImpl(method, params) {
      * modelling the 64 KiB counter fetch traversing it
      * (down delta 80000 >= 32768, up delta 40000 >= 512). */
     case 'lantern.adapterStats':
+      if (Array.isArray(S.adapterStatsQueue) && S.adapterStatsQueue.length) {
+        return S.adapterStatsQueue.shift();
+      }
       S.adapterBytes = (S.adapterBytes || 0) + 40000;
       return { interfaceIndex: 7, upBytes: S.adapterBytes, downBytes: S.adapterBytes * 2 };
     case 'lantern.call': {
@@ -212,6 +226,7 @@ async function svcImpl(method, params) {
       if (p === '/vpn/status') {
         let w = S.vpnWord;
         if (Array.isArray(S.statusScript) && S.statusScript.length) w = S.statusScript.shift();
+        if (w === 'FAIL') return { status: 500, body: JSON.stringify('status read failed') };
         S.vpnWord = w;
         return { status: 200, body: JSON.stringify(w) };
       }
@@ -224,6 +239,8 @@ async function svcImpl(method, params) {
         return { status: 200, body: JSON.stringify({ ok: true }) };
       }
       if (p === '/vpn/disconnect') {
+        S.disconnectPosts++;
+        if (S.disconnectFail) return { status: 500, body: JSON.stringify('disconnect failed') };
         if (S.disconnectFlips) S.vpnWord = 'disconnected';
         return { status: 200, body: JSON.stringify({ ok: true }) };
       }
@@ -248,9 +265,18 @@ async function partB() {
      * Cloudflare trace over the system route — the stub's exit
      * IP changes exactly when the daemon word is connected,
      * modelling routes captured by Lantern's TUN. */
-    fetchText: async (opts) => (opts && String(opts.url || '').includes('__down')
-      ? { ok: true, text: 'x'.repeat(65536) }
-      : { ok: true, text: 'ip=' + (S.connectPosts > 0 ? '203.0.113.9' : '198.51.100.7') + '\n' }),
+    fetchText: async (opts) => {
+      const url = String((opts && opts.url) || '');
+      S.fetchLog.push({ url, posts: S.connectPosts, word: S.vpnWord });
+      if (url.includes('__down')) return { ok: true, text: 'x'.repeat(65536) };
+      /* Exit IP is the tunnel's when the daemon word is
+       * connected (routes captured — a baseline read then
+       * goes through the tunnel) or after the connect POST,
+       * unless exitDirect models bypass. */
+      const viaTunnel = !S.exitDirect &&
+        (S.vpnWord === 'connected' || S.connectPosts > 0);
+      return { ok: true, text: 'ip=' + (viaTunnel ? '203.0.113.9' : '198.51.100.7') + '\n' };
+    },
     mozillaDashboard: async () => ({ status: 404, json: {}, text: '' }),
   });
   try {
@@ -267,9 +293,14 @@ async function partB() {
       resetLanternFake();
       wordHistory = [];
       lan._vpnWord = '';
+      lan.proofAttempts = 0;
+      lan._statsBase = null;
       EC.engineState.set('lantern', 'Idle');
+      delete EC.unprovenAdoptions.lantern;
       wordHistory = [];
     };
+    const vendorReadsBeforeConnect = () =>
+      S.fetchLog.filter(f => !f.url.includes('__down') && f.posts === 0).length;
 
     /* R1 — D-1 regression lock at the renderer: the bare JSON
      * string "connected" IS the word; connect resolves Connected. */
@@ -390,6 +421,155 @@ async function partB() {
     try { await lan.setSmartRouting(); } catch (e) { errS = e.message; }
     ok(/allow-list/.test(errA) && /allow-list/.test(errS),
       'L2060-R10 addPrivateServer / setSmartRouting refuse with the allow-list reason', errA + ' / ' + errS);
+
+    /* R11 — BUILD 2066 A-L1: entry status read FAILS while the
+     * daemon is actually connected. 2065 read the baseline
+     * through the tunnel, exit == baseline, and disconnected
+     * the working session. Now: no baseline read at all, the
+     * counter lane proves carriage, no disconnect POST. */
+    reset();
+    S.vpnWord = 'connected';
+    S.statusScript = ['FAIL'];
+    const r11 = await lan.connect();
+    ok(r11 && r11.ok === true && word('lantern') === 'Connected' &&
+       S.disconnectPosts === 0 && vendorReadsBeforeConnect() === 0,
+      'L2066-R11 (A-L1) entry status failure + already connected: no through-tunnel baseline, counter proof, session kept',
+      JSON.stringify({ fetch: S.fetchLog, disc: S.disconnectPosts }));
+    /* R11b — A-L1 + A-L3: entry unreadable AND adapter stats
+     * fieldless => inconclusive keep, unproven record naming
+     * the unreadable entry, no disconnect, no fabricated
+     * stats base. */
+    reset();
+    S.vpnWord = 'connected';
+    S.statusScript = ['FAIL'];
+    S.adapterStatsQueue = [{}, {}];
+    lan.proofAttempts = 1;
+    const r11b = await lan.connect();
+    ok(r11b && r11b.ok === true && r11b.unproven === true &&
+       word('lantern') === 'Connected' && S.disconnectPosts === 0 &&
+       vendorReadsBeforeConnect() === 0 && lan._statsBase === null &&
+       EC.unprovenAdoptions.lantern &&
+       /entry status was "unreadable"/.test(EC.unprovenAdoptions.lantern.reason),
+      'L2066-R11b (A-L1+A-L3) entry unreadable + fieldless stats: inconclusive keep, unproven, never disconnected',
+      JSON.stringify(EC.unprovenAdoptions.lantern));
+    /* R11c — A-L1: entry 'connecting' (routes may already be
+     * captured) also discards the baseline. */
+    reset();
+    S.statusScript = ['connecting', 'connected'];
+    const r11c = await lan.connect();
+    ok(r11c && r11c.ok === true && word('lantern') === 'Connected' &&
+       S.disconnectPosts === 0 && vendorReadsBeforeConnect() === 0,
+      'L2066-R11c (A-L1) entry connecting: baseline discarded, counter proof connects');
+    /* R11d — NEGATIVE control: entry confirmed disconnected
+     * DOES read the direct baseline before the connect POST. */
+    reset();
+    S.statusScript = ['disconnected', 'connected'];
+    const r11d = await lan.connect();
+    ok(r11d && r11d.ok === true && vendorReadsBeforeConnect() > 0,
+      'L2066-R11d (A-L1 NEG) entry disconnected: direct baseline still read pre-connect',
+      JSON.stringify(S.fetchLog));
+
+    /* R12 — BUILD 2066 A-L2: proof fails (exit unchanged =
+     * bypass) and the disconnect POST fails, daemon still
+     * connected. Error must surface the disconnect failure
+     * and the still-up session, never claim disconnected;
+     * word paints Connected (never Failed-over-live). */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFail = true;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected', 'connected'];
+    let err12 = '';
+    try { await lan.connect(); } catch (e) { err12 = e.message; }
+    ok(/Disconnecting it FAILED/.test(err12) &&
+       /still reports connected/.test(err12) &&
+       /NOT verified/.test(err12) &&
+       !/session was disconnected/.test(err12) &&
+       word('lantern') === 'Connected' && lan.running === true &&
+       S.disconnectPosts === 1,
+      'L2066-R12 (A-L2) proof-fail + disconnect failure + still connected: truthful error, Connected-over-live',
+      err12);
+    /* R12b — disconnect POST fails but the daemon now reports
+     * disconnected: Failed, and the error says exactly that. */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFail = true;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected', 'disconnected'];
+    let err12b = '';
+    try { await lan.connect(); } catch (e) { err12b = e.message; }
+    ok(/disconnect call failed/.test(err12b) &&
+       /now reports disconnected/.test(err12b) &&
+       word('lantern') === 'Failed' && lan.running === false,
+      'L2066-R12b (A-L2) disconnect failure but daemon disconnected: Failed, truthfully named',
+      err12b);
+    /* R12c — disconnect POST fails AND status cannot be
+     * re-read: may-still-be-up, NOT confirmed disconnected,
+     * last known word kept. */
+    reset();
+    S.exitDirect = true;
+    S.disconnectFail = true;
+    lan.proofAttempts = 1;
+    S.statusScript = ['disconnected', 'connected', 'FAIL'];
+    let err12c = '';
+    try { await lan.connect(); } catch (e) { err12c = e.message; }
+    ok(/Disconnecting it FAILED/.test(err12c) &&
+       /may still be up/.test(err12c) &&
+       /NOT confirmed disconnected/.test(err12c) &&
+       !/session was disconnected/.test(err12c) &&
+       word('lantern') === 'Failed' && lan._vpnWord === 'connected',
+      'L2066-R12c (A-L2) disconnect failure + unreadable status: may-still-be-up, no disconnected claim',
+      err12c);
+
+    /* R13 — BUILD 2066 A-L3: already connected + fieldless
+     * adapter stats. 2065 read {} as an identified adapter
+     * with 0 movement => bypass fail + disconnect. Now
+     * counter-unavailable => inconclusive keep. */
+    reset();
+    S.vpnWord = 'connected';
+    S.adapterStatsQueue = [{}, {}];
+    lan.proofAttempts = 1;
+    const r13 = await lan.connect();
+    ok(r13 && r13.ok === true && r13.unproven === true &&
+       word('lantern') === 'Connected' && S.disconnectPosts === 0,
+      'L2066-R13 (A-L3) already-connected + fieldless stats: inconclusive keep, not bypass-fail');
+    /* R13b — NEGATIVE control: valid stats, genuinely idle
+     * across the bulk fetch, is still bypass evidence:
+     * fail + disconnect, and the disconnected claim is true. */
+    reset();
+    S.vpnWord = 'connected';
+    lan.proofAttempts = 1;
+    S.adapterStatsQueue = [
+      { interfaceIndex: 7, upBytes: 100, downBytes: 100 },
+      { interfaceIndex: 7, upBytes: 100, downBytes: 100 }];
+    let err13b = '';
+    try { await lan.connect(); } catch (e) { err13b = e.message; }
+    ok(/bypassing/.test(err13b) &&
+       /session was disconnected/.test(err13b) &&
+       word('lantern') === 'Failed' && S.disconnectPosts === 1,
+      'L2066-R13b (A-L3 NEG) valid idle counters still bypass-fail + disconnect (claim true)',
+      err13b);
+    /* R13c — decreasing counters (reset/wrap) are unavailable
+     * evidence, not idle: inconclusive keep. */
+    reset();
+    S.vpnWord = 'connected';
+    S.adapterStatsQueue = [
+      { interfaceIndex: 7, upBytes: 1000, downBytes: 1000 },
+      { interfaceIndex: 7, upBytes: 10, downBytes: 10 }, {}];
+    lan.proofAttempts = 1;
+    const r13c = await lan.connect();
+    ok(r13c && r13c.ok === true && r13c.unproven === true &&
+       S.disconnectPosts === 0,
+      'L2066-R13c (A-L3) decreasing counters: inconclusive keep, not bypass-fail');
+    /* R13d — partial stats (index only) likewise. */
+    reset();
+    S.vpnWord = 'connected';
+    S.adapterStatsQueue = [{ interfaceIndex: 7 }, { interfaceIndex: 7 }];
+    lan.proofAttempts = 1;
+    const r13d = await lan.connect();
+    ok(r13d && r13d.ok === true && r13d.unproven === true &&
+       S.disconnectPosts === 0,
+      'L2066-R13d (A-L3) partial stats: inconclusive keep, not bypass-fail');
   } finally {
     try { await host.stop(); } catch {}
     try { if (host.restore) host.restore(); } catch {}

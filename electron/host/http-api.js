@@ -551,10 +551,31 @@ function createHttpApi(deps) {
     /* BUILD 2065 (arman servers_page _load): the chosen country
      * (proxy.country) for the Recommended/Fastest/country choice
      * rows. ONLY that field crosses to the renderer — the raw
-     * config can carry relay secrets (privacy law). */
+     * config can carry relay secrets (privacy law).
+     * BUILD 2066 (2065 strict Low A-M1, Moz-3 at the host
+     * layer): a missing/malformed country REFUSES by name
+     * instead of mapping to '' — '' is the real Recommended
+     * choice, and faking it marked Recommended chosen (and
+     * unchoosable, same-country no-op) when the core held
+     * another country or none was readable. The renderer
+     * settingsCountry() catch turns this refusal into null
+     * (unknown, no marker). The contract values pass exactly:
+     * '' Recommended, 'fastest', a two-letter country code
+     * (core handleSetLocation: a country code, "fastest", or
+     * "" for recommended); the core's REC/recommended aliases
+     * normalize to '' as the Go config load does. The bad
+     * value itself is never echoed (privacy law). */
     { method: 'POST', pattern: ['api', 'mozilla', 'settings'], run: () => mozillaTypedRoute(async (api) => {
       const config = await api.settings();
-      const country = config && config.proxy && typeof config.proxy.country === 'string' ? config.proxy.country : '';
+      let country = config && config.proxy && typeof config.proxy === 'object'
+        ? config.proxy.country : undefined;
+      if (typeof country !== 'string' ||
+          !(country === '' || /^[A-Za-z]{2}$/.test(country) ||
+            /^(fastest|rec|recommended)$/i.test(country))) {
+        throw new Error('mozilla settings: proxy.country is missing or ' +
+          'malformed — chosen location unknown (Moz-3), not Recommended');
+      }
+      if (/^(rec|recommended)$/i.test(country)) country = '';
       return { proxy: { country } };
     }) },
     { method: 'POST', pattern: ['api', 'mozilla', 'set-location'], run: (c) => mozillaTypedRoute((api) => api.setLocation(mozBody(c).country)) },

@@ -906,6 +906,112 @@ const echDialer = (cfg, tag) => {
       buildCustom(['regexp:' + rx]).config.routing.rules.length === 2);
   }
 
+  /* BUILD 2066 (2065 strict Low, H-1R3-L class): the three
+   * record-only fail-safe accepts CLOSE in the FV-3 guard.
+   * (a) uppercase-only regexp (core lowercases the domain,
+   * pattern verbatim — dead), (b) leading/internal dead
+   * whitespace atoms, (c) custom-only case-variant prefixes
+   * and dotless: (core prefix parse case-sensitive; dotless
+   * substr inserted RAW into ^[^.]*<substr>[^.]*$, so the
+   * alternation injection is universal in the core, not
+   * merely fail-safe). Judging-only normalization: compiled
+   * tokens stay verbatim (locked below), legit narrow and
+   * port-narrowed forms still build. */
+  for (const [name, tok] of [
+      ['uppercase class', 'regexp:\\.[A-Z]{2}$'],
+      ['uppercase POSIX', 'regexp:\\.[[:upper:]]{2}$'],
+      ['uppercase unicode', 'regexp:\\.\\p{Lu}{2}$'],
+      ['leading space', 'regexp: \\.[a-z]{2}$'],
+      ['leading tab', 'regexp:\t\\.[a-z]{2}$'],
+      ['internal space', 'regexp:\\. [a-z]{2}$'],
+      ['backslash-s atom', 'regexp:\\s\\.[a-z]{2}$'],
+      ['bracket-s atom', 'regexp:[\\s]\\.[a-z]{2}$'],
+      ['space class atom', 'regexp:[ ]\\.[a-z]{2}$'],
+      ['enumeration internal space',
+        'regexp:\\. (' + alt12 + ')$'],
+      ['enumeration uppercase',
+        'regexp:\\.(' + alt12.toUpperCase() + ')$'],
+      ['negated uppercase stays universal (no i-flag narrowing)',
+        'regexp:^[^A-Z]+\\.[a-z]{2}$']]) {
+    check('2066 H-1R3-L fail-safe spelling refused editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, dom] of [
+      ['REGEXP: prefix', ['REGEXP:\\.[a-z]{2}$']],
+      ['ReGeXp: prefix', ['ReGeXp:\\.[a-z]{2}$']],
+      ['space before colon', ['regexp :\\.[a-z]{2}$']],
+      ['KEYWORD:. prefix', ['KEYWORD:.']],
+      ['dotless alternation injection', ['dotless:x|[\\s\\S]*']],
+      ['dotless ccTLD injection',
+        ['dotless:a$|^[a-z]+\\x2e[a-z]{2}$']],
+      ['DOTLESS: injection', ['DOTLESS:x|[\\s\\S]*']],
+      ['12x domain: cc with space',
+        cc58.slice(0, 12).map(c => 'domain: ' + c)],
+      ['12x DOMAIN:CC',
+        cc58.slice(0, 12).map(c => 'DOMAIN:' + c.toUpperCase())]]) {
+    check('2066 H-1R3-L custom-only spelling refused custom: ' + name,
+      throws(() => buildCustom(dom), CUSTOM_NAMED));
+  }
+  check('2066 H-1R3-L editor still refuses REGEXP:/dotless: by name',
+    throws(() => P.compileRoutingRules(
+      [{ domain: ['REGEXP:\\.[a-z]{2}$'], outboundTag: 'direct' }]),
+      /bad domain/) &&
+    throws(() => P.compileRoutingRules(
+      [{ domain: ['dotless:foo'], outboundTag: 'direct' }]),
+      /bad domain/));
+  check('2066 H-1R3-L uppercase halves pooled across rules refused',
+    throws(() => P.compileRoutingRules([
+      { domain: ['regexp:\\.[A-M]{2}$'], outboundTag: 'direct' },
+      { domain: ['regexp:\\.[N-Z]{2}$'], outboundTag: 'direct' }]),
+      /catch-all across rules/));
+  /* Negative controls: legit narrow in the same spellings,
+   * single-label dotless, and port-narrowed universals. */
+  for (const [name, tok] of [
+      ['specific uppercase TLD', 'regexp:example\\.DE$'],
+      ['specific uppercase host', 'regexp:^EXAMPLE\\.com$'],
+      ['narrow dead-space pattern', 'regexp:foo bar\\.example\\.com$'],
+      ['negated space class narrow', 'regexp:^[^ ]+\\.example\\.com$'],
+      ['optional whitespace narrow', 'regexp:\\s*example\\.com$'],
+      ['specific SLD uppercase enumeration',
+        'regexp:^example\\.(' + alt12.toUpperCase() + ')$']]) {
+    check('2066 H-1R3-L legit narrow still accepted editor+custom: ' + name,
+      editorOk([tok]) &&
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  for (const [name, tok] of [
+      ['REGEXP: specific', 'REGEXP:example\\.com$'],
+      ['FULL: specific', 'FULL:example.com'],
+      ['Keyword: specific', 'Keyword:example'],
+      ['dotless: single-label', 'dotless:'],
+      ['dotless:foo single-label', 'dotless:foo'],
+      ['dotless:localhost', 'dotless:localhost']]) {
+    check('2066 H-1R3-L legit narrow still accepted custom: ' + name,
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 H-1R3-L port-443-narrowed spellings still build',
+    P.compileRoutingRules([{ domain: ['regexp:\\.[A-Z]{2}$'],
+      port: '443', outboundTag: 'direct' }]).rules.length === 1 &&
+    buildCustomRules([{ type: 'field', domain: ['REGEXP:\\.[a-z]{2}$'],
+      port: '443', outboundTag: 'direct' }])
+      .config.routing.rules.length === 2 &&
+    buildCustomRules([{ type: 'field', domain: ['dotless:x|[\\s\\S]*'],
+      port: '443', outboundTag: 'direct' }])
+      .config.routing.rules.length === 2);
+  /* Judging-only: the compiled token is verbatim, never
+   * rewritten to the normalized judging form. */
+  check('2066 H-1R3-L compiled tokens verbatim (judging only)',
+    P.compileRoutingRules([{ domain: ['regexp:\\.[A-Z]{2}$'],
+      port: '443', outboundTag: 'direct' }])
+      .rules[0].domain[0] === 'regexp:\\.[A-Z]{2}$' &&
+    buildCustomRules([{ type: 'field', domain: ['REGEXP:example\\.com$'],
+      outboundTag: 'direct' }])
+      .config.routing.rules[0].domain[0] === 'REGEXP:example\\.com$');
+
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */
