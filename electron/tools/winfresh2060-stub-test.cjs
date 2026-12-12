@@ -276,10 +276,11 @@ const stripComments = s => s.replace(/\/\*[\s\S]*?\*\//g, '').replace(/(^|\s)\/\
 
 /* ================= W-5 — wiring ================= */
 {
-  /* BUILD 2067 OA (ADV10-1): fallback reads the selection
-   * through selectedWordEngine (face->word), never raw. */
-  ok(/const routeBtn = document\.getElementById\('route-connect'\);[\s\S]{0,400}routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\) \|\| selectedWordEngine\(\)\)/.test(appSrc),
-    'W-5: wireControls binds #route-connect to toggleConnect (screen engine, else selected)');
+  /* BUILD 2067 OA (ADV10-1) + QA re-pin (ADV12-1): the
+   * fallback is the Home/global derivation — live/in-flight
+   * engine, else the word-mapped selection, never raw. */
+  ok(/const routeBtn = document\.getElementById\('route-connect'\);[\s\S]{0,600}routeBtn\.onclick = \(\) => toggleConnect\(engineOf\(currentScreen\) \|\| homeWordEngine\(\)\)/.test(appSrc),
+    'W-5: wireControls binds #route-connect to toggleConnect (screen engine, else live/selected)');
   const railSrc = extractFn(appSrc, 'railHTML');
   ok(railSrc.includes('class="rail"') && railSrc.includes('class="brand"') &&
      railSrc.includes("['mozilla', 'lantern', 'v2ray']") &&

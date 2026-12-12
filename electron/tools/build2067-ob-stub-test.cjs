@@ -649,9 +649,9 @@ const makeDonor = (src, opts) => {
    * spawn it then joins. */
   {
     const mutated = appSrc.replace(
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
-      "        isInFlightWord(engineState.get('v2ray'))) {\n",
-      '    if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {\n');
+      '      if ([CTRLS.v2ray, sb].some(v2rayFaceActive) ||\n' +
+      "          isInFlightWord(engineState.get('v2ray'))) {\n",
+      '      if ([CTRLS.v2ray, sb].some(v2rayFaceActive)) {\n');
     ok(mutated !== appSrc, 'OB-19a harness: recheck-word mutation applied');
     const lanHold = deferred();
     const startHold = deferred();
