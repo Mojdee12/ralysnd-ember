@@ -1012,6 +1012,230 @@ const echDialer = (cfg, tag) => {
       outboundTag: 'direct' }])
       .config.routing.rules[0].domain[0] === 'REGEXP:example\\.com$');
 
+  /* BUILD 2066 FA (adversarial H-1/H-2/LM-2/L-1): the
+   * live ext geosite family and reverse-IP family, the
+   * whitespace-escape/[^\S] dead atoms, and prefix-kind
+   * spoofing (zero-width/space inside the kind, fullwidth
+   * colon, double colon). Judged by core semantics
+   * (rule_parser.go / ip_matcher.go): '!' parity toggles,
+   * reverse-of-inverse is the named subset, one rule's
+   * reverse list complements its UNION while pooled
+   * cross-rule complements union, and an attr '!'
+   * (cn@!cn) narrows. Legit narrow ext/geosite/geoip
+   * subsets build beside every refusal. */
+  const buildCustomIp = ip => buildCustomRules(
+    [{ type: 'field', ip, outboundTag: 'direct' }]);
+  for (const [name, tok] of [
+      ['ext inverse', 'ext:geosite.dat:geolocation-!cn'],
+      ['ext-domain inverse', 'ext-domain:geosite.dat:geolocation-!cn'],
+      ['ext-site inverse', 'ext-site:geosite.dat:geolocation-!cn'],
+      ['ext inverse @ads', 'ext:geosite.dat:geolocation-!cn@ads'],
+      ['ext inverse uppercase', 'EXT:geosite.dat:GEOLOCATION-!CN'],
+      ['ext inverse custom file', 'ext:custom.dat:geolocation-!cn'],
+      ['ext double colon', 'ext::geosite.dat:geolocation-!cn'],
+      ['ext fullwidth colons', 'ext：geosite.dat：geolocation-!cn'],
+      ['ext zero-width kind', 'e\u200bxt:geosite.dat:geolocation-!cn'],
+      ['ext-domain spaced hyphen',
+        'ext - domain:geosite.dat:geolocation-!cn'],
+      ['extdomain no hyphen', 'extdomain:geosite.dat:geolocation-!cn'],
+      ['ext spaced file/code', 'ext: geosite.dat : geolocation-!cn'],
+      ['geosite fullwidth bang', 'geosite:geolocation-！cn']]) {
+    check('2066 FA H-1 ext geosite sole-direct refused custom: ' + name,
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['ext cn', 'ext:geosite.dat:cn'],
+      ['ext-domain cn', 'ext-domain:geosite.dat:cn'],
+      ['ext-site ir', 'ext-site:geosite.dat:ir'],
+      ['ext cn@ads', 'ext:geosite.dat:cn@ads'],
+      ['ext cn@!cn attr narrows', 'ext:geosite.dat:cn@!cn'],
+      ['geosite cn@!cn attr narrows', 'geosite:cn@!cn'],
+      ['geosite cn@ads', 'geosite:cn@ads'],
+      ['ext geolocation-cn', 'ext:geosite.dat:geolocation-cn'],
+      ['ext category-ads-all', 'ext:geosite.dat:category-ads-all']]) {
+    check('2066 FA H-1 legit narrow ext/geosite still builds custom: ' +
+      name, buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 FA H-1 pooled narrow ext+geosite subsets build, ' +
+    'port-443 inverse builds, editor refuses ext by name',
+    buildCustom(['ext:geosite.dat:cn', 'ext-site:geosite.dat:ir',
+      'geosite:cn']).config.routing.rules.length === 2 &&
+    buildCustomRules([{ type: 'field',
+      domain: ['ext:geosite.dat:geolocation-!cn'], port: '443',
+      outboundTag: 'direct' }]).config.routing.rules.length === 2 &&
+    throws(() => P.compileRoutingRules(
+      [{ domain: ['ext:geosite.dat:cn'], outboundTag: 'direct' }]),
+      /bad domain/));
+  for (const [name, tok] of [
+      ['!geoip:cn', '!geoip:cn'],
+      ['!0.0.0.0/1', '!0.0.0.0/1'],
+      ['ext-ip inverse code', 'ext-ip:geoip.dat:!cn'],
+      ['ext inverse code', 'ext:geoip.dat:!cn'],
+      ['triple bang geoip', '!!!geoip:cn'],
+      ['reverse LAN CIDR', '!192.168.0.0/16'],
+      ['reverse v6 half', '!::/1'],
+      ['geoip inverse category', 'geoip:geolocation-!cn'],
+      ['reverse private', '!geoip:private'],
+      ['zero-width geoip kind', 'geo\u200bip:!cn'],
+      ['fullwidth colon geoip', 'geoip：!cn'],
+      ['double colon geoip', 'geoip::!cn'],
+      ['fullwidth bang', '！geoip:cn'],
+      ['spaced bang', '! geoip:cn'],
+      ['ext-ip triple bang code', 'ext-ip:geoip.dat:!!!cn'],
+      ['reverse single IP', '!8.8.8.8'],
+      ['double bang inverse code', '!!geoip:!cn']]) {
+    check('2066 FA H-2 reverse-IP sole-direct refused custom: ' + name,
+      throws(() => buildCustomIp([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['geoip cn', 'geoip:cn'],
+      ['!!geoip parity', '!!geoip:cn'],
+      ['!geoip:!cn parity', '!geoip:!cn'],
+      ['geoip:!!cn parity', 'geoip:!!cn'],
+      ['ext-ip cn', 'ext-ip:geoip.dat:cn'],
+      ['ext ir', 'ext:geoip.dat:ir'],
+      ['reverse of inverse category', '!geoip:geolocation-!cn'],
+      ['code reverse of inverse', 'geoip:!geolocation-!cn'],
+      ['reverse /0 empty', '!0.0.0.0/0'],
+      ['!!CIDR parity half', '!!0.0.0.0/1'],
+      ['positive half split', '0.0.0.0/1'],
+      ['positive LAN', '192.168.0.0/16'],
+      ['fullwidth colon narrow', 'geoip：cn'],
+      ['spaced kind narrow', 'geo ip:cn']]) {
+    check('2066 FA H-2 legit narrow geoip/CIDR still builds custom: ' +
+      name, buildCustomIp([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 FA H-2 one-rule reverse union complements whole ' +
+    '(empty/quarter builds, pooled pair refuses)',
+    buildCustomIp(['!0.0.0.0/1', '!128.0.0.0/1'])
+      .config.routing.rules.length === 2 &&
+    buildCustomIp(['!0.0.0.0/2', '!64.0.0.0/2', '!128.0.0.0/2'])
+      .config.routing.rules.length === 2 &&
+    buildCustomIp(['!geoip:geolocation-!cn', '!geoip:ir'])
+      .config.routing.rules.length === 2 &&
+    buildCustomRules([
+      { type: 'field', ip: ['!0.0.0.0/1', '!128.0.0.0/1'],
+        outboundTag: 'direct' },
+      { type: 'field', ip: ['geoip:cn'], outboundTag: 'direct' }])
+      .config.routing.rules.length === 3 &&
+    throws(() => buildCustomRules([
+      { type: 'field', ip: ['!0.0.0.0/1'], outboundTag: 'direct' },
+      { type: 'field', ip: ['!128.0.0.0/1'], outboundTag: 'direct' }]),
+      CUSTOM_NAMED) &&
+    /* Four rules, each complementing three /2s (sole
+     * quarter, builds alone): pooled per-rule sets tile
+     * the family; a flat token pool would complement the
+     * union of all negated sets (empty) and build. */
+    throws(() => buildCustomRules(
+      [['!64.0.0.0/2', '!128.0.0.0/2', '!192.0.0.0/2'],
+       ['!0.0.0.0/2', '!128.0.0.0/2', '!192.0.0.0/2'],
+       ['!0.0.0.0/2', '!64.0.0.0/2', '!192.0.0.0/2'],
+       ['!0.0.0.0/2', '!64.0.0.0/2', '!128.0.0.0/2']]
+        .map(ip => ({ type: 'field', ip, outboundTag: 'direct' }))),
+      /together match all traffic/) &&
+    throws(() => buildCustomIp(['geoip:cn', '!geoip:cn']),
+      CUSTOM_NAMED));
+  check('2066 FA H-2 pooled narrow geoip subsets build, ' +
+    'port-443 reverse builds, editor refuses reverse by name',
+    buildCustomRules([
+      { type: 'field', ip: ['geoip:cn'], outboundTag: 'direct' },
+      { type: 'field', ip: ['ext-ip:geoip.dat:ir'],
+        outboundTag: 'direct' }]).config.routing.rules.length === 3 &&
+    buildCustomRules([{ type: 'field', ip: ['!geoip:cn'],
+      port: '443', outboundTag: 'direct' }])
+      .config.routing.rules.length === 2 &&
+    throws(() => P.compileRoutingRules(
+      [{ ip: ['!geoip:cn'], outboundTag: 'direct' }]), /bad IP/));
+  for (const [name, tok] of [
+      ['tab escape', 'regexp:\\t\\.[a-z]{2}$'],
+      ['newline escape', 'regexp:\\n\\.[a-z]{2}$'],
+      ['CR escape', 'regexp:\\r\\.[a-z]{2}$'],
+      ['VT escape', 'regexp:\\v\\.[a-z]{2}$'],
+      ['FF escape', 'regexp:\\f\\.[a-z]{2}$'],
+      ['bell escape', 'regexp:\\a\\.[a-z]{2}$'],
+      ['negated-S class', 'regexp:[^\\S]\\.[a-z]{2}$'],
+      ['tab class', 'regexp:[\\t]\\.[a-z]{2}$'],
+      ['tab-newline class', 'regexp:[\\t\\n]\\.[a-z]{2}$'],
+      ['tab plus', 'regexp:\\t+\\.[a-z]{2}$'],
+      ['negated-S plus', 'regexp:[^\\S]+\\.[a-z]{2}$'],
+      ['grouped tab', 'regexp:(?:\\t)\\.[a-z]{2}$'],
+      ['tab-CR range class', 'regexp:[\\t-\\r]\\.[a-z]{2}$'],
+      ['hex tab', 'regexp:\\x09\\.[a-z]{2}$'],
+      ['octal tab', 'regexp:\\011\\.[a-z]{2}$']]) {
+    check('2066 FA LM-2 whitespace-escape sole-direct refused ' +
+      'editor+raw+custom: ' + name,
+      throws(() => P.compileRoutingRules(
+        [{ domain: [tok], outboundTag: 'direct' }]), NAMED) &&
+      throws(() => P.compileRoutingRules(
+        [{ type: 'field', domain: [tok], outboundTag: 'direct' }]),
+        NAMED) &&
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  check('2066 FA LM-2 pooled whitespace halves refused editor+custom',
+    throws(() => P.compileRoutingRules([
+      { domain: ['regexp:\\t\\.[a-m]{2}$'], outboundTag: 'direct' },
+      { domain: ['regexp:\\t\\.[n-z]{2}$'], outboundTag: 'direct' }]),
+      /catch-all across rules/) &&
+    throws(() => buildCustomRules([
+      { type: 'field', domain: ['regexp:\\t\\.[a-m]{2}$'],
+        outboundTag: 'direct' },
+      { type: 'field', domain: ['regexp:[^\\S]\\.[n-z]{2}$'],
+        outboundTag: 'direct' }]), /together match all traffic/));
+  check('2066 FA LM-2 enumeration with tab atom refused',
+    throws(() => P.compileRoutingRules([{ domain: ['regexp:\\t\\.(' +
+      alt12 + ')$'], outboundTag: 'direct' }]), NAMED));
+  for (const [name, tok] of [
+      ['tab specific', 'regexp:\\texample\\.com$'],
+      ['negated-S specific', 'regexp:[^\\S]example\\.com$'],
+      ['negated-s live class', 'regexp:^[^\\s]+\\.example\\.com$'],
+      ['mixed class', 'regexp:[a-z\\t]+\\.example\\.com$'],
+      ['optional whitespace', 'regexp:\\s*example\\.com$'],
+      ['internal tab specific', 'regexp:foo\\tbar\\.example\\.com$']]) {
+    check('2066 FA LM-2 legit narrow still builds editor+custom: ' +
+      name, editorOk([tok]) &&
+      buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 FA LM-2 port-443 whitespace ccTLD still builds',
+    P.compileRoutingRules([{ domain: ['regexp:\\t\\.[a-z]{2}$'],
+      port: '443', outboundTag: 'direct' }]).rules.length === 1);
+  for (const [name, tok] of [
+      ['zero-width in regexp', 'reg\u200bexp:\\.[a-z]{2}$'],
+      ['space in regexp', 'reg exp:\\.[a-z]{2}$'],
+      ['zero-width in dotless', 'dot\u200bless:x|[\\s\\S]*'],
+      ['zero-width in geosite', 'geo\u200bsite:geolocation-!cn'],
+      ['fullwidth colon', 'regexp：\\.[a-z]{2}$'],
+      ['double colon', 'regexp::\\.[a-z]{2}$'],
+      ['triple colon universal', 'regexp:::.*'],
+      ['double colon keyword dot', 'keyword::.'],
+      ['fullwidth kind+colon', 'ｒｅｇｅｘｐ：\\.[a-z]{2}$'],
+      ['space in keyword', 'KEY WORD:.']]) {
+    check('2066 FA L-1 prefix-kind spoof refused custom: ' + name,
+      throws(() => buildCustom([tok]), CUSTOM_NAMED));
+  }
+  for (const [name, tok] of [
+      ['zero-width regexp specific', 'reg\u200bexp:example\\.com$'],
+      ['fullwidth colon specific', 'regexp：example\\.com$'],
+      ['double colon specific', 'regexp::example\\.com$'],
+      ['zero-width geosite cn', 'geo\u200bsite:cn'],
+      ['zero-width dotless foo', 'dot\u200bless:foo'],
+      ['double colon domain specific', 'domain::example.com'],
+      ['double colon keyword specific', 'keyword::example'],
+      ['double colon full specific', 'full::example.com'],
+      ['double colon single TLD', 'domain::de']]) {
+    check('2066 FA L-1 legit narrow spoof spelling builds custom: ' +
+      name, buildCustom([tok]).config.routing.rules.length === 2);
+  }
+  check('2066 FA L-1 pooled double-colon ccTLD enumeration refused',
+    throws(() => buildCustom(
+      cc58.slice(0, 12).map(c => 'domain::' + c)), CUSTOM_NAMED));
+  /* Judging-only: ext/reverse/spoof tokens compile verbatim. */
+  check('2066 FA compiled tokens verbatim (judging only)',
+    buildCustom(['ext:geosite.dat:cn'])
+      .config.routing.rules[0].domain[0] === 'ext:geosite.dat:cn' &&
+    buildCustomIp(['!!geoip:cn'])
+      .config.routing.rules[0].ip[0] === '!!geoip:cn' &&
+    buildCustom(['regexp::example\\.com$'])
+      .config.routing.rules[0].domain[0] === 'regexp::example\\.com$');
 }
 
 /* ---------- L-4: domainStrategy migration (effect, real loadState) ---------- */

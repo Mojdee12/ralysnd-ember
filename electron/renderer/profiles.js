@@ -1907,25 +1907,188 @@ function ipTokenInterval(tok) {
   }
   return null;
 }
-function ipTokensCoverAll(tokens) {
-  /* BUILD 2063 fix3 (RR2-1): an inverse category ANYWHERE in
-   * the name (geoip:geolocation-!cn, not only geoip:!cn) is a
-   * complement — it matches nearly everything outside the
-   * named set, so it is universal, never narrowing. */
-  if (tokens.some(t => t.startsWith('geoip:') && t.slice(6).includes('!'))) return true;
-  for (const family of [4, 6]) {
-    const ivs = tokens.map(ipTokenInterval).filter(x => x && x.family === family)
-      .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
-    if (!ivs.length) continue;
-    const max = family === 4 ? (1n << 32n) - 1n : (1n << 128n) - 1n;
-    let next = 0n;
-    let covered = true;
-    for (const iv of ivs) {
-      if (iv.start > next) { covered = false; break; }
-      if (iv.end >= next) next = iv.end + 1n;
-      if (next > max) break;
+/* BUILD 2066 FA (adversarial H-1/H-2/L-1): prefix-kind
+ * spoofing judged by the kind NAMED. The core's prefix
+ * parse is exact HasPrefix (geodata rule_parser.go), so
+ * 'reg\u200bexp:…', 'geo site:…', 'regexp：…' (fullwidth
+ * colon) and 'regexp::…' are dead suffix rules — but a
+ * catch-all in intent, exactly like the case-variant
+ * prefixes 2066 already judges. Normalizing for JUDGING
+ * ONLY (compiled tokens verbatim): fullwidth ASCII folds
+ * to ASCII (：-> :, ！-> !, ｒｅｇｅｘｐ -> regexp), colon
+ * lookalikes fold to ':', kind letters may be split by
+ * space/zero-width, the hyphen in ext-domain/ext-site/
+ * ext-ip may be a variant or absent, and repeated colon
+ * separators (': :', '::', '：:') are consumed whole.
+ * A narrow token in the same spelling still builds. */
+const GUARD_GAP = '[\\s\\u200b-\\u200d\\ufeff\\u2060\\u00ad]*';
+function guardFoldFullwidth(s) {
+  return String(s).replace(/[\uff01-\uff5e\u3000\u02d0\u2236\ua789\ufe30]/g,
+    ch => {
+      const cp = ch.codePointAt(0);
+      if (cp >= 0xff01 && cp <= 0xff5e) {
+        return String.fromCodePoint(cp - 0xfee0);
+      }
+      if (cp === 0x3000) return ' ';
+      return ':';
+    });
+}
+function guardKindPattern(kind) {
+  return [...kind].map(ch => ch === '-'
+    ? GUARD_GAP + '[-_\\u2010-\\u2015]?' + GUARD_GAP
+    : ch).join(GUARD_GAP);
+}
+/* Match a named prefix kind at the start of an already
+ * fullwidth-folded token. kinds are tried in order
+ * (longest first at the call site). Returns
+ * {kind, rest} with rest's leading gap stripped, or null. */
+function matchGuardKind(s, kinds) {
+  for (const kind of kinds) {
+    const m = new RegExp('^' + GUARD_GAP + guardKindPattern(kind) +
+      GUARD_GAP + '(?::' + GUARD_GAP + ')+([\\s\\S]*)$', 'i').exec(s);
+    if (m) return { kind, rest: m[1] };
+  }
+  return null;
+}
+function guardStripGap(s) {
+  return String(s).replace(/[\s\u200b-\u200d\ufeff\u2060\u00ad]+/g, '');
+}
+/* BUILD 2066 FA (adversarial H-2): one IP token judged by
+ * core semantics (rule_parser.go ParseIPRules):
+ * cutReversePrefix toggles on EACH leading '!' (!!x is x
+ * again), geoip: is ext:geoip.dat:<code>, ext:/ext-ip:
+ * are file:code with the code's own leading '!'s toggling
+ * reverse again, and an inverse category name
+ * (geolocation-!cn) is itself a complement set. Spoofed
+ * kinds/gaps/fullwidth fold via matchGuardKind above, so
+ * 'geo\u200bip：!cn' judges like geoip:!cn while a narrow
+ * 'geoip：cn' still builds. Returns
+ * {geo, reverse, inverse, key} for a category token,
+ * {cidr, reverse, interval} for a CIDR/IP token, or
+ * {unknown} for a token the core cannot load as either
+ * (dead; never universal on its own). */
+function parseIpTokenForGuard(tok) {
+  let s = guardFoldFullwidth(String(tok));
+  let reverse = false;
+  for (;;) {
+    const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP).exec(s);
+    if (!m) break;
+    reverse = !reverse;
+    s = s.slice(m[0].length);
+  }
+  const km = matchGuardKind(s, ['ext-ip', 'geoip', 'ext']);
+  if (km) {
+    let file = 'geoip.dat', codeRaw = km.rest;
+    if (km.kind !== 'geoip') {
+      const cut = km.rest.indexOf(':');
+      if (cut >= 0) {
+        file = guardStripGap(km.rest.slice(0, cut)).toLowerCase();
+        codeRaw = km.rest.slice(cut + 1);
+      }
     }
-    if (covered && next > max) return true;
+    let codeReverse = false;
+    let code = codeRaw;
+    for (;;) {
+      const m = new RegExp('^' + GUARD_GAP + '!' + GUARD_GAP).exec(code);
+      if (!m) break;
+      codeReverse = !codeReverse;
+      code = code.slice(m[0].length);
+    }
+    code = guardStripGap(code).toUpperCase();
+    return { geo: true, reverse: reverse !== codeReverse,
+      inverse: code.includes('!'), key: file + ':' + code };
+  }
+  const interval = ipTokenInterval(guardStripGap(s));
+  if (interval) return { cidr: true, reverse, interval };
+  return { unknown: true, reverse };
+}
+/* Interval-union helpers over {start,end} BigInt ranges. */
+function guardMergeIntervals(ivs) {
+  const sorted = ivs.slice()
+    .sort((a, b) => (a.start < b.start ? -1 : a.start > b.start ? 1 : 0));
+  const out = [];
+  for (const iv of sorted) {
+    const last = out[out.length - 1];
+    if (last && iv.start <= last.end + 1n) {
+      if (iv.end > last.end) last.end = iv.end;
+    } else out.push({ start: iv.start, end: iv.end });
+  }
+  return out;
+}
+function guardIntervalSize(ivs) {
+  return guardMergeIntervals(ivs)
+    .reduce((n, iv) => n + (iv.end - iv.start + 1n), 0n);
+}
+/* BUILD 2063 fix3 (RR2-1) + BUILD 2066 FA (H-2): IP
+ * universality by core matcher semantics. One rule's ip
+ * list is OR of sub-matchers (ip_matcher.go
+ * buildOptimizedIPMatcher): positive CIDRs union,
+ * reverse CIDRs complement-of-union (family-scoped),
+ * positive categories union, reverse categories
+ * complement-of-union. A complement of a named/narrow
+ * set is a near-catch-all: !geoip:cn, geoip:!cn,
+ * ext-ip:geoip.dat:!cn, !0.0.0.0/1 and !192.168.0.0/16
+ * all refuse sole-direct. Genuinely narrow complements
+ * still build: !!geoip:cn / !geoip:!cn (parity cancels),
+ * !geoip:geolocation-!cn (reverse of an inverse category
+ * is the named subset), ext-ip:geoip.dat:cn, !0.0.0.0/0
+ * (empty), [!0.0.0.0/1, !128.0.0.0/1] in ONE rule
+ * (complement of the union is empty), three negated /2s
+ * (complement is the remaining quarter). Reverse-CIDR
+ * bar: complement covering >= half its family refuses
+ * (a single reverse CIDR always does, /0 aside); a
+ * positive half (0.0.0.0/1) stays a deliberate split
+ * rule, and positive coverage of a whole family refuses
+ * as before. pooled=true takes an array of per-rule
+ * token lists pooled ACROSS rules: each rule's matcher
+ * set is computed with its own reverse grouping, then
+ * the sets union — [!0/1, !128/1] in one rule is empty
+ * and pools as empty, while the same pair split across
+ * two direct rules is two half-family complements and
+ * refuses. */
+function ipTokensCoverAll(tokens, pooled) {
+  const groups = (pooled ? tokens : [tokens])
+    .map(list => (Array.isArray(list) ? list : [])
+      .map(parseIpTokenForGuard));
+  for (const parsed of groups) {
+    const geo = parsed.filter(p => p.geo);
+    /* Positive inverse category = complement set. */
+    if (geo.some(p => !p.reverse && p.inverse)) return true;
+    /* Reverse categories complement their union: narrow
+     * only when the union already contains an inverse
+     * category (complement of a near-all set). */
+    const negGeo = geo.filter(p => p.reverse);
+    if (negGeo.length && !negGeo.some(p => p.inverse)) return true;
+  }
+  for (const family of [4, 6]) {
+    const bits = family === 4 ? 32n : 128n;
+    const familySize = 1n << bits;
+    const setIvs = [];
+    for (const parsed of groups) {
+      const cidr = parsed.filter(p => p.cidr);
+      const pos = cidr.filter(p => !p.reverse &&
+        p.interval.family === family).map(p => p.interval);
+      setIvs.push(...pos);
+      const neg = cidr.filter(p => p.reverse &&
+        p.interval.family === family).map(p => p.interval);
+      if (!neg.length) continue;
+      const complement = familySize - guardIntervalSize(neg);
+      if (complement * 2n >= familySize) return true;
+      /* This rule's complement intervals join its set:
+       * positive + complement covering the family
+       * (0.0.0.0/1 beside [!0/2, !64/2, !128/2]) and
+       * pooled sets tiling the family both refuse via
+       * the union size below. */
+      let next = 0n;
+      for (const iv of guardMergeIntervals(neg)) {
+        if (iv.start > next) setIvs.push({ start: next, end: iv.start - 1n });
+        if (iv.end >= next) next = iv.end + 1n;
+      }
+      if (next < familySize) {
+        setIvs.push({ start: next, end: familySize - 1n });
+      }
+    }
+    if (guardIntervalSize(setIvs) >= familySize) return true;
   }
   return false;
 }
@@ -2181,49 +2344,214 @@ const RE2_MATCH_CACHE = new Map();
  *      builds. Mixed classes ([a-z ], [^ ]) are untouched:
  *      their other members already face the probes.
  * Enumeration judging strips the same atoms instead
- * (regexpEnumerationLabels), so '\. (de|fr|…12)$' counts. */
+ * (regexpEnumerationLabels), so '\. (de|fr|…12)$' counts.
+ * BUILD 2066 FA (adversarial LM-2): the whitespace ESCAPES
+ * are the same dead atom spelled \t \n \r \v \f \a (the
+ * translator renders \a as \x07, hex/octal spellings as
+ * the literal control char), and [^\S] is a whitespace-
+ * only class (negation of non-whitespace; any negated
+ * class carrying \S is a subset of whitespace, possibly
+ * empty). All widen/strip identically, pooled halves
+ * included. A group of only dead atoms ((?:\t), (\t|\n))
+ * widens whole. [^\s] / [^ ] stay live and untouched:
+ * they match hostname characters and face the probes. */
 function widenDeadWhitespaceAtoms(source, strip) {
   const src = String(source);
-  let out = '', i = 0;
-  const quantifierAt = j => {
-    const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})\??/.exec(src.slice(j));
+  const quantifierAt = (s, j) => {
+    const m = /^(\+|\*|\?|\{\d+(?:,\d*)?\})\??/.exec(s.slice(j));
     return m ? m[0].length : 0;
   };
+  const deadCp = cp => cp <= 0x20 || cp === 0x7f ||
+    (cp >= 0x200b && cp <= 0x200d) || cp === 0xfeff ||
+    cp === 0x2060 || cp === 0x00ad ||
+    /\s/.test(String.fromCodePoint(cp));
+  const ESC_CP = { a: 7, t: 9, n: 10, v: 11, f: 12, r: 13 };
+  /* Index of the ']' closing the class at s[i] === '[',
+   * respecting escapes and a class-fresh literal ']'
+   * (the translator renders it escaped). -1 if none. */
+  const classEnd = (s, i) => {
+    let j = i + 1;
+    if (s[j] === '^') j++;
+    if (s[j] === ']') j++;
+    while (j < s.length && s[j] !== ']') {
+      if (s[j] === '\\') j++;
+      j++;
+    }
+    return j < s.length ? j : -1;
+  };
+  /* One class member at s[j]: {len, esc, cp}. esc is the
+   * escape letter (or 'x' with cp from \xHH); cp is the
+   * codepoint for literal/escape-char members, else -1. */
+  const classAtom = (s, j) => {
+    if (s[j] === '\\') {
+      const e = s[j + 1];
+      if (e === 'x' && /^[0-9A-Fa-f]{2}$/.test(s.slice(j + 2, j + 4))) {
+        return { len: 4, esc: 'x', cp: parseInt(s.slice(j + 2, j + 4), 16) };
+      }
+      return { len: 2, esc: e,
+        cp: Object.prototype.hasOwnProperty.call(ESC_CP, e) ? ESC_CP[e] : -1 };
+    }
+    const cp = s.codePointAt(j);
+    return { len: String.fromCodePoint(cp).length, esc: '', cp };
+  };
+  const classIsDead = inner => {
+    const negated = inner.startsWith('^');
+    const body = negated ? inner.slice(1) : inner;
+    if (!body) return false;
+    const members = [];
+    let j = 0;
+    while (j < body.length) {
+      const a = classAtom(body, j);
+      j += a.len;
+      if (body[j] === '-' && j + 1 < body.length) {
+        const b = classAtom(body, j + 1);
+        members.push({ range: [a, b] });
+        j += 1 + b.len;
+      } else members.push({ atom: a });
+    }
+    if (negated) {
+      /* [^\S…] matches whitespace only (or nothing);
+       * [^\s\S] / [^\d\D] / [^\w\W] match nothing. */
+      const escs = new Set(members.filter(m => m.atom && m.atom.esc)
+        .map(m => m.atom.esc));
+      return escs.has('S') ||
+        (escs.has('s') && escs.has('S')) ||
+        (escs.has('d') && escs.has('D')) ||
+        (escs.has('w') && escs.has('W'));
+    }
+    return members.every(m => {
+      if (m.atom) {
+        return m.atom.esc === 's' ||
+          (m.atom.cp >= 0 && deadCp(m.atom.cp));
+      }
+      const [a, b] = m.range;
+      if (a.cp < 0 || b.cp < 0 || b.cp < a.cp) return false;
+      for (let cp = a.cp; cp <= b.cp; cp++) {
+        if (!deadCp(cp)) return false;
+      }
+      return true;
+    });
+  };
+  /* A pattern fragment made only of dead atoms / dead
+   * classes / dead groups (alternation branches each
+   * dead-only), quantifiers allowed. */
+  const fragmentIsDead = s => {
+    if (!s) return false;
+    let i = 0, saw = false;
+    while (i < s.length) {
+      const c = s[i];
+      if (c === '|') { i++; continue; }
+      if (c === '[') {
+        const j = classEnd(s, i);
+        if (j < 0 || !classIsDead(s.slice(i + 1, j))) return false;
+        i = j + 1 + quantifierAt(s, j + 1);
+        saw = true;
+        continue;
+      }
+      if (c === '(') {
+        const g = groupSpan(s, i);
+        if (!g || !fragmentIsDead(g.inner)) return false;
+        i = g.end + quantifierAt(s, g.end);
+        saw = true;
+        continue;
+      }
+      if (c === '\\') {
+        const e = escapeAtom(s, i);
+        if (!e.dead) return false;
+        i += e.len + quantifierAt(s, i + e.len);
+        saw = true;
+        continue;
+      }
+      const cp = s.codePointAt(i);
+      if (!deadCp(cp)) return false;
+      i += String.fromCodePoint(cp).length;
+      i += quantifierAt(s, i);
+      saw = true;
+    }
+    return saw;
+  };
+  /* Group at s[i] === '(': {end (past ')'), inner} with
+   * the (?: prefix unwrapped; null if unbalanced. */
+  const groupSpan = (s, i) => {
+    let depth = 0, j = i;
+    while (j < s.length) {
+      const c = s[j];
+      if (c === '\\') { j += 2; continue; }
+      if (c === '[') {
+        const e = classEnd(s, j);
+        if (e < 0) return null;
+        j = e + 1;
+        continue;
+      }
+      if (c === '(') depth++;
+      else if (c === ')') {
+        depth--;
+        if (!depth) {
+          let inner = s.slice(i + 1, j);
+          if (inner.startsWith('?:')) inner = inner.slice(2);
+          return { end: j + 1, inner };
+        }
+      }
+      j++;
+    }
+    return null;
+  };
+  /* Escape at s[i] === '\\': {len, dead}. The translator
+   * renders \a as \x07 and hex/octal whitespace as the
+   * literal char, so \t\n\r\v\f\s (+ a raw \a) and \x07
+   * are the dead escape spellings here. */
+  const escapeAtom = (s, i) => {
+    if (s.startsWith('\\x07', i)) return { len: 4, dead: true };
+    const e = s[i + 1];
+    return { len: 2, dead: 'stnrvfa'.includes(e || '') };
+  };
+  let out = '', i = 0;
   while (i < src.length) {
     const c = src[i];
     if (c === '[') {
-      /* Whole class, respecting escapes and a class-fresh
-       * literal ']' (the translator renders it escaped). */
-      let j = i + 1;
-      if (src[j] === '^') j++;
-      if (src[j] === ']') j++;
-      while (j < src.length && src[j] !== ']') {
-        if (src[j] === '\\') j++;
-        j++;
-      }
-      const cls = src.slice(i, Math.min(j + 1, src.length));
-      const inner = cls.slice(1, -1);
-      if (!inner.startsWith('^') &&
-          /^(\s|\\[stnrvf])+$/.test(inner)) {
-        const q = quantifierAt(j + 1);
+      const j = classEnd(src, i);
+      if (j >= 0 && classIsDead(src.slice(i + 1, j))) {
+        const q = quantifierAt(src, j + 1);
         out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
         i = j + 1 + q;
       } else {
-        out += cls;
-        i = j + 1;
+        const end = j >= 0 ? j + 1 : src.length;
+        out += src.slice(i, end);
+        i = end;
       }
       continue;
     }
-    if (c === '\\' && src[i + 1] !== 's') {
-      out += src.slice(i, i + 2);
-      i += 2;
+    if (c === '(') {
+      const g = groupSpan(src, i);
+      if (g && fragmentIsDead(g.inner)) {
+        const q = quantifierAt(src, g.end);
+        out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
+        i = g.end + q;
+        continue;
+      }
+      out += c;
+      i++;
       continue;
     }
-    if (c === '\\' || /[\s\u200b-\u200d\ufeff]/.test(c)) {
-      const atomLen = c === '\\' ? 2 : 1;
-      const q = quantifierAt(i + atomLen);
+    if (c === '\\') {
+      const e = escapeAtom(src, i);
+      if (e.dead) {
+        const q = quantifierAt(src, i + e.len);
+        out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
+        i += e.len + q;
+      } else {
+        out += src.slice(i, i + e.len);
+        i += e.len;
+      }
+      continue;
+    }
+    const cp = src.codePointAt(i);
+    if (deadCp(cp)) {
+      /* Literal whitespace / zero-width / control char. */
+      const len = String.fromCodePoint(cp).length;
+      const q = quantifierAt(src, i + len);
       out += strip ? '' : (q ? '(?:\\s)*' : '(?:\\s)?');
-      i += atomLen + q;
+      i += len + q;
       continue;
     }
     out += c;
@@ -2283,10 +2611,19 @@ function compiledRe2Regexp(pat) {
 function domainTokenMatchesHost(tok, host) {
   /* RR2-1: geosite:geolocation-!cn (inverse category, also
    * with an @attr suffix) matches nearly every non-CN domain —
-   * any '!' in the category makes it a complement/universal,
-   * mirroring the geoip rule. Plain categories
-   * (geosite:category-ads-all, geosite:cn) stay narrowing. */
-  if (tok.startsWith('geosite:')) return tok.slice(8).includes('!');
+   * a '!' in the CODE makes it a complement/universal.
+   * BUILD 2066 FA: an attr '!' (geosite:cn@!cn) is a
+   * required-attr key in the core (parseGeoSiteRule splits
+   * code@attrs; the loader filters domains carrying every
+   * named attr) — it narrows, never widens, so a narrow
+   * category with an @!attr subset still builds. Plain
+   * categories (geosite:category-ads-all, geosite:cn)
+   * stay narrowing. Tokens here are guard-normalized
+   * (ext family canonicalized to geosite: by
+   * normalizeDomainTokenForGuard). */
+  if (tok.startsWith('geosite:')) {
+    return tok.slice(8).split('@')[0].includes('!');
+  }
   if (tok.startsWith('keyword:')) return host.includes(tok.slice(8).toLowerCase());
   if (tok.startsWith('full:')) return host === tok.slice(5).toLowerCase();
   if (tok.startsWith('domain:')) {
@@ -3181,17 +3518,46 @@ const DOMAIN_SLD_CORE_TEMPLATES =
  * regex (rule_parser.go) — so dotless: / dotless:foo stay
  * legit single-label narrow rules, while the alternation
  * injection dotless:x|[\s\S]* (universal in the core, not
- * merely fail-safe) refuses like regexp:.* does. */
+ * merely fail-safe) refuses like regexp:.* does.
+ * BUILD 2066 FA extends the same judging to the ext
+ * geosite family (live in the core, H-1) and to
+ * zero-width/space inside the kind word, fullwidth
+ * colon/letters and double colon (L-1). */
 function normalizeDomainTokenForGuard(tok) {
-  const m = /^\s*(regexp|domain|full|keyword|geosite|dotless)[\s\u200b-\u200d\ufeff]*:([\s\S]*)$/i
-    .exec(String(tok));
-  if (!m) return tok;
-  const kind = m[1].toLowerCase();
-  const rest = m[2].replace(/^[\s\u200b-\u200d\ufeff]+/, '');
-  if (kind === 'dotless') {
+  /* BUILD 2066 FA (adversarial H-1/L-1): ext:/ext-domain:/
+   * ext-site: are the core's geosite prefixes
+   * (rule_parser.go ParseDomainRules: geosite: itself is
+   * rewritten to ext:geosite.dat:<code>), so an inverse
+   * category spelled ext:geosite.dat:geolocation-!cn is
+   * LIVE in the core and judges exactly like
+   * geosite:geolocation-!cn; a narrow ext:geosite.dat:cn
+   * subset still builds. Kind spoofing (zero-width/space
+   * inside the kind, fullwidth colon/letters, double
+   * colon) folds via matchGuardKind for every kind. */
+  const folded = guardFoldFullwidth(String(tok));
+  const m = matchGuardKind(folded,
+    ['ext-domain', 'ext-site', 'regexp', 'keyword', 'geosite',
+     'dotless', 'domain', 'full', 'ext']);
+  if (!m) return folded;
+  const rest = m.rest;
+  if (m.kind === 'dotless') {
     return 'regexp:' + (rest ? '^[^.]*' + rest + '[^.]*$' : '^[^.]*$');
   }
-  return kind + ':' + rest;
+  if (m.kind === 'geosite' || m.kind.startsWith('ext')) {
+    /* Canonical geosite:<code@attrs>: for the ext family
+     * the file part drops (any file's inverse category
+     * judges the same); gap inside code/attrs is spoof
+     * padding and strips. The '@' attr part is kept so
+     * the matcher can tell code '!' (inverse category)
+     * from attr '!' (a required-attr key, narrowing). */
+    let codeAttrs = rest;
+    if (m.kind.startsWith('ext')) {
+      const cut = rest.indexOf(':');
+      if (cut >= 0) codeAttrs = rest.slice(cut + 1);
+    }
+    return 'geosite:' + guardStripGap(codeAttrs);
+  }
+  return m.kind + ':' + rest;
 }
 function domainTokensCoverAll(tokens) {
   if (!tokens.length) return false;
@@ -3554,12 +3920,19 @@ function validateDirectRuleUnion(rules) {
     const narrowing = groups.filter(g => !g[2]);
     if (narrowing.length !== 1) return; // 0 = per-rule catch-all; >=2 = genuinely narrowed
     const [kind, values, , poolable] = narrowing[0];
-    if (poolable && byKind[kind]) byKind[kind].push(...values);
+    /* BUILD 2066 FA: ip/source pool as per-rule token
+     * lists — reverse grouping is per rule in the core,
+     * so the pooled check unions per-rule matcher sets,
+     * never a flat token list. */
+    if (poolable && byKind[kind]) {
+      if (kind === 'ip' || kind === 'source') byKind[kind].push(values);
+      else byKind[kind].push(...values);
+    }
   });
   const checks = [
     [domainTokensCoverAll(byKind.domain), 'every domain'],
-    [ipTokensCoverAll(byKind.ip), 'every IP'],
-    [ipTokensCoverAll(byKind.source), 'every source IP'],
+    [ipTokensCoverAll(byKind.ip, true), 'every IP'],
+    [ipTokensCoverAll(byKind.source, true), 'every source IP'],
     [portRangesCoverAll(byKind.port), 'every port (1-65535)'],
     [portRangesCoverAll(byKind.sourcePort), 'every source port'],
     [byKind.network.includes('tcp') && byKind.network.includes('udp'), 'tcp+udp'],
@@ -6146,7 +6519,7 @@ function assertCustomRoutingNotDirectAll(cfg, proofTag) {
       const members = directDims.filter(m =>
         universalExcept(m.d, [dim]) && m.d[dim].length > 0);
       if (members.length > 1 &&
-          ipTokensCoverAll(members.flatMap(m => m.d[dim]))) {
+          ipTokensCoverAll(members.map(m => m.d[dim]), true)) {
         tilingRefusal(dim === 'ip' ? 'destination-IP tiling' : 'source-IP tiling',
           members);
       }
