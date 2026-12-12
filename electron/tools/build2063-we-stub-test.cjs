@@ -127,8 +127,41 @@ async function bridgeArgs(perApp) {
   check('H-6 Connected stamped only after proof [2064 M-2R: dual-family baselineIps]',
     /const proof = await this\._trafficProof\(baselineIps, gen\);[\s\S]{0,900}engineState\.set\('lantern', 'Connected'\)/.test(ctrl) &&
     ctrl.indexOf("engineState.set('lantern', 'Connected')") > ctrl.indexOf('await this._trafficProof(baselineIps, gen)'));
-  check('H-6 proof failure disconnects instead of Connected',
-    ctrl.includes('traffic was not proven through its tunnel'));
+  /* BUILD 2066 re-pin (sweep1 fail, HC): the old lock was a
+   * bare substring ('traffic was not proven through its
+   * tunnel') that LM-1's teardown rewrite reworded to
+   * 'was not proven through its tunnel (' + proof.reason —
+   * stale lock, not a regression: proof failure still
+   * disconnects and never stamps Connected. Re-pinned to
+   * the honest LM-1 shape WITHOUT weakening: inside the
+   * !proof.ok block there must be a disconnect POST, a
+   * status poll deciding the claim (confirmedDown), the
+   * disconnected-instead-of-Connected claim only under
+   * confirmedDown, NO success return, and Connected set
+   * only under the still-connected may-live branch. */
+  check('H-6 proof failure disconnects/teardown instead of Connected [2066 LM-1 re-pin]',
+    (() => {
+      const proofAt = ctrl.indexOf('const proof = await this._trafficProof(baselineIps, gen);');
+      const i = ctrl.indexOf('\n            if (!proof.ok) {', proofAt);
+      const j = ctrl.indexOf("shellLogSvc('shell lantern proof ok:", i);
+      if (proofAt < 0 || i < 0 || j < 0) return false;
+      const block = ctrl.slice(i, j);
+      const post = block.indexOf("await this.call('POST', '/vpn/disconnect', {})");
+      const poll = block.indexOf('afterWord = await this._statusWord();');
+      const confirmed = block.indexOf('if (confirmedDown) {');
+      const claim = block.indexOf('The session was disconnected instead of showing Connected.');
+      const stillUp = block.indexOf("if (afterWord === 'connected') {");
+      const connectedSets = [...block.matchAll(/engineState\.set\('lantern', 'Connected'\)/g)]
+        .map(m => m.index);
+      return block.includes("'was not proven through its tunnel (' + proof.reason") &&
+        post >= 0 && poll > post && confirmed > poll && claim > confirmed &&
+        block.includes('throw new Error(proofClause +') &&
+        !block.includes('return { ok: true') &&
+        connectedSets.length === 1 && stillUp >= 0 &&
+        connectedSets[0] > stillUp &&
+        block.includes('its traffic is NOT ') &&
+        block.includes('unconfirmed.keepLanternWord = true;');
+    })());
   check('H-6 session bytes recorded from controller counters',
     app.includes('lastSessionBytes') && ctrl.includes('lantern.adapterStats'));
   check('O-2 Go only-mode + bridge -only + Go lock test exist',
