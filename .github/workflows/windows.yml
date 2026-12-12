@@ -107,9 +107,26 @@ jobs:
       # npm install; contract: SLOW suite ~3m; tier-b: ~1m;
       # package: cores + zip + Inno ~5m; smoke: ~1m), generous
       # on purpose — they catch hangs, not slow machines.
+      # BUILD 2065 R-2: the build2064-wa shipped-core binary
+      # legs run HERE, in CI Locks, against the exact sidecar
+      # the Fetch sidecars step above just built into
+      # tools\sidecars\xray\xray.exe from the SHA-256-pinned
+      # patterniha source archive (scripts/fetch-windows-
+      # sidecars.ps1) — the same binary the package ships,
+      # with geoip/geosite beside it. EMBER_XRAY_BIN names it
+      # explicitly (github.workspace is the checkout root on
+      # the Windows runner, so this is the sidecar's absolute
+      # path); EMBER_REQUIRE_XRAY_BIN=1 makes an absent binary
+      # an honest Locks failure in the build script AND the
+      # wa suite, never an UNTESTED skip. build2064-wa locks
+      # pin this wiring, the Fetch-before-Locks order and the
+      # fetch pin, so removing any leg of it fails Locks.
       - name: Locks
         shell: pwsh
         timeout-minutes: 15
+        env:
+          EMBER_XRAY_BIN: ${{ github.workspace }}\tools\sidecars\xray\xray.exe
+          EMBER_REQUIRE_XRAY_BIN: '1'
         run: ./scripts/build-windows.ps1 -Stage Locks
 
       - name: Build

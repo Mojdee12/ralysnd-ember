@@ -167,6 +167,54 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'npm install failed' }
 } finally { Pop-Location }
 
+# --- Shipped-core binary legs (BUILD 2065 R-2, BLOCKING in CI) ---
+# build2064-wa-stub-test.cjs runs its real-binary legs (the
+# built configs must pass `xray run -test`, and the adversarial
+# raw shapes must be core-accepted so the builder refusals are
+# proven load-bearing) only when EMBER_XRAY_BIN names an xray
+# executable; unset, it printed UNTESTED and passed — and CI
+# never set it, so the legs ran only on a developer machine
+# that remembered to. The shipped core is the sidecar the
+# Fetch sidecars step builds into tools\sidecars\xray\xray.exe
+# from the SHA-256-pinned patterniha source archive
+# (scripts\fetch-windows-sidecars.ps1), geo data beside it.
+# CI (.github/workflows/windows.yml) sets EMBER_XRAY_BIN to
+# that exact path plus EMBER_REQUIRE_XRAY_BIN=1 on the Locks
+# step. This block is the second leg of the wiring: locally,
+# an unset EMBER_XRAY_BIN falls back to the shipped sidecar
+# when it is on disk; in CI (CI=true, as GitHub Actions sets,
+# or EMBER_REQUIRE_XRAY_BIN demanding it) an unset, missing or
+# non-shipped binary THROWS here, before any suite runs —
+# an honest failure, never an UNTESTED skip. The binary's
+# SHA-256 is logged so the CI record names the exact core the
+# legs ran against (the source archive hash is the pin; the
+# built binary's hash is the evidence).
+$shippedXrayBin = "$root\tools\sidecars\xray\xray.exe"
+if (-not $env:EMBER_XRAY_BIN -and (Test-Path $shippedXrayBin)) {
+    $env:EMBER_XRAY_BIN = $shippedXrayBin
+}
+$requireXrayBin = ($env:CI -eq 'true') -or
+    ($env:EMBER_REQUIRE_XRAY_BIN -and $env:EMBER_REQUIRE_XRAY_BIN -notin '0', 'false')
+if ($requireXrayBin) {
+    if (-not $env:EMBER_XRAY_BIN) {
+        throw 'BUILD 2065 R-2: EMBER_XRAY_BIN is unset in CI — the build2064-wa shipped-core binary legs must run in CI Locks against tools\sidecars\xray\xray.exe (Fetch sidecars runs before Locks); refusing an UNTESTED skip'
+    }
+    if (-not (Test-Path $env:EMBER_XRAY_BIN)) {
+        throw "BUILD 2065 R-2: EMBER_XRAY_BIN points at a missing binary ($env:EMBER_XRAY_BIN) — the Fetch sidecars step must build the shipped core before Locks; refusing an UNTESTED skip in CI"
+    }
+    if ([System.IO.Path]::GetFullPath($env:EMBER_XRAY_BIN) -ne [System.IO.Path]::GetFullPath($shippedXrayBin)) {
+        throw "BUILD 2065 R-2: EMBER_XRAY_BIN ($env:EMBER_XRAY_BIN) is not the shipped sidecar core ($shippedXrayBin) — CI binary legs must run against the hash-pinned shipped core, not an arbitrary xray"
+    }
+}
+if ($env:EMBER_XRAY_BIN -and (Test-Path $env:EMBER_XRAY_BIN)) {
+    $xrayBinHash = (Get-FileHash -Path $env:EMBER_XRAY_BIN -Algorithm SHA256).Hash.ToLower()
+    Write-Host "Shipped-core binary legs: EMBER_XRAY_BIN=$env:EMBER_XRAY_BIN SHA256=$xrayBinHash"
+} elseif ($env:EMBER_XRAY_BIN) {
+    Write-Warning "EMBER_XRAY_BIN is set but missing ($env:EMBER_XRAY_BIN) — build2064-wa will FAIL its real-binary leg honestly"
+} else {
+    Write-Host 'EMBER_XRAY_BIN unset and no shipped sidecar on disk — build2064-wa real-binary leg UNTESTED (local only; CI requires it, BUILD 2065 R-2)'
+}
+
 # --- Regression locks (2045 adversarial fix round) ---
 # The locks for this build's fixes run HERE, in the blocking
 # build path — a lock that only runs when a human remembers

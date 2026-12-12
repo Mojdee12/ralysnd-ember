@@ -5,8 +5,14 @@
  * verbatim build + proof SOCKS inbound, privacy/conflict
  * named refusals, incompatible-feature refusals, pool/chain
  * exclusion, editor/share model, ping probe shape, vault
- * split. Optional real-binary leg: set EMBER_XRAY_BIN to an
- * xray executable and the built configs must pass `run -test`.
+ * split. Real-binary leg: EMBER_XRAY_BIN names an xray
+ * executable and the built configs must pass `run -test`.
+ * BUILD 2065 R-2: in CI the leg is REQUIRED against the
+ * shipped sidecar core (tools/sidecars/xray/xray.exe, built
+ * by Fetch sidecars from the SHA-256-pinned source archive)
+ * — CI=true or EMBER_REQUIRE_XRAY_BIN=1 with the binary
+ * unset/missing FAILS here, never an UNTESTED skip. Locally
+ * unset may still print UNTESTED.
  * Run: node electron/tools/build2064-wa-stub-test.cjs */
 const fs = require('fs');
 const path = require('path');
@@ -1357,11 +1363,75 @@ async function hostBatchLocks() {
     JSON.stringify(st3.results));
 }
 
-/* ---------- optional real-binary leg ---------- */
+/* ---------- BUILD 2065 R-2: CI wiring locks ----------
+ * The binary legs below are only a CI gate if the workflow
+ * actually hands this suite the shipped core. Pin every leg
+ * of that wiring: Fetch sidecars (which builds the sidecar
+ * from the hash-pinned source archive) runs BEFORE Locks;
+ * the Locks step sets EMBER_XRAY_BIN to the sidecar's
+ * absolute path under github.workspace and demands it via
+ * EMBER_REQUIRE_XRAY_BIN=1; build-windows.ps1's Locks stage
+ * resolves/validates/logs it before the stub loop and
+ * throws in CI instead of skipping. Removing or drifting
+ * any of these fails this suite in the same Locks run. */
+{
+  const repoFile = rel => fs.readFileSync(path.join(ROOT, '..', rel), 'utf8')
+    .replace(/\r\n/g, '\n');
+  const wf = repoFile('.github/workflows/windows.yml');
+  const buildPs1 = repoFile('scripts/build-windows.ps1');
+  const fetchPs1 = repoFile('scripts/fetch-windows-sidecars.ps1');
+  const fetchIdx = wf.indexOf('- name: Fetch sidecars');
+  const locksIdx = wf.indexOf('- name: Locks');
+  const buildIdx = wf.indexOf('- name: Build');
+  check('R-2 CI runs Fetch sidecars before Locks (shipped core exists when Locks starts)',
+    fetchIdx >= 0 && locksIdx > fetchIdx &&
+    wf.includes('run: ./scripts/fetch-windows-sidecars.ps1'));
+  const locksStep = (locksIdx >= 0 && buildIdx > locksIdx)
+    ? wf.slice(locksIdx, buildIdx) : '';
+  check('R-2 CI Locks step sets EMBER_XRAY_BIN to the shipped sidecar under github.workspace',
+    locksStep.includes(
+      'EMBER_XRAY_BIN: ${{ github.workspace }}\\tools\\sidecars\\xray\\xray.exe'),
+    locksStep.slice(0, 400));
+  check('R-2 CI Locks step demands the binary (EMBER_REQUIRE_XRAY_BIN=1, no UNTESTED skip)',
+    locksStep.includes("EMBER_REQUIRE_XRAY_BIN: '1'") &&
+    locksStep.includes('run: ./scripts/build-windows.ps1 -Stage Locks'));
+  check('R-2 fetch script builds xray.exe into tools\\sidecars\\xray from the pinned source archive',
+    fetchPs1.includes("$dest = Join-Path $root 'tools\\sidecars\\xray'") &&
+    fetchPs1.includes(
+      "'https://github.com/patterniha/Xray-core/archive/6de03d0.zip'") &&
+    fetchPs1.includes(
+      "'eb299e4237c393d7a643de088d120b4ed6fd0c1341889403399207b1977b552e'") &&
+    fetchPs1.includes("-o (Join-Path $dest 'xray.exe')"));
+  const locksStageIdx = buildPs1.indexOf("if ($Stage -in 'Full', 'Locks')");
+  const r2Idx = buildPs1.indexOf('$shippedXrayBin = "$root\\tools\\sidecars\\xray\\xray.exe"');
+  const stubLoopIdx = buildPs1.indexOf('foreach ($suite in $stubSuites)');
+  check('R-2 build-windows.ps1 Locks stage resolves the shipped sidecar before the stub loop',
+    locksStageIdx >= 0 && r2Idx > locksStageIdx &&
+    stubLoopIdx > r2Idx &&
+    buildPs1.includes('$env:EMBER_XRAY_BIN = $shippedXrayBin'));
+  check('R-2 build-windows.ps1 throws in CI on unset/missing/non-shipped binary and logs its SHA-256',
+    buildPs1.includes("$requireXrayBin = ($env:CI -eq 'true')") &&
+    buildPs1.includes('EMBER_XRAY_BIN is unset in CI') &&
+    buildPs1.includes('EMBER_XRAY_BIN points at a missing binary') &&
+    buildPs1.includes('is not the shipped sidecar core') &&
+    buildPs1.includes(
+      'Get-FileHash -Path $env:EMBER_XRAY_BIN -Algorithm SHA256'));
+}
+
+/* ---------- real-binary leg (required in CI, R-2) ---------- */
 const bin = process.env.EMBER_XRAY_BIN;
+const requireBin = process.env.CI === 'true' ||
+  (!!process.env.EMBER_REQUIRE_XRAY_BIN &&
+    !['0', 'false'].includes(
+      String(process.env.EMBER_REQUIRE_XRAY_BIN).toLowerCase()));
+/* Run the core from its own folder: the shipped sidecar
+ * layout keeps geoip.dat/geosite.dat beside xray.exe, and
+ * the geoip:ir leg must resolve them exactly as the shipped
+ * app does, whatever cwd Locks was invoked from. */
+const binDir = bin ? path.dirname(path.resolve(bin)) : null;
 (async () => {
   await hostBatchLocks();
-  if (bin) {
+  if (bin && fs.existsSync(bin)) {
     const geoipBuilt = P.buildCustomXrayConfig(withCfg({ routing: { rules: [
       { type: 'field', ip: ['geoip:ir'], outboundTag: 'direct' },
       { type: 'field', network: 'tcp,udp', outboundTag: 'proxy' }] } }),
@@ -1416,7 +1486,7 @@ const bin = process.env.EMBER_XRAY_BIN;
       ['F8 legit freedom-first + universal proxy credit', creditBuilt.config],
     ]) {
       const r = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-        { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000 });
+        { input: JSON.stringify(cfg), encoding: 'utf8', timeout: 20000, cwd: binDir });
       check('M-1 real binary run -test: ' + label, r.status === 0,
         'exit=' + r.status + ' ' + String(r.stderr || r.stdout || '').slice(0, 300));
     }
@@ -1427,7 +1497,7 @@ const bin = process.env.EMBER_XRAY_BIN;
     const rawText = advB1Text.replace('/tmp/adv/access3.log',
       path.join(require('os').tmpdir(), 'ember-f1-adv-access.log'));
     const raw = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-      { input: rawText, encoding: 'utf8', timeout: 20000 });
+      { input: rawText, encoding: 'utf8', timeout: 20000, cwd: binDir });
     try { fs.unlinkSync(path.join(require('os').tmpdir(),
       'ember-f1-adv-access.log')); } catch {}
     check('F1 B-1 real binary accepts raw case-variant shape (gate must refuse it)',
@@ -1443,7 +1513,7 @@ const bin = process.env.EMBER_XRAY_BIN;
         protocol: 'socks', settings: { auth: 'noauth', udp: true } }],
       outbounds: [{ tag: 'direct', protocol: 'freedom' }] });
     const rawS = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-      { input: rawLongS, encoding: 'utf8', timeout: 20000 });
+      { input: rawLongS, encoding: 'utf8', timeout: 20000, cwd: binDir });
     try { fs.unlinkSync(path.join(require('os').tmpdir(),
       'ember-f4-adv-access.log')); } catch {}
     check('F4 B-1R real binary accepts raw long-s shape (gate must refuse it)',
@@ -1454,7 +1524,7 @@ const bin = process.env.EMBER_XRAY_BIN;
      * the builder refusal above is the only thing between
      * it and proof-passing direct traffic. */
     const rawPair = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-      { input: JSON.stringify(advSsPair), encoding: 'utf8', timeout: 20000 });
+      { input: JSON.stringify(advSsPair), encoding: 'utf8', timeout: 20000, cwd: binDir });
     check('F5 H-1R2 real binary accepts raw SS-pair shape (gate must refuse it)',
       rawPair.status === 0, 'exit=' + rawPair.status + ' ' +
       String(rawPair.stderr || rawPair.stdout || '').slice(0, 300));
@@ -1489,12 +1559,21 @@ const bin = process.env.EMBER_XRAY_BIN;
         advCreditCfg(creditRule({ Process: ['nope.exe'] }))],
     ]) {
       const rawF6 = spawnSync(bin, ['run', '-test', '-config', 'stdin:'],
-        { input: JSON.stringify(rawCfg), encoding: 'utf8', timeout: 20000 });
+        { input: JSON.stringify(rawCfg), encoding: 'utf8', timeout: 20000, cwd: binDir });
       check(label, rawF6.status === 0, 'exit=' + rawF6.status + ' ' +
         String(rawF6.stderr || rawF6.stdout || '').slice(0, 300));
     }
+  } else if (bin) {
+    /* Set but missing is never a skip, anywhere: the caller
+     * named a core and it is not there. */
+    check('R-2 real-binary leg: EMBER_XRAY_BIN points at an existing binary',
+      false, bin + ' does not exist — refusing to skip the shipped-core legs');
+  } else if (requireBin) {
+    check('R-2 real-binary leg required in CI (EMBER_XRAY_BIN = shipped sidecar)',
+      false, 'EMBER_XRAY_BIN unset while CI/EMBER_REQUIRE_XRAY_BIN demands ' +
+        'the shipped-core legs — refusing an UNTESTED skip in CI');
   } else {
-    console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset)');
+    console.log('UNTESTED real-binary leg (EMBER_XRAY_BIN unset, local only)');
   }
   console.log('\nbuild2064-wa: ' + pass + ' pass, ' + fail + ' fail');
   process.exit(fail ? 1 : 0);
