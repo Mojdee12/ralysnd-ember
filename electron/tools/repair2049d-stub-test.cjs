@@ -140,6 +140,11 @@ function extractFn(src, marker) {
   return src.slice(a, end);
 }
 const funnelSrc = [
+  /* BUILD 2067 ADV2-1: funnel attempt-token state + helpers */
+  'let toggleAttemptSeq = {};',
+  extractFn(appSrc, 'function claimToggleAttempt'),
+  extractFn(appSrc, 'function toggleAttemptCurrent'),
+  extractFn(appSrc, 'function paintCancelledIdle'),
   extractFn(appSrc, 'async function resolveFromRealState'),
   extractFn(appSrc, 'async function cancelInFlightConnect'),
   extractFn(appSrc, 'async function toggleConnect'),
