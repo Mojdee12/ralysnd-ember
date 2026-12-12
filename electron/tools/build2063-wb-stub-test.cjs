@@ -587,9 +587,14 @@ check('NEW-4 Stop uses the win-fresh btn-red shape with progress', /btn btn-red"
       const settled = p.then(() => 'resolved', (e) => String(e.message || e));
       await new Promise(r => setTimeout(r, 80));
       const tmp = spawns[0] && spawns[0].args[2];
+      // BUILD 2064 CI repair: Windows has no POSIX mode bits (stat
+      // reports 0o666); owner-only there is the per-user temp ACL.
+      // Assert 0600 on POSIX, temp-dir residence on win32.
       check('RR-4 sing-box temp tracked, random-named, owner-only',
         !!tmp && fsx.existsSync(tmp) && mgr.tempFileCount() === 1 &&
-        (fsx.statSync(tmp).mode & 0o777) === 0o600, String(tmp));
+        (process.platform === 'win32'
+          ? tmp.startsWith(require('os').tmpdir())
+          : (fsx.statSync(tmp).mode & 0o777) === 0o600), String(tmp));
       mgr.cancelPingRunSync({}); // quit-sync shape: no await
       check('RR-4 cancelSync unlinks credential temp synchronously (quit/crash settle)',
         !fsx.existsSync(tmp) && mgr.tempFileCount() === 0);
