@@ -2198,6 +2198,11 @@ function loadSubs(stub) {
     const genSrc = extractCtrlBlock(/class ConnectGeneration \{/);
     const cancelSrc = extractCtrlBlock(/function connectCancelledError\(label\) \{/);
     const procSrc = extractCtrlBlock(/class ProcEngine \{/);
+    /* BUILD 2067 HA: ProcEngine registers unsettled ops and
+     * gates reconnect on them — harness must carry the real
+     * helpers, and the scenario below now asserts the gate. */
+    const regOpSrc = extractCtrlBlock(/function registerUnsettledOp\(set, kind\) \{/);
+    const awaitOpsSrc = extractCtrlBlock(/async function awaitPriorUnsettledOps\(set, exclude, gate\) \{/);
     check('FIX3 R3-W3 ConnectGeneration + connectCancelledError + ProcEngine extractable', !!(genSrc && cancelSrc && procSrc));
     if (genSrc && cancelSrc && procSrc) {
       const mkCtx = () => {
@@ -2224,9 +2229,13 @@ function loadSubs(stub) {
           TUN_EXE: 'ember-tun-bridge.exe',
           VERIFY_TIMEOUT_MS: 15000,
           TUN_VERIFY_TIMEOUT_MS: 10000,
+          sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+          shellLogSvc: () => {},
         });
         vm.runInContext(genSrc, ctx);
         vm.runInContext(cancelSrc, ctx);
+        vm.runInContext(regOpSrc, ctx);
+        vm.runInContext(awaitOpsSrc, ctx);
         vm.runInContext(procSrc, ctx);
         vm.runInContext("__eng = new ProcEngine('v2ray', { proc: 'xray', exe: 'xray.exe', folder: 'core', socksPort: 10808, verifySocks: true });", ctx);
         return ctx;
@@ -2242,10 +2251,15 @@ function loadSubs(stub) {
           await new Promise((r) => setTimeout(r, 30)); // p1 is inside its slow proof
           await vm.runInContext('__eng.stop()', ctx); // stop bumps the generation; word Idle
           const p2 = vm.runInContext("__eng.start(undefined, undefined, { proofBeforeTun: true, extraProof: async () => ({ ok: true, ms: 10 }) })", ctx);
-          await p2; // the new session reaches Connected
-          if (vm.runInContext('__words[__words.length - 1]', ctx) !== 'Connected') return false;
+          p2.then(() => {}, () => {});
+          await new Promise((r) => setTimeout(r, 30));
+          // BUILD 2067 HA settlement gate: B must NOT reach
+          // Connected while A's attempt is unsettled.
+          if (vm.runInContext('__words[__words.length - 1]', ctx) === 'Connected') return false;
           releaseSlow({ ok: true, ms: 999 }); // the superseded proof resolves late
           await p1.catch(() => {});
+          await p2; // gate opens, the new session reaches Connected
+          if (vm.runInContext('__words[__words.length - 1]', ctx) !== 'Connected') return false;
           const words = vm.runInContext('__words', ctx);
           const lastConnected = words.lastIndexOf('Connected');
           // No Idle set after the live session connected (the old
