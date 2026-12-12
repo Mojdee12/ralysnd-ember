@@ -284,6 +284,7 @@ function serializePersist(fn) {
 }
 async function persistProfiles() {
   return serializePersist(async () => {
+  const storeAtStart = store;
   const list = store.profiles || [];
   const pairs = [];
   const toWrite = {};
@@ -298,8 +299,21 @@ async function persistProfiles() {
     const r = await vaultPutMany(toWrite);
     failedKeys = new Set(r.failed || []);
   } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
+  /* ADV13-1: the snapshot above predates the vault await —
+   * a profile deleted in that window must not revive on
+   * disk (a crash before the delete's own queued persist
+   * would resurrect it). Filter to current identity
+   * before storeSet; profiles ADDED in the window are not
+   * in the snapshot and ride their own queued persist
+   * (serialised behind this one), which re-reads the
+   * store. A restore swaps the whole store object — it
+   * owns the state now, so this stale persist writes
+   * nothing at all. */
+  if (store !== storeAtStart) return true;
+  const currentProfiles = store.profiles || [];
+  const livePairs = pairs.filter(({ p }) => currentProfiles.includes(p));
   if (failedKeys.size || vaultError) {
-    for (const { pub, secrets } of pairs) {
+    for (const { pub, secrets } of livePairs) {
       if (secrets && Object.keys(secrets).length && failedKeys.has(pub.credRef)) {
         const merged = EP.mergeProfileSecrets(pub, secrets);
         Object.keys(merged).forEach(k => { pub[k] = merged[k]; });
@@ -307,7 +321,7 @@ async function persistProfiles() {
     }
     showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — credentials stay in the local state file until the vault works again.'));
   }
-  await storeSet('profiles', pairs.map(x => x.pub));
+  await storeSet('profiles', livePairs.map(x => x.pub));
   if (!failedKeys.size && !vaultError) await sweepOrphanVaultCredentials();
   return !(failedKeys.size || vaultError);
   });
@@ -990,6 +1004,7 @@ async function subscriptionUrl(sub) {
  * dropped. Returns true when every URL verified. */
 async function persistSubscriptions() {
   return serializePersist(async () => {
+  const storeAtStart = store;
   const subs = store.subscriptions || [];
   const pairs = [];
   const toWrite = {};
@@ -998,9 +1013,11 @@ async function persistSubscriptions() {
     /* BUILD 2063 (NEW-1 sibling): scrub a URL-shaped name (legacy
      * name = url) out of the persisted record and out of profile
      * groups that copied it — the URL itself is vaulted below. */
+    let nameScrubbed = false;
     if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
       const oldName = pub.name;
       pub.name = safeSubscriptionName(oldName, '');
+      nameScrubbed = true;
       let groupFixed = false;
       for (const prof of (store.profiles || [])) {
         if (prof.group === oldName) { prof.group = pub.name; groupFixed = true; }
@@ -1009,7 +1026,7 @@ async function persistSubscriptions() {
     }
     if (typeof sub.url === 'string' && sub.url) toWrite['suburl:' + String(sub.id || '')] = sub.url;
     if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) toWrite['suburlfb:' + String(sub.id || '')] = sub.fallbackUrl;
-    pairs.push({ sub, pub });
+    pairs.push({ sub, pub, nameScrubbed });
   }
   let failedKeys = new Set();
   let vaultError = null;
@@ -1017,22 +1034,53 @@ async function persistSubscriptions() {
     const r = await vaultPutMany(toWrite);
     failedKeys = new Set(r.failed || []);
   } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
-  for (const { sub, pub } of pairs) {
+  /* ADV13-1: the snapshot predates the vault await — a
+   * subscription deleted in that window was resurrected
+   * by the assign below (and its URL re-vaulted by the
+   * write above, after the delete's own vault delete).
+   * Filter the snapshot to current identity before any
+   * assign/storeSet, preserve records added in the
+   * window (extras — their own queued persist vaults
+   * their URLs, so they stay out of this storeSet), and
+   * vault-delete the dropped pairs' URL keys when no
+   * current record carries that id (a delete-then-re-add
+   * or restore copy with the same id keeps its URL).
+   * The assign keeps the LIVE records, not the pub
+   * copies: swapping in copies broke every identity
+   * membership guard holding a record across a persist
+   * (QB/ADV13-1) and discarded field updates made in
+   * the window. Strip confirmed URLs off the live
+   * record in place instead — same stripped shape the
+   * pub copy used to impose. A restore swaps the whole
+   * store object and owns the state; write nothing. */
+  if (store !== storeAtStart) return true;
+  const currentSubs = store.subscriptions || [];
+  const livePairs = pairs.filter(({ sub }) => currentSubs.includes(sub));
+  const droppedPairs = pairs.filter(({ sub }) => !currentSubs.includes(sub));
+  const extras = currentSubs.filter(x => !pairs.some(({ sub }) => sub === x));
+  for (const { sub, pub, nameScrubbed } of livePairs) {
     const urlKey = 'suburl:' + String(sub.id || '');
     const fbKey = 'suburlfb:' + String(sub.id || '');
     // Strip only what the vault confirmed; a failed URL stays
     // inline (and the in-memory record keeps working).
     if (failedKeys.has(urlKey)) { if (typeof sub.url === 'string') pub.url = sub.url; }
-    else delete pub.url;
+    else { delete pub.url; delete sub.url; }
     if (failedKeys.has(fbKey)) { if (typeof sub.fallbackUrl === 'string') pub.fallbackUrl = sub.fallbackUrl; }
-    else delete pub.fallbackUrl;
+    else { delete pub.fallbackUrl; delete sub.fallbackUrl; }
+    if (nameScrubbed) sub.name = pub.name;
   }
   if (failedKeys.size || vaultError) {
     showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — subscription URLs stay in the local state file until the vault works again.'));
   }
-  const pubs = pairs.map(x => x.pub);
-  store.subscriptions = pubs;
+  const pubs = livePairs.map(x => x.pub);
+  store.subscriptions = [...livePairs.map(x => x.sub), ...extras];
   await storeSet('subscriptions', pubs);
+  const orphanKeys = [];
+  for (const { sub } of droppedPairs) {
+    if (currentSubs.some(x => x && x.id === sub.id)) continue;
+    orphanKeys.push('suburl:' + String(sub.id || ''), 'suburlfb:' + String(sub.id || ''));
+  }
+  if (orphanKeys.length) await vaultDeleteMany(orphanKeys).catch(() => {});
   return !(failedKeys.size || vaultError);
   });
 }
@@ -1074,6 +1122,22 @@ async function importSubscription(url, existing) {
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const fallbackUrl = await subscriptionFallbackUrl(sub);
   const fetchedSub = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl, fallbackPin: sub.fallbackPin || '' });
+  /* ADV13-1: QB guarded the callers before this fetch,
+   * but the fetch itself is the long await — a
+   * subscription deleted while it was held was
+   * re-imported as orphaned profiles under the dead
+   * subId, credentials re-vaulted, while the record
+   * stayed deleted. Identity membership recheck (the
+   * QB shape: delete-then-re-add is a different record
+   * and is not this import's to refresh) before ANY
+   * mutation. A fresh import (no existing) has no
+   * record to delete yet and proceeds. The note is the
+   * honest outcome — boot/auto callers ignore it,
+   * manual re-add shows it; never an error for an
+   * expected delete race. */
+  if (existing && !(store.subscriptions || []).includes(sub)) {
+    return 'Subscription was removed while it was fetching — import skipped.';
+  }
   const body = fetchedSub.text;
   /* BUILD 2064 (L-2): persist the panel quota on the record; a
    * fetch with no header clears a stale quota instead of
@@ -1091,6 +1155,15 @@ async function importSubscription(url, existing) {
     store.profiles = (store.profiles || []).filter(p => p.subId ? p.subId !== sub.id : p.group !== url);
     for (const p of removed) await deleteProfileCredentials(p.id);
     carryTrafficCounters(profiles, removed); // BUILD 2062 (H-1): counters survive the refetch
+    /* ADV13-1 sibling: the credential-delete loop above
+     * is another await window — a delete landing there
+     * (after the post-fetch recheck passed) must not
+     * let addProfiles resurrect the profiles either.
+     * No await between this recheck and the append
+     * inside addProfiles. */
+    if (!(store.subscriptions || []).includes(sub)) {
+      return 'Subscription was removed while it was fetching — import skipped.';
+    }
   }
   profiles.forEach(p => { p.subId = sub.id; p.group = sub.name; });
   await addProfiles(profiles);
@@ -1198,6 +1271,15 @@ async function autoUpdateOneSubscription(rec) {
   const inRegistry = S && S.findSubscription && S.findSubscription(rec.id);
   if (inRegistry) {
     await S.updateSubscription(rec.id);
+    /* ADV13-1 registry sibling: rec came from the store
+     * due list, so identity membership is exact here —
+     * a subscription deleted during the registry fetch
+     * must not be synced back into the store from
+     * whatever the registry returned. (syncOneSubToStore
+     * itself cannot check this: a built-in may have no
+     * store record at all.) */
+    const stillMember = (store.subscriptions || []).includes(rec);
+    if (!stillMember) return;
     await syncOneSubToStore(rec.id);
   } else {
     const url = await subscriptionUrl(rec);
