@@ -4651,7 +4651,14 @@ async function paintMozillaLocations(opts) {
         showSvcNote(wasConnected
           ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
           : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
-      } catch (e) { paintMozillaError(e); showSvcError(e); }
+      } catch (e) {
+        /* BUILD 2067 fix ADV3-3: a pick superseded by a
+         * disconnect/reconnect settles cancelled — the user
+         * superseded it themselves, so no error paint/toast
+         * (the reconnect re-earns Connected on the picked
+         * location through its own proof). */
+        if (!(e && e.cancelled)) { paintMozillaError(e); showSvcError(e); }
+      }
       finally {
         mozillaChooseBusy = null;
         if (!mozillaSigningOut && currentScreen === 'mozilla' &&
@@ -7973,8 +7980,18 @@ if (window.EmberControllers) window.EmberControllers.onMetricsDead = (dead, reas
     svcStickyNote = null; refreshServiceBar();
   }
 };
-async function endTrafficSession() {
+/* BUILD 2067 fix ADV3-4 (adversarial round-3 Low): with an
+ * expected session, this is a compare-and-clear — it ends
+ * ONLY that session object, never a newer session that
+ * replaced it while the caller's cleanup was awaited (the
+ * funnel disconnect/cancel paths pass the session they
+ * captured; a stale cleanup then cannot null the reconnect's
+ * bookkeeping, and if the reconnect failed without replacing
+ * it, the old session is still ended — no leak either way).
+ * No argument keeps the unconditional end (donor stop). */
+async function endTrafficSession(expectedSession) {
   if (!trafficSession) return;
+  if (expectedSession !== undefined && trafficSession !== expectedSession) return;
   trafficSession = null;
   await persistProfiles().catch(() => {});
 }
@@ -8390,8 +8407,24 @@ async function cancelInFlightConnect(engine, c) {
     return;
   }
   if (engine === 'v2ray') {
+    /* ADV3-4: the hop-stop await below is itself a boundary
+     * the check above cannot cover — a reconnect during it
+     * owns the traffic session by the time this cancel
+     * resumes, and ending the session unconditionally nulled
+     * the NEW session's bookkeeping under its Connected word.
+     * Capture the session this cancel may end, recheck the
+     * token after the hop await, and end by identity: stale
+     * after a reconnect ends nothing of B's; stale after a
+     * failed reconnect still ends the unreplaced old session.
+     * (paintCancelledIdle rechecks the token for the paint.) */
+    const sessionAtCancel = trafficSession;
     if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
-    await endTrafficSession().catch(() => {});
+    if (!toggleAttemptCurrent(engine, attemptToken)) {
+      await endTrafficSession(sessionAtCancel).catch(() => {});
+      refreshRailStates(); refreshConnectBar();
+      return;
+    }
+    await endTrafficSession(sessionAtCancel).catch(() => {});
   }
   if (paintCancelledIdle(engine, attemptToken)) {
     showSvcNote((ENGINE_LABEL[engine] || 'Engine') + ' connect cancelled.');
@@ -8771,9 +8804,36 @@ async function toggleConnect(engine) {
     } else if (engine === 'v2ray') {
       const sb = CTRLS.singbox; // sing-box second core (hy2/tuic/naive/snell/anytls profiles)
       if (c.running || (sb && sb.running)) {
+        /* ADV3-4: capture what THIS disconnect may clean up
+         * before the first await. The stop and hop-stop awaits
+         * are boundaries: a reconnect during either claims the
+         * token and owns the hop flag and the traffic session,
+         * and this disconnect resuming must not clear B's hop
+         * flag, stop B's hop, or null B's session (pre-fix it
+         * did the last under B's Connected word). The hop has
+         * no identity, so it is token-gated (and only a hop
+         * that was active at entry is this disconnect's to
+         * stop); the session ends by identity, so a stale
+         * disconnect still ends its own unreplaced session if
+         * the reconnect failed. The kill-switch call is NOT
+         * token-skipped: killSwitchUserDisconnected re-reads
+         * the live covered words and disarms only when none
+         * is Connected, so a stale call holds under B and
+         * still releases after a failed reconnect. */
+        const sessionAtDisconnect = trafficSession;
+        const hopAtDisconnect = v2rayHopActive;
         if (sb && sb.running) await sb.stop(); else await c.stop();
-        if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
-        await endTrafficSession();
+        if (toggleAttemptCurrent(engine, attemptToken) &&
+            hopAtDisconnect && v2rayHopActive) {
+          v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {});
+        }
+        if (!toggleAttemptCurrent(engine, attemptToken)) {
+          await endTrafficSession(sessionAtDisconnect);
+          await killSwitchUserDisconnected(engine);
+          refreshRailStates(); refreshConnectBar();
+          return;
+        }
+        await endTrafficSession(sessionAtDisconnect);
         // BUILD 2055 (WS3): user intent — a deliberate disconnect
         // of the last covered session releases the kill switch
         // (a still-Connected Mozilla session holds it).
@@ -8842,7 +8902,15 @@ async function toggleConnect(engine) {
             noteMetricsPortConnected(connectOpts.trafficAccounting === false ? 0 : connectOpts.metricsPort); // M-R8; 0 = counters off by setting
           }
         } catch (e) {
-          if (v2rayHopActive) { v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {}); }
+          /* ADV3-4 adjacent: a superseded attempt's failure
+           * must not stop the newer session's hop — the flag
+           * it would clear is B's by then. A current attempt's
+           * failure still stops the hop (including one a stale
+           * disconnect left running), and the cancel path
+           * already stopped it for a cancelled attempt. */
+          if (v2rayHopActive && toggleAttemptCurrent(engine, attemptToken)) {
+            v2rayHopActive = false; await BYEDPI.stopForHop().catch(() => {});
+          }
           throw e;
         }
         trafficSession = { engine, profileId: p.id, bytes: 0, down: 0, lastPersist: Date.now() };

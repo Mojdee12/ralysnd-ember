@@ -287,8 +287,15 @@ check(!!CTRLS && !!engineState, 'harness: controllers load (real engineState + w
       '(iii) with the setting OFF a covered disconnect makes NO disarm call (nothing was armed)');
     store = { settings: { killSwitch: true }, profiles: [] };
     const tcStart = appSrc.indexOf('async function toggleConnect');
-    const tc = tcStart >= 0 ? appSrc.slice(tcStart, tcStart + 14000) : '';
-    const endTrafficAt = tc.indexOf('await endTrafficSession();');
+    /* Slice to the funnel's end marker, not a fixed length —
+     * ADV3-4's cleanup guards pushed the Mozilla branch past
+     * the old 14000-char window. */
+    const tcEnd = tcStart >= 0 ? appSrc.indexOf('/* ---------- note/error bar', tcStart) : -1;
+    const tc = tcStart >= 0 && tcEnd > tcStart ? appSrc.slice(tcStart, tcEnd) : '';
+    /* BUILD 2067 fix ADV3-4: the disconnect ends its captured
+     * session by identity (stale branch first, genuine second)
+     * — the genuine end is the last one in the funnel. */
+    const endTrafficAt = tc.lastIndexOf('await endTrafficSession(sessionAtDisconnect);');
     check(endTrafficAt >= 0 && tc.indexOf('await killSwitchUserDisconnected(engine);', endTrafficAt) > endTrafficAt,
       '(iii) toggleConnect\'s v2ray disconnect path calls killSwitchUserDisconnected AFTER the stop settles');
     check(/if \(ksWasConnected\) await killSwitchUserDisconnected\(engine\);/.test(tc),
