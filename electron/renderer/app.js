@@ -284,6 +284,7 @@ function serializePersist(fn) {
 }
 async function persistProfiles() {
   return serializePersist(async () => {
+  const storeAtStart = store;
   const list = store.profiles || [];
   const pairs = [];
   const toWrite = {};
@@ -298,8 +299,21 @@ async function persistProfiles() {
     const r = await vaultPutMany(toWrite);
     failedKeys = new Set(r.failed || []);
   } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
+  /* ADV13-1: the snapshot above predates the vault await —
+   * a profile deleted in that window must not revive on
+   * disk (a crash before the delete's own queued persist
+   * would resurrect it). Filter to current identity
+   * before storeSet; profiles ADDED in the window are not
+   * in the snapshot and ride their own queued persist
+   * (serialised behind this one), which re-reads the
+   * store. A restore swaps the whole store object — it
+   * owns the state now, so this stale persist writes
+   * nothing at all. */
+  if (store !== storeAtStart) return true;
+  const currentProfiles = store.profiles || [];
+  const livePairs = pairs.filter(({ p }) => currentProfiles.includes(p));
   if (failedKeys.size || vaultError) {
-    for (const { pub, secrets } of pairs) {
+    for (const { pub, secrets } of livePairs) {
       if (secrets && Object.keys(secrets).length && failedKeys.has(pub.credRef)) {
         const merged = EP.mergeProfileSecrets(pub, secrets);
         Object.keys(merged).forEach(k => { pub[k] = merged[k]; });
@@ -307,7 +321,7 @@ async function persistProfiles() {
     }
     showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — credentials stay in the local state file until the vault works again.'));
   }
-  await storeSet('profiles', pairs.map(x => x.pub));
+  await storeSet('profiles', livePairs.map(x => x.pub));
   if (!failedKeys.size && !vaultError) await sweepOrphanVaultCredentials();
   return !(failedKeys.size || vaultError);
   });
@@ -545,14 +559,12 @@ function engineOf(screen) {
  * engine page; Stopping likewise names the engine being
  * stopped instead of a false idle). Connected beats
  * in-flight (a live tunnel is the trust fact; a second
- * engine connecting beside it is the switch/donor
- * transient the rail already reports as the live one).
- * Within a tier the SELECTED engine wins when it carries
- * the word: during a Mozilla bootstrap the donor V2Ray
- * face connects beside Mozilla, and Home must name (and
- * its click cancel/disconnect) the Mozilla attempt the
- * user started, not the donor scaffolding; a deliberate
- * pick of a live engine likewise names that engine.
+ * engine connecting beside it is the switch transient
+ * the rail already reports as the live one) — with the
+ * one ADV13-2 exception below. Within a tier the
+ * SELECTED engine wins when it carries the word; a
+ * deliberate pick of a live engine likewise names that
+ * engine.
  * Only when the selection carries no live/resolving word
  * does the first such engine (ENGINES order) derive.
  * The selected engine (ADV10-1 word-mapped) derives Home
@@ -570,7 +582,45 @@ function liveWordEngine() {
   if (isConnectedWord(engineState.get(sel))) return sel;
   return ENGINES.find(e => isConnectedWord(engineState.get(e))) || null;
 }
+/* BUILD 2067 fix ADV13-2 (adversarial round-13 Low):
+ * the Mozilla bootstrap donor window. QA's within-tier
+ * selected-wins only covered both-Connecting and
+ * both-Connected: in the real sequence the donor V2Ray
+ * face reaches Connected beside Mozilla Connecting, so
+ * the Connected tier won outright, and the boot
+ * listener then adopted selectedEngine='v2ray' on the
+ * donor transition — Home/rail named the donor
+ * scaffolding and the route button Disconnect killed
+ * it mid-bootstrap instead of cancelling the Mozilla
+ * attempt the user started. The attempt now outranks
+ * its own scaffolding: while the Mozilla connect
+ * flight stands with Mozilla in-flight and the donor
+ * face Connected, Home/tab chrome/route click derive
+ * Mozilla (Connecting…, click = its deliberate
+ * cancel), the rail paints CONNECTING Mozilla (donor
+ * named secondarily, never CONNECTED Mozilla), and
+ * the boot listener does not adopt the donor into
+ * selectedEngine. Identity, not just words: the
+ * flight captures donorScaffolding at Mozilla connect
+ * entry — V2Ray already Connected or resolving a user
+ * attempt then is the user's session (borrowed donor
+ * / donor off), the Connected tier still wins exactly
+ * as QA-3c locks, and only a V2Ray Connected that
+ * appears beside the flight with no user session or
+ * attempt predating it is scaffolding. Stopping
+ * Mozilla keeps the attempt named through cancel
+ * teardown; Failed/Idle/Connected Mozilla ends the
+ * window and the live tier derives again.
+ * mozillaConnectFlight is declared with the Mozilla
+ * panel state below; this only runs after boot. */
+function mozillaBootstrapAttempt() {
+  return !!(mozillaConnectFlight &&
+    mozillaConnectFlight.donorScaffolding === true &&
+    isInFlightWord(engineState.get('mozilla')) &&
+    isConnectedWord(engineState.get('v2ray')));
+}
 function homeWordEngine() {
+  if (mozillaBootstrapAttempt()) return 'mozilla'; // ADV13-2
   const live = liveWordEngine();
   if (live) return live;
   const sel = selectedWordEngine();
@@ -990,6 +1040,7 @@ async function subscriptionUrl(sub) {
  * dropped. Returns true when every URL verified. */
 async function persistSubscriptions() {
   return serializePersist(async () => {
+  const storeAtStart = store;
   const subs = store.subscriptions || [];
   const pairs = [];
   const toWrite = {};
@@ -998,9 +1049,11 @@ async function persistSubscriptions() {
     /* BUILD 2063 (NEW-1 sibling): scrub a URL-shaped name (legacy
      * name = url) out of the persisted record and out of profile
      * groups that copied it — the URL itself is vaulted below. */
+    let nameScrubbed = false;
     if (typeof pub.name === 'string' && /^https?:\/\//i.test(pub.name)) {
       const oldName = pub.name;
       pub.name = safeSubscriptionName(oldName, '');
+      nameScrubbed = true;
       let groupFixed = false;
       for (const prof of (store.profiles || [])) {
         if (prof.group === oldName) { prof.group = pub.name; groupFixed = true; }
@@ -1009,7 +1062,7 @@ async function persistSubscriptions() {
     }
     if (typeof sub.url === 'string' && sub.url) toWrite['suburl:' + String(sub.id || '')] = sub.url;
     if (typeof sub.fallbackUrl === 'string' && sub.fallbackUrl) toWrite['suburlfb:' + String(sub.id || '')] = sub.fallbackUrl;
-    pairs.push({ sub, pub });
+    pairs.push({ sub, pub, nameScrubbed });
   }
   let failedKeys = new Set();
   let vaultError = null;
@@ -1017,22 +1070,53 @@ async function persistSubscriptions() {
     const r = await vaultPutMany(toWrite);
     failedKeys = new Set(r.failed || []);
   } catch (e) { vaultError = e; failedKeys = new Set(Object.keys(toWrite)); }
-  for (const { sub, pub } of pairs) {
+  /* ADV13-1: the snapshot predates the vault await — a
+   * subscription deleted in that window was resurrected
+   * by the assign below (and its URL re-vaulted by the
+   * write above, after the delete's own vault delete).
+   * Filter the snapshot to current identity before any
+   * assign/storeSet, preserve records added in the
+   * window (extras — their own queued persist vaults
+   * their URLs, so they stay out of this storeSet), and
+   * vault-delete the dropped pairs' URL keys when no
+   * current record carries that id (a delete-then-re-add
+   * or restore copy with the same id keeps its URL).
+   * The assign keeps the LIVE records, not the pub
+   * copies: swapping in copies broke every identity
+   * membership guard holding a record across a persist
+   * (QB/ADV13-1) and discarded field updates made in
+   * the window. Strip confirmed URLs off the live
+   * record in place instead — same stripped shape the
+   * pub copy used to impose. A restore swaps the whole
+   * store object and owns the state; write nothing. */
+  if (store !== storeAtStart) return true;
+  const currentSubs = store.subscriptions || [];
+  const livePairs = pairs.filter(({ sub }) => currentSubs.includes(sub));
+  const droppedPairs = pairs.filter(({ sub }) => !currentSubs.includes(sub));
+  const extras = currentSubs.filter(x => !pairs.some(({ sub }) => sub === x));
+  for (const { sub, pub, nameScrubbed } of livePairs) {
     const urlKey = 'suburl:' + String(sub.id || '');
     const fbKey = 'suburlfb:' + String(sub.id || '');
     // Strip only what the vault confirmed; a failed URL stays
     // inline (and the in-memory record keeps working).
     if (failedKeys.has(urlKey)) { if (typeof sub.url === 'string') pub.url = sub.url; }
-    else delete pub.url;
+    else { delete pub.url; delete sub.url; }
     if (failedKeys.has(fbKey)) { if (typeof sub.fallbackUrl === 'string') pub.fallbackUrl = sub.fallbackUrl; }
-    else delete pub.fallbackUrl;
+    else { delete pub.fallbackUrl; delete sub.fallbackUrl; }
+    if (nameScrubbed) sub.name = pub.name;
   }
   if (failedKeys.size || vaultError) {
     showSvcError(new Error('The encrypted vault could not be written' + (vaultError ? ' (' + String(vaultError.message || vaultError) + ')' : '') + ' — subscription URLs stay in the local state file until the vault works again.'));
   }
-  const pubs = pairs.map(x => x.pub);
-  store.subscriptions = pubs;
+  const pubs = livePairs.map(x => x.pub);
+  store.subscriptions = [...livePairs.map(x => x.sub), ...extras];
   await storeSet('subscriptions', pubs);
+  const orphanKeys = [];
+  for (const { sub } of droppedPairs) {
+    if (currentSubs.some(x => x && x.id === sub.id)) continue;
+    orphanKeys.push('suburl:' + String(sub.id || ''), 'suburlfb:' + String(sub.id || ''));
+  }
+  if (orphanKeys.length) await vaultDeleteMany(orphanKeys).catch(() => {});
   return !(failedKeys.size || vaultError);
   });
 }
@@ -1074,6 +1158,22 @@ async function importSubscription(url, existing) {
   if (!url) throw new Error('Subscription "' + sub.name + '" has no URL stored — add it again.');
   const fallbackUrl = await subscriptionFallbackUrl(sub);
   const fetchedSub = await fetchSubscriptionBody(url, sub.hwid || '', { pin: sub.pin || '', fallbackUrl, fallbackPin: sub.fallbackPin || '' });
+  /* ADV13-1: QB guarded the callers before this fetch,
+   * but the fetch itself is the long await — a
+   * subscription deleted while it was held was
+   * re-imported as orphaned profiles under the dead
+   * subId, credentials re-vaulted, while the record
+   * stayed deleted. Identity membership recheck (the
+   * QB shape: delete-then-re-add is a different record
+   * and is not this import's to refresh) before ANY
+   * mutation. A fresh import (no existing) has no
+   * record to delete yet and proceeds. The note is the
+   * honest outcome — boot/auto callers ignore it,
+   * manual re-add shows it; never an error for an
+   * expected delete race. */
+  if (existing && !(store.subscriptions || []).includes(sub)) {
+    return 'Subscription was removed while it was fetching — import skipped.';
+  }
   const body = fetchedSub.text;
   /* BUILD 2064 (L-2): persist the panel quota on the record; a
    * fetch with no header clears a stale quota instead of
@@ -1091,6 +1191,15 @@ async function importSubscription(url, existing) {
     store.profiles = (store.profiles || []).filter(p => p.subId ? p.subId !== sub.id : p.group !== url);
     for (const p of removed) await deleteProfileCredentials(p.id);
     carryTrafficCounters(profiles, removed); // BUILD 2062 (H-1): counters survive the refetch
+    /* ADV13-1 sibling: the credential-delete loop above
+     * is another await window — a delete landing there
+     * (after the post-fetch recheck passed) must not
+     * let addProfiles resurrect the profiles either.
+     * No await between this recheck and the append
+     * inside addProfiles. */
+    if (!(store.subscriptions || []).includes(sub)) {
+      return 'Subscription was removed while it was fetching — import skipped.';
+    }
   }
   profiles.forEach(p => { p.subId = sub.id; p.group = sub.name; });
   await addProfiles(profiles);
@@ -1198,6 +1307,15 @@ async function autoUpdateOneSubscription(rec) {
   const inRegistry = S && S.findSubscription && S.findSubscription(rec.id);
   if (inRegistry) {
     await S.updateSubscription(rec.id);
+    /* ADV13-1 registry sibling: rec came from the store
+     * due list, so identity membership is exact here —
+     * a subscription deleted during the registry fetch
+     * must not be synced back into the store from
+     * whatever the registry returned. (syncOneSubToStore
+     * itself cannot check this: a built-in may have no
+     * store record at all.) */
+    const stillMember = (store.subscriptions || []).includes(rec);
+    if (!stillMember) return;
     await syncOneSubToStore(rec.id);
   } else {
     const url = await subscriptionUrl(rec);
@@ -1806,18 +1924,32 @@ function refreshRailStates() {
    * engine + the selected profile). */
   const liveEng = liveWordEngine(); // ADV12-1: one live derivation, rail + Home
   const live = !!liveEng;
+  /* ADV13-2: during the bootstrap donor window the
+   * rail names the Mozilla ATTEMPT (CONNECTING, never
+   * a false CONNECTED Mozilla and never the donor as
+   * the headline); the donor stays visible secondarily
+   * in the sub-line and its nav dot/tag, and the
+   * protection word below still reads the live fact. */
+  const bootstrap = mozillaBootstrapAttempt();
+  const bootstrapStopping = bootstrap &&
+    String(engineState.get('mozilla')).trim().toLowerCase() === 'stopping';
   const wEl = document.getElementById('rail-status-word');
   if (wEl) {
-    wEl.textContent = live ? 'CONNECTED' : 'DISCONNECTED';
-    wEl.style.color = live ? '#3ED598' : '#8E8E94';
-    wEl.classList.toggle('lit', live);
+    wEl.textContent = bootstrapStopping ? 'STOPPING'
+      : bootstrap ? 'CONNECTING' : (live ? 'CONNECTED' : 'DISCONNECTED');
+    wEl.style.color = bootstrap ? '#FF7A29' : (live ? '#3ED598' : '#8E8E94');
+    wEl.classList.toggle('lit', live && !bootstrap);
   }
   const sEl = document.getElementById('rail-status-sub');
   if (sEl) {
     const pr = live ? connectedProfileFor(liveEng) : null;
     const prLive = pr ? liveProfileOf(pr) : null;
     const prMs = (prLive && prLive.ms != null) ? prLive.ms : (pr ? pr.ping : null);
-    sEl.textContent = live
+    sEl.textContent = bootstrapStopping
+      ? 'Mozilla · stopping — V2Ray bootstrap donor still up'
+      : bootstrap
+      ? 'Mozilla · connecting via V2Ray bootstrap donor'
+      : live
       ? (ENGINE_LABEL[liveEng] || liveEng) + ' · ' + (pr ? cityCountryOf(pr) : '—') + (prMs != null ? ' · ' + prMs + ' ms' : '') + (pr ? ' · ' + fmtBytes(pr.upBytes || 0) + ' up / ' + fmtBytes(pr.downBytes || 0) + ' down' : '')
       : disconnectedFooter();
   }
@@ -1898,9 +2030,16 @@ function setHeroSub(suffix) {
  * home-connected exit marker shows only while connected, and
  * its label is the real profile name — never the template's
  * baked sample place. */
-function paintBarCells(eng, connected) {
-  /* ADV11-1: EXIT/session/map name the session profile. */
-  const p = connected ? connectedProfileFor(eng) : null;
+function paintBarCells(eng, connected, inFlight) {
+  /* ADV11-1: EXIT/session/map name the session profile.
+   * ADV13-3: in-flight is the same identity tier — the
+   * attempt stamp (connectedProfileFor), never the
+   * selection or selectedProfileFor's first-profile
+   * fallback, which invented an exit when the selection
+   * was deleted/dangling/non-face during a connect
+   * while the route sub named the attempt profile.
+   * Selected captions only truly pre-connect. */
+  const p = (connected || inFlight) ? connectedProfileFor(eng) : null;
   const sessText = 'UP ' + (p ? fmtBytes(p.upBytes || 0) : '—') +
     ' · DOWN ' + (p ? fmtBytes(p.downBytes || 0) : '—');
   const sess = document.getElementById('cs-session');
@@ -1943,10 +2082,11 @@ function paintBarCells(eng, connected) {
    * on Home. Its caption carries the route text and the card lights
    * (.lit) only on the same proof-earned Connected word that lights
    * the connect controls. Nothing paints connected that isn't proven. */
-  /* ADV11-1: the selected profile captions only the
-   * disconnected (not-lit) route; connected, the caption
-   * is the session's or the engine's, never the selection's. */
-  const sel = connected ? null : selectedProfileFor(eng);
+  /* ADV11-1 + ADV13-3: the selected profile captions
+   * only the pre-connect (not-lit) route; connected or
+   * in-flight, the caption is the session/attempt's,
+   * never the selection's or a first-profile invention. */
+  const sel = (connected || inFlight) ? null : selectedProfileFor(eng);
   const cap = document.getElementById('map-cap');
   const mapCard = cap ? cap.closest('.mapcard') : document.querySelector('.mapcard');
   if (mapCard) mapCard.classList.toggle('lit', connected);
@@ -3106,7 +3246,8 @@ function refreshConnectBar() {
      * only pre-connect) instead of leaving the baked "—"
      * placeholders or a false No-tunnel over a live session. */
     const sel = homeWordEngine();
-    paintBarCells(sel, isConnectedWord(engineState.get(sel)));
+    paintBarCells(sel, isConnectedWord(engineState.get(sel)),
+      isInFlightWord(engineState.get(sel))); // ADV13-3
     paintRouteBar(sel);
     return;
   }
@@ -3142,7 +3283,7 @@ function refreshConnectBar() {
         ? 'Tunnel proven live — real traffic passed through the exit. Full orange only because the proof is in.'
         : 'No traffic is routed. Pick an engine and connect — nothing leaves this machine until the tunnel is proven.';
   });
-  paintBarCells(eng, connected);
+  paintBarCells(eng, connected, inFlight); // ADV13-3
   if ((currentScreen === 'home' || currentScreen === 'home-connected') && typeof paintHome === 'function') paintHome();
   // BUILD 2051 scalefix (owner order 2026-12-01): the .pill
   // paint loop is GONE with the ring it painted. The honesty
@@ -8194,7 +8335,15 @@ function paintHome() {
   const selEng = selectedWordEngine();
   const p = selectedProfileFor(selEng);
   const homeConnected = isConnectedWord(engineState.get(eng));
-  const sessP = homeConnected ? connectedProfileFor(eng) : p;
+  /* ADV13-3: in-flight Session counters follow the
+   * ATTEMPT (connectedProfileFor's stamp), not the
+   * selected profile — reselecting A during B's connect
+   * painted A's counters under the Session panel. The
+   * selection derives counters only truly pre-connect;
+   * the Selected-config card above keeps p either way. */
+  const homeInFlight = isInFlightWord(engineState.get(eng));
+  const sessP = (homeConnected || homeInFlight)
+    ? connectedProfileFor(eng) : p;
   const profiles = store.profiles || [];
   const set = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
   const engPill = document.getElementById('home-sel-engine');
@@ -8220,13 +8369,15 @@ function paintHome() {
     set('home-sel-ping', '—');
     set('home-sel-sub', '—');
   }
-  /* ADV11-1: Session counters/latency follow sessP (the
-   * session while connected, the selection pre-connect);
-   * a connected session with no profile (Mozilla/Lantern,
-   * deleted session profile) paints honest dashes, never
-   * the selection's counters. */
-  set('home-up', sessP ? fmtBytes(sessP.upBytes || 0) : (homeConnected ? '—' : '0 MB'));
-  set('home-down', sessP ? fmtBytes(sessP.downBytes || 0) : (homeConnected ? '—' : '0 MB'));
+  /* ADV11-1 + ADV13-3: Session counters/latency follow
+   * sessP (the session while connected, the attempt
+   * in-flight, the selection pre-connect); a connected
+   * or in-flight session with no profile (Mozilla/
+   * Lantern, deleted attempt profile) paints honest
+   * dashes, never the selection's counters or a
+   * measured-looking 0 MB. */
+  set('home-up', sessP ? fmtBytes(sessP.upBytes || 0) : ((homeConnected || homeInFlight) ? '—' : '0 MB'));
+  set('home-down', sessP ? fmtBytes(sessP.downBytes || 0) : ((homeConnected || homeInFlight) ? '—' : '0 MB'));
   const sessLive = sessP ? liveProfileOf(sessP) : null;
   const sessPing = sessP ? ((sessLive && sessLive.ms != null) ? sessLive.ms : sessP.ping) : null;
   set('home-lat', (homeConnected && sessPing != null) ? sessPing + ' ms' : '—');
@@ -9799,7 +9950,20 @@ async function toggleConnect(engine) {
        * (its synchronous prefix must never observe no flight),
        * and it spans prepare AND the core toggle, so sign-out
        * cannot pass while either is mid-flight. */
-      const connectToken = {};
+      /* ADV13-2: capture whether a V2Ray Connected
+       * appearing during this flight would be donor
+       * scaffolding (no user V2Ray session/attempt
+       * predates the Mozilla connect — a Stopping word
+       * is a session ending, not an attempt) or the
+       * user's own live/resolving session the donor
+       * would merely borrow. mozillaBootstrapAttempt
+       * and the boot adoption listener key on it. */
+      const v2rayWordAtEntry = engineState.get('v2ray');
+      const connectToken = {
+        donorScaffolding: !(isConnectedWord(v2rayWordAtEntry) ||
+          (isInFlightWord(v2rayWordAtEntry) &&
+            String(v2rayWordAtEntry).trim().toLowerCase() !== 'stopping')),
+      };
       mozillaConnectFlight = connectToken;
       try {
         /* BUILD 2049 (Item 1, D1): the connect-time bootstrap
@@ -10110,7 +10274,16 @@ async function boot() {
     // engine that is actually live. EngineState.set only fires on a
     // word change, so this is a transition INTO Connected; the
     // differs-guard keeps it loop-free and disconnect changes nothing.
-    if (eng && isConnectedWord(word) && store.selectedEngine !== eng) {
+    /* ADV13-2: a donor-scaffolding Connected during a
+     * Mozilla bootstrap is not a user engine choice —
+     * adopting it stole selectedEngine from the Mozilla
+     * attempt (selected-labelled surfaces, shortcut and
+     * the within-tier derivation then named the donor).
+     * The Mozilla Connected that ends the bootstrap
+     * adopts normally; a genuine V2Ray connect with no
+     * bootstrap flight adopts exactly as before. */
+    if (eng && isConnectedWord(word) && store.selectedEngine !== eng &&
+        !(eng === 'v2ray' && mozillaBootstrapAttempt())) {
       store.selectedEngine = eng;
       storeSet('selectedEngine', eng);
     }

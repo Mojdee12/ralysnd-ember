@@ -140,6 +140,7 @@ function makeWorld(opts) {
     settingGet: () => false,
     mozillaAccountState: 'unknown',
     mozillaSigningOut: false,
+    mozillaConnectFlight: null, // RB re-pin (ADV13-2 bootstrap predicate)
     trafficSession: null, // ADV11-1 session derivation globals
     v2rayAttemptProfile: null,
     heroSubSuffixByScreen: {},
