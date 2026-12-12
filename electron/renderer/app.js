@@ -4651,7 +4651,14 @@ async function paintMozillaLocations(opts) {
         showSvcNote(wasConnected
           ? 'Mozilla location set to ' + (country || 'recommended') + ' — the core proxy restarted on it and the connection was re-verified.'
           : 'Mozilla location set to ' + (country || 'recommended') + ' — use Connect to run it.');
-      } catch (e) { paintMozillaError(e); showSvcError(e); }
+      } catch (e) {
+        /* BUILD 2067 fix ADV3-3: a pick superseded by a
+         * disconnect/reconnect settles cancelled — the user
+         * superseded it themselves, so no error paint/toast
+         * (the reconnect re-earns Connected on the picked
+         * location through its own proof). */
+        if (!(e && e.cancelled)) { paintMozillaError(e); showSvcError(e); }
+      }
       finally {
         mozillaChooseBusy = null;
         if (!mozillaSigningOut && currentScreen === 'mozilla' &&
