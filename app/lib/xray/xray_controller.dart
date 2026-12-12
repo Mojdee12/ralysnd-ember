@@ -544,16 +544,26 @@ class XrayController extends ChangeNotifier {
   List<Subscription> subscriptions = [];
   XraySettings settings = XraySettings();
 
-  /// LAN sharing (build 2062, feature queue #2): the SOCKS
-  /// credentials the app's own probes present to the live
-  /// tunnel — the stored user/pass only when sharing auth is
-  /// ready, '' otherwise (noauth). A warp session's port
-  /// belongs to a core with no auth, so its call sites pass
-  /// '' explicitly instead of these.
-  String get _lanUser =>
-      settings.lanShareAuthReady ? settings.lanShareUser : '';
-  String get _lanPass =>
-      settings.lanShareAuthReady ? settings.lanSharePass : '';
+  /// The SOCKS credentials the app's own probes and the
+  /// tun2socks bridge present to the live tunnel — the SAME
+  /// selection the config builder emits (build 2192: LAN
+  /// login when sharing auth is ready, else the local-proxy
+  /// login when it is ready and sharing is off, else
+  /// noauth). Up to 2191 only the LAN login was presented,
+  /// so with local-proxy auth on the bridge and every probe
+  /// failed auth against the app's own inbound. A warp
+  /// session's port belongs to a core with no auth, so its
+  /// call sites pass '' explicitly instead of these.
+  String get _socksUser => settings.lanShareAuthReady
+      ? settings.lanShareUser
+      : (!settings.lanShareEnabled && settings.localProxyAuthReady)
+      ? settings.localProxyUser
+      : '';
+  String get _socksPass => settings.lanShareAuthReady
+      ? settings.lanSharePass
+      : (!settings.lanShareEnabled && settings.localProxyAuthReady)
+      ? settings.localProxyPass
+      : '';
 
   /// The subscription fetch this controller runs (build 2050,
   /// audit F-M20): the real fetcher in the app; tests inject a
@@ -1573,13 +1583,6 @@ class XrayController extends ChangeNotifier {
   /// swallowed by the dial's exemption + `connecting`.
   Completer<void>? _labRestoreCompleter;
 
-  /// Build 2190 (LC-4): [beginRealPathPhase]'s own borrow
-  /// disconnect is in flight — the one disconnect that must
-  /// not cancel the run it belongs to. Every other
-  /// disconnect during a run is a stop, and a stop cancels
-  /// the run (see [disconnect]).
-  bool _labBorrowDisconnect = false;
-
   /// Build 2190 (LC2-2): the origin token of the Lab's own
   /// internal stop currently in flight (the borrow
   /// disconnect, or the restore dial's internal stops).
@@ -1588,19 +1591,6 @@ class XrayController extends ChangeNotifier {
   /// window carries no token and cancels the run. The
   /// global flags above cannot tell those apart.
   Object? _labInternalStopToken;
-
-  /// Build 2190 (LC2-2): the cancel was a STOP (user /
-  /// notification / automatic-policy stand-down is NOT
-  /// this), so a real check in flight must end its own
-  /// test session instead of leaving it up; a cancel by
-  /// a user CONNECT leaves the tunnel to that connect.
-  bool _labCancelWasStop = false;
-
-  /// Build 2190 (LC2-2): a user stop landed during the
-  /// restore dial — the dial must not resurrect the
-  /// session over it (checked after the dial, and the
-  /// stop itself waits the dial out in [disconnect]).
-  bool _labRestoreStopRequested = false;
 
   /// Build 2190 (LC2-2): the native notification-stop
   /// sequence snapshotted when the real-check phase
@@ -1740,22 +1730,6 @@ class XrayController extends ChangeNotifier {
   /// borrowed session whatever the Dart caches
   /// read by then). Empty = none borrowed.
   final Map<String, LabEngineSnapshot> _labEngineBaseline = {};
-
-  /// Build 2190 (LC2-2): the sinceMs of the Lab's current
-  /// test session (0 = none), so a stop-cancel teardown
-  /// ends only that session, never a user's replacement.
-  int _labTestSessionSinceMs = 0;
-
-  /// Build 2190 (LC6-2): the tunnel generation when the
-  /// current test session was identified (-1 = none).
-  /// A stop-cancel teardown whose sample still failed
-  /// after the retry cannot identify the session by
-  /// sinceMs; it may stop the tunnel blind ONLY while
-  /// the generation is unchanged — any Dart connect or
-  /// disconnect since identification bumps it, so a user
-  /// session landed after the stop is never the one
-  /// stopped (native starts are marker-gated mid-run).
-  int _labTestSessionGen = -1;
 
   /// Build 2190 (LC2-6): the real-check phase could not
   /// open (begin refused/aborted) — held candidates grade
@@ -1898,6 +1872,21 @@ class XrayController extends ChangeNotifier {
   /// connecting flag from a genuine user connect.
   bool get dpiLabPhaseOpen => _labRealPhaseOpen;
 
+  /// Build 2192: live Lab progress for the page — the
+  /// candidate currently probing / held / real-checking and
+  /// its phase ('probing' | 'held' | 'real-check' | ''),
+  /// plus every held candidate awaiting its real check. The
+  /// page shows Testing/Waiting/Real-check from this, never
+  /// guesses from result absence, and never lets a saved
+  /// verdict mask the live phase.
+  String _labProgressCandidateId = '';
+  String _labProgressPhase = '';
+  final Set<String> _labHeldCandidateIds = {};
+  String get dpiLabProgressCandidateId => _labProgressCandidateId;
+  String get dpiLabProgressPhase => _labProgressPhase;
+  Set<String> get dpiLabHeldCandidateIds =>
+      Set.unmodifiable(_labHeldCandidateIds);
+
   /// Build 2166: a DPI Lab real-check phase is in progress
   /// — while true, the poll tick and [refreshState] skip ALL
   /// session supervision/adoption (see the guards in
@@ -1908,17 +1897,6 @@ class XrayController extends ChangeNotifier {
   /// Build 2166: a real-check phase is open (see
   /// [beginRealPathPhase] / [endRealPathPhase]).
   bool _labRealPhaseOpen = false;
-
-  /// Build 2166: the profile id of the user session ended
-  /// to borrow the tunnel for the real-check phase, to be
-  /// reconnected by [endRealPathPhase] ('' = none).
-  String _labRealRestoreProfileId = '';
-
-  /// Build 2166: the tunnel generation snapshotted when
-  /// the real-check phase opened (see [beginRealPathPhase]);
-  /// a fresher user act bumps the generation and vetoes the
-  /// restore in [endRealPathPhase].
-  int _labRealPhaseGen = -1;
 
   /// The live session was dialed with a remembered Lab
   /// strategy (build 2107, verification iteration 1). The
@@ -1999,7 +1977,6 @@ class XrayController extends ChangeNotifier {
   /// callers that do not take the flag over themselves —
   /// see [_releaseLabPhaseConnecting].
   void _cancelDpiLabRunForConnect({bool stopOrigin = false}) {
-    if (stopOrigin) _labCancelWasStop = true;
     if (!_dpiLabRunning || _dpiLabCancelRequested) {
       return;
     }
@@ -2282,21 +2259,6 @@ class XrayController extends ChangeNotifier {
   ) =>
       before.length != after.length ||
       before.entries.any((e) => after[e.key] != e.value);
-
-  /// Build 2191 (R2191-1 round 8): any snapshot
-  /// engine present right now (running, connected
-  /// or kill-switch-held), for the real-check
-  /// vetoes — a hold or landing that appeared
-  /// after the baseline (per-probe appearance
-  /// cancels the sweep, but the phase legs race
-  /// it) vetoes named as another engine, never
-  /// journaled as another app's VPN. Null =
-  /// unreadable, vetoes fail-closed.
-  Future<bool?> _labSnapshotEnginePresent() async {
-    final snaps = await XrayPlatform.labEngineSnapshots();
-    if (snaps == null) return null;
-    return snaps.values.any((s) => s.present);
-  }
 
   /// Build 2191 (R2191-1 round 7): VPN transport
   /// is up and no Ember session owns it — another
@@ -2654,9 +2616,7 @@ class XrayController extends ChangeNotifier {
   Future<void> cancelDpiLabRunForUserAction({bool stopOrigin = false}) async {
     if (!_dpiLabRunning) return;
     _cancelDpiLabRunForConnect(stopOrigin: stopOrigin);
-    if (stopOrigin && _labRestoreDial) {
-      _labRestoreStopRequested = true;
-    }
+    if (stopOrigin && _labRestoreDial) {}
     _releaseLabPhaseConnecting();
     while (_labRestoreDial) {
       final done = _labRestoreCompleter;
@@ -3052,6 +3012,13 @@ class XrayController extends ChangeNotifier {
   /// connect path does (see switchServer). Clears in
   /// _stopSidecars, with the proxy itself.
   String _sessionZapretStrategy = '';
+
+  /// Build 2192 (adversarial B1): LAN sharing as the LIVE
+  /// session was actually built (the setting applies at
+  /// next connect) — the proof counter fallback gates on
+  /// this, never on desired settings.
+  bool _sessionLanShare = false;
+  bool _sessionLanStamped = false;
 
   /// Poll-tick counter for the sidecar liveness check
   /// (build 2075): the sidecar's state is read every fifth
@@ -7871,7 +7838,10 @@ class XrayController extends ChangeNotifier {
             type: ProblemTypes.proofUnverified,
             profile: profile,
             stage: 'session proof',
-            reason: 'the session has not answered a proof yet',
+            reason: _lastProofFetchError.isEmpty
+                ? 'the session has not answered a proof yet'
+                : 'the session has not answered a proof yet '
+                      '(failed at the $_lastProofFetchError stage)',
           );
           // Build 2151 (item D): the proof window
           // closed with nothing carried — say so
@@ -8143,6 +8113,7 @@ class XrayController extends ChangeNotifier {
       // path that bypasses _stopTunnel still ends the
       // Lab-dial state with the session.
       _clearLabDialState();
+      _sessionLanStamped = false;
       // Build 2106 (verification M1): the pin recompute
       // latch names a session that no longer exists.
       _providerPinsAdoptedFor = '';
@@ -8410,8 +8381,8 @@ class XrayController extends ChangeNotifier {
         // 2062, LAN sharing: creds ride only the Xray port).
         final m = await XrayPlatform.exitInfo(
           warpSession ? warpSessionPort : settings.socksPort,
-          socksUser: warpSession ? '' : _lanUser,
-          socksPass: warpSession ? '' : _lanPass,
+          socksUser: warpSession ? '' : _socksUser,
+          socksPass: warpSession ? '' : _socksPass,
         );
         if (m != null && state.running && gen == _exitGen) {
           // Build 2129 (leg 6): the online answer stays
@@ -8552,7 +8523,6 @@ class XrayController extends ChangeNotifier {
       if (_dpiLabRunning) _adoptLabStopSeqSnapshot(sample);
       if (_dpiLabRunning && _labNativeStopAdvanced(sample)) {
         _cancelDpiLabRunForConnect(stopOrigin: true);
-        if (_labRestoreDial) _labRestoreStopRequested = true;
         _releaseLabPhaseConnecting();
       }
       // Build 2190 (LC2-2): a notification Disconnect /
@@ -8572,7 +8542,6 @@ class XrayController extends ChangeNotifier {
           (_labSeqAdvanced(sample.xrayUserStopSeq, _labNativeStopSeqAtPhase) ||
               sample.paused)) {
         _cancelDpiLabRunForConnect(stopOrigin: true);
-        if (_labRestoreDial) _labRestoreStopRequested = true;
         _releaseLabPhaseConnecting();
       }
       notifyListeners();
@@ -8731,6 +8700,7 @@ class XrayController extends ChangeNotifier {
       // the document it writes never pairs an empty connected
       // id with a dead session's candidate.
       _clearLabDialState();
+      _sessionLanStamped = false;
       exitInfo = null;
       unawaited(_flushStatsSave());
       // Build 2075: a dropped session's sidecar + DNSCrypt
@@ -8830,8 +8800,8 @@ class XrayController extends ChangeNotifier {
     try {
       final ms = await XrayPlatform.tunnelCheck(
         settings.socksPort,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
       );
       // Build 2190 (LC-2): a Lab run that started during
       // the probe await stands the whole judgement down —
@@ -10006,8 +9976,8 @@ class XrayController extends ChangeNotifier {
     try {
       final ms = await XrayPlatform.tunnelCheck(
         settings.socksPort,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
       );
       // Build 2190 (LC-2): a Lab run that started during
       // the probe await stands the escalation down — no
@@ -10173,6 +10143,8 @@ class XrayController extends ChangeNotifier {
             'from here.',
         ok: false,
       );
+      _sessionLanShare = settings.lanShareEnabled;
+      _sessionLanStamped = true;
       await XrayPlatform.rotateConfig(
         buildTunnelConfig(
           p,
@@ -10222,6 +10194,8 @@ class XrayController extends ChangeNotifier {
       'watchdog',
       'Switching ${p.name} to the ${shapeLabel(next)} shape.',
     );
+    _sessionLanShare = settings.lanShareEnabled;
+    _sessionLanStamped = true;
     final rotated = await XrayPlatform.rotateConfig(
       buildTunnelConfig(
         profileWithShape(p, next),
@@ -10271,14 +10245,14 @@ class XrayController extends ChangeNotifier {
     // endurance rule, shortened for a live rotation).
     final first = await XrayPlatform.tunnelCheck(
       settings.socksPort,
-      socksUser: _lanUser,
-      socksPass: _lanPass,
+      socksUser: _socksUser,
+      socksPass: _socksPass,
     );
     await Future<void>.delayed(const Duration(milliseconds: 2500));
     final second = await XrayPlatform.tunnelCheck(
       settings.socksPort,
-      socksUser: _lanUser,
-      socksPass: _lanPass,
+      socksUser: _socksUser,
+      socksPass: _socksPass,
     );
     if (first >= 0 && second >= 0) {
       // Build 2190 (LC-2): probes that straddled a Lab
@@ -10333,8 +10307,8 @@ class XrayController extends ChangeNotifier {
         delay: (p) => testDelay(p),
         exit: (port) => XrayPlatform.exitInfo(
           port,
-          socksUser: _lanUser,
-          socksPass: _lanPass,
+          socksUser: _socksUser,
+          socksPass: _socksPass,
         ),
         // Build 2162 (item 2): the STUN probe is injected
         // ONLY while its gate is on — off, the checker never
@@ -10345,8 +10319,8 @@ class XrayController extends ChangeNotifier {
                 stunServers2162,
               )
             : null,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
       );
       final List<CheckStage> stages;
       if (state.running) {
@@ -10808,6 +10782,11 @@ class XrayController extends ChangeNotifier {
     _tunnelGen++;
     final gen = _tunnelGen;
     connecting = true;
+    if (_sessionZapretStrategy.isEmpty) {
+      try {
+        await ZapretPlatform.stop();
+      } catch (_) {}
+    }
     lastError = null;
     exitInfo = null;
     // Build 2125 (audit A25-14 / P-15, surfacing half):
@@ -11378,6 +11357,11 @@ class XrayController extends ChangeNotifier {
     final gen = _tunnelGen;
     connecting = true;
     notifyListeners();
+    if (_sessionZapretStrategy.isEmpty) {
+      try {
+        await ZapretPlatform.stop();
+      } catch (_) {}
+    }
     try {
       // One tunnel at a time: the Mozilla engine goes off
       // first, then any running Xray session stops — the
@@ -11887,8 +11871,8 @@ class XrayController extends ChangeNotifier {
       if (!carries && state.running) {
         final ms = await XrayPlatform.tunnelCheck(
           settings.socksPort,
-          socksUser: _lanUser,
-          socksPass: _lanPass,
+          socksUser: _socksUser,
+          socksPass: _socksPass,
         );
         carries = ms >= 0;
         // Build 2097 (post-2096 audit N2): the tunnel check
@@ -11923,8 +11907,8 @@ class XrayController extends ChangeNotifier {
           } else {
             final ms = await XrayPlatform.tunnelCheck(
               settings.socksPort,
-              socksUser: _lanUser,
-              socksPass: _lanPass,
+              socksUser: _socksUser,
+              socksPass: _socksPass,
             );
             if (gen != _tunnelGen) return;
             carries = ms >= 0;
@@ -12106,6 +12090,11 @@ class XrayController extends ChangeNotifier {
     // every await, like _connectSelected's checkAlive.
     final gen = _tunnelGen;
     connecting = true;
+    if (_sessionZapretStrategy.isEmpty) {
+      try {
+        await ZapretPlatform.stop();
+      } catch (_) {}
+    }
     _connectingProfileId = p.id;
     lastError = null;
     // Build 2107: any new attempt supersedes an earlier
@@ -12798,6 +12787,8 @@ class XrayController extends ChangeNotifier {
         _cancelDpiLabRunForConnect();
         _releaseLabPhaseConnecting();
       }
+      _sessionLanShare = settings.lanShareEnabled;
+      _sessionLanStamped = true;
       final rotated = await XrayPlatform.rotateConfig(config);
       if (!rotated) {
         _noteSwitchRefusal(
@@ -12880,8 +12871,8 @@ class XrayController extends ChangeNotifier {
         }
         final ms = await XrayPlatform.tunnelCheck(
           settings.socksPort,
-          socksUser: _lanUser,
-          socksPass: _lanPass,
+          socksUser: _socksUser,
+          socksPass: _socksPass,
         );
         // Build 2167 (WS1): the tunnel check is the
         // pre-check only — the latch below may be stamped
@@ -13279,88 +13270,25 @@ class XrayController extends ChangeNotifier {
     );
   }
 
-  /// Build 2166: opens the DPI Lab real-check phase — the
-  /// phase borrows the tunnel: the user's Xray session (if
-  /// any) is ended cleanly here and reconnected by
-  /// [endRealPathPhase], and while the phase is open the
-  /// poll tick and [refreshState] stand all session
-  /// supervision/adoption down (see [_labRealCheckActive]),
-  /// so the Lab's own test sessions are never adopted,
-  /// rotated, or "recovered". The generation snapshot taken
-  /// after the disconnect ([_labRealPhaseGen]) lets a
-  /// fresher user act veto the restore: any connect or
-  /// disconnect after the phase opened bumps the tunnel
-  /// generation, and [endRealPathPhase] then leaves the
-  /// tunnel as the user left it. Returns false when the
-  /// phase cannot open — one is already open, a connect is
-  /// in flight, or another engine (standalone WARP /
-  /// AmneziaWG) is holding the tunnel, which this phase
-  /// must not tear down.
+  /// Build 2192: opens the DPI Lab real-check phase. The
+  /// phase no longer borrows the tunnel: each held candidate
+  /// is graded by a full-page fetch through its own
+  /// throwaway core (see [realPathCheck]), so no VPN opens,
+  /// no user session is disconnected or restored, and
+  /// `connecting` is never stamped. The phase flags still
+  /// stand supervision down for the post-pass (a user
+  /// connect/stop cancels the run through the usual funnel),
+  /// and a foreign VPN that applies to Ember still refuses
+  /// the phase — throwaway probes would ride it and grade
+  /// the wrong network. Returns false when the phase cannot
+  /// open; held candidates then grade unverified.
   Future<bool> beginRealPathPhase() async {
-    // Build 2190 (LC3-3): a begin THROW (platform state()
-    // or the borrow disconnect() failing) is a refused
-    // phase exactly as a begin refusal is — held
-    // candidates grade unverified and the run must close
-    // incomplete, never with a network verdict about
-    // checks that never ran. The phase flags are left as
-    // the inner body left them: if it had already opened
-    // (borrow window), endRealPathPhase still closes and
-    // restores through the runner's finally.
-    try {
-      return await _beginRealPathPhaseInner();
-    } catch (_) {
-      _labRealPhaseRefused = true;
-      diagnostics.add(
-        'dpilab',
-        'The real check could not run: opening the '
-            'real-check phase failed.',
-        ok: false,
-      );
-      rethrow;
-    }
-  }
-
-  Future<bool> _beginRealPathPhaseInner() async {
-    if (_labRealPhaseOpen || connecting) {
+    if (_labRealPhaseOpen || _dpiLabCancelRequested) {
       _labRealPhaseRefused = true;
       return false;
     }
-    // Build 2191 (R2191-1 round 4): Mozilla's native
-    // on-state beside the phase legs below — a
-    // stable-on session in PhaseWaiting/Error/lag
-    // (adopted as borrowed at run start) reads
-    // external=false, connecting=false, and the
-    // phase must not open over it. Read BEFORE the
-    // sample so the sample/seq/latch legs judge
-    // anything landing during the read; a failed
-    // read vetoes fail-closed.
-    final externalOnAtBegin = await _labExternalOn();
-    // Build 2191 (R2191-1 round 8): snapshot
-    // engines present right now (hold included),
-    // read before the sample like the on-state —
-    // a hold/landing that appeared after the
-    // baseline vetoes named as another engine;
-    // unreadable vetoes fail-closed below.
-    final snapshotPresentAtBegin = await _labSnapshotEnginePresent();
-    // Build 2190 (LC2-2): judge the borrow against a
-    // fresh native sample, and snapshot the notification
-    // stop sequence before the borrow disconnect — an
-    // advance across the borrow is a user stop the phase
-    // must not resurrect over.
-    state = await _labStateSample();
-    warpSession = state.running && state.name == warpSessionName;
-    awgSession = state.running && state.awg;
-    _labNativeStopSeqAtPhase = state.xrayUserStopSeq;
-    // Build 2190 (LC4-2/LC5-2): a failed state sample
-    // (-1 sequences, after the brief retry) cannot judge
-    // the borrow — opening the phase over it could
-    // displace a live session the sample failed to see
-    // and restore nothing. All three sequences are
-    // checked: a corrupt other-engine sequence file
-    // alone (labUserStopSeq -1) must refuse too, or the
-    // phase opens with that discriminator dead. Refuse
-    // honestly; the candidates grade unverified.
-    if (_labSampleFailed(state)) {
+    final sample = await _labStateSample();
+    if (_labSampleFailed(sample)) {
       _labRealPhaseRefused = true;
       diagnostics.add(
         'dpilab',
@@ -13370,895 +13298,227 @@ class XrayController extends ChangeNotifier {
       );
       return false;
     }
-    if (state.paused) {
-      // A paused session is a user hold; brief test
-      // sessions would overwrite its retained start.
-      _labRealPhaseRefused = true;
-      diagnostics.add(
-        'dpilab',
-        'The real check could not run: the session is '
-            'paused.',
-        ok: false,
-      );
-      return false;
-    }
-    if (state.killSwitchHeld) {
-      // Build 2191 (R2191-1 round 8): an Xray/AWG
-      // kill-switch hold is a user protection, like
-      // paused — brief test sessions would reuse
-      // and clear the blackhole and restoreId is
-      // empty (running was false), silently
-      // dropping the protection. Refuse; the hold
-      // stands exactly as the user left it.
-      _labRealPhaseRefused = true;
-      diagnostics.add(
-        'dpilab',
-        'The real check could not run: the kill '
-            'switch is holding the tunnel.',
-        ok: false,
-      );
-      return false;
-    }
-    final externalActiveAtBegin = labExternalEngineActive?.call() ?? false;
-    if (externalOnAtBegin != false || externalActiveAtBegin) {
-      // Build 2190 (LC2-1): another engine landed during
-      // the sweep — brief test sessions would displace
-      // it through the native claim. Refuse honestly.
-      // Round 4: native-on in a non-running phase (or
-      // an unreadable on-state) refuses the same way.
-      _labRealPhaseRefused = true;
-      diagnostics.add(
-        'dpilab',
-        externalOnAtBegin == null
-            ? 'The real check could not run: the session '
-                  'state could not be read.'
-            : 'The real check could not run: another engine '
-                  'is holding the tunnel.',
-        ok: false,
-      );
-      return false;
-    }
-    // Build 2190 (LC3-1): an engine still CONNECTING
-    // (not yet active — a Mozilla toggle in its stopXray
-    // window, a direct-page OpenVPN connect landing
-    // after backing out) refuses the phase the same
-    // way: brief test sessions would race its landing,
-    // and the restore dial could then stop it.
-    if (labExternalConnectInFlight?.call() ?? false) {
-      _labRealPhaseRefused = true;
-      diagnostics.add(
-        'dpilab',
-        'The real check could not run: another engine '
-            'is connecting.',
-        ok: false,
-      );
-      return false;
-    }
-    // Build 2190 (LC3-2): a shade stop during the sweep
-    // cancels the run; the phase must not open over it
-    // even if the poll/probe detector has not fired yet.
-    if (_labNativeStopAdvanced(state)) {
+    if (_labNativeStopAdvanced(sample)) {
       _cancelDpiLabRunForConnect(stopOrigin: true);
       _labRealPhaseRefused = true;
       return false;
     }
-    // Build 2190 (LC4-1): a Bridge session holds the
-    // claim but no Xray session runs, so the check
-    // below never saw it — brief test sessions would
-    // claim-displace it and restore nothing. Refuse
-    // the same way; its running state is visible now.
-    if (state.bridgeRunning) {
+    // A VPN transport up with no Ember session/engine owning
+    // it is another app's VPN applying to Ember: probes would
+    // egress through it. Ember's own session (any engine) is
+    // fine — the app is disallowed from its own TUN, so the
+    // throwaway cores still measure the carrier directly.
+    // Adversarial B2: ANY VPN transport not owned by an
+    // Ember Xray/Bridge session is foreign for grading —
+    // baseline snapshots and external engines do not
+    // exempt it; throwaway dials would egress through it.
+    if (sample.vpnTransportUp && !sample.running && !sample.bridgeRunning) {
+      _labRealPhaseRefused = true;
       diagnostics.add(
         'dpilab',
-        'The real check could not run: another engine is '
-            'holding the tunnel.',
+        'The real check could not run: another app\'s VPN '
+            'is holding the tunnel, so the candidates stay '
+            'unverified.',
         ok: false,
       );
-      _labRealPhaseRefused = true;
       return false;
     }
-    if (state.running && (state.awg || warpSession)) {
-      diagnostics.add(
-        'dpilab',
-        'The real check could not run: another engine is '
-            'holding the tunnel.',
-        ok: false,
-      );
-      _labRealPhaseRefused = true;
-      return false;
-    }
-    // Build 2191 (R2191-1 round 7): transport up
-    // with no Ember owner is another app's VPN —
-    // refuse like bridgeRunning, naming it, so
-    // candidates grade unverified/refused instead
-    // of real-failed against prepare(). A
-    // baselined own-process engine refuses the
-    // same way whatever the Dart caches read by
-    // now (dual-presence: the OR active leg can
-    // read false over a snapshot-present engine).
-    if (_labEngineBaseline.isNotEmpty ||
-        snapshotPresentAtBegin != false ||
-        _labForeignTransport(state, externalOnAtBegin, externalActiveAtBegin)) {
-      diagnostics.add(
-        'dpilab',
-        _labEngineBaseline.isNotEmpty || snapshotPresentAtBegin == true
-            ? 'The real check could not run: another '
-                  'engine is holding the tunnel.'
-            : snapshotPresentAtBegin == null
-            ? 'The real check could not run: the session '
-                  'state could not be read.'
-            : 'The real check could not run: another '
-                  'app\'s VPN is holding the tunnel, so '
-                  'the candidates stay unverified.',
-        ok: false,
-      );
+    if (_dpiLabCancelRequested || _dpiLabRunFp.isEmpty) {
       _labRealPhaseRefused = true;
       return false;
     }
     _labRealPhaseOpen = true;
     _labRealCheckActive = true;
-    var bridgeAfterBorrow = false;
-    var foreignAfterBorrow = false;
-    var borrowSampleFailed = false;
-    // Round 8: snapshot engine present after the
-    // borrow (hold/landing), judged in the abort
-    // test below; false until the borrow reads it.
-    bool? snapshotPresentAfterBorrow = false;
-    // Build 2191 (R2191-1 round 4): the post-borrow
-    // on-state re-check (judged in the abort test
-    // below); false until the borrow window reads it.
-    bool? externalOnAfterBorrow = false;
-    if (state.running && _connectedProfileId.isNotEmpty) {
-      _labRealRestoreProfileId = _connectedProfileId;
-    }
-    if (state.running) {
-      // Build 2190 (LC-4): the borrow disconnect is the
-      // Lab's own — exempt from the stop-cancels-run rule
-      // in disconnect().
-      _labBorrowDisconnect = true;
-      // Build 2190 (LC2-2): origin token, not the global
-      // flag — only this exact disconnect is exempt; a
-      // user stop in the same window cancels the run.
-      final borrowToken = Object();
-      _labInternalStopToken = borrowToken;
-      try {
-        await disconnect(labInternalStopToken: borrowToken);
-      } finally {
-        _labBorrowDisconnect = false;
-        if (identical(_labInternalStopToken, borrowToken)) {
-          _labInternalStopToken = null;
-        }
-      }
-      // Build 2190 (LC2-2): a notification Disconnect /
-      // Pause during the borrow window cancels the phase
-      // — no brief sessions, no restore over the stop.
-      // Build 2190 (LC5-2): a still-failed sample here
-      // reads bridge/paused/sequences all negative, so
-      // the abort test below would proceed on the Dart
-      // callbacks alone and stamp `connecting` over a
-      // shade stop (or a landed Bridge session) it never
-      // saw. Retry, then abort the phase honestly —
-      // the same refusal begin makes at its entry.
-      // Round 4: the native on-state re-read before
-      // the sample, for the abort test below.
-      externalOnAfterBorrow = await _labExternalOn();
-      snapshotPresentAfterBorrow = await _labSnapshotEnginePresent();
-      final afterBorrow = await _labStateSample();
-      bridgeAfterBorrow = afterBorrow.bridgeRunning;
-      // Round 7: the borrow disconnect dropped
-      // Ember's transport; transport still up with
-      // no Ember owner is a foreign tunnel that
-      // was masked by (or landed behind) the
-      // borrowed session — abort named, below.
-      foreignAfterBorrow = _labForeignTransport(
-        afterBorrow,
-        externalOnAfterBorrow,
-        labExternalEngineActive?.call() ?? false,
-      );
-      if (foreignAfterBorrow) {
-        diagnostics.add(
-          'dpilab',
-          // Round 8: a snapshot engine's hold is
-          // Ember's own — name it another engine,
-          // never another app's VPN.
-          snapshotPresentAfterBorrow == true
-              ? 'The real check could not run: another '
-                    'engine is holding the tunnel.'
-              : snapshotPresentAfterBorrow == null
-              ? 'The real check could not run: the session '
-                    'state could not be read.'
-              : 'The real check could not run: another '
-                    'app\'s VPN is holding the tunnel, so '
-                    'the candidates stay unverified.',
-          ok: false,
-        );
-      }
-      borrowSampleFailed = _labSampleFailed(afterBorrow);
-      if (borrowSampleFailed) {
-        diagnostics.add(
-          'dpilab',
-          'The real check could not run: the session '
-              'state could not be read after borrowing '
-              'the tunnel.',
-          ok: false,
-        );
-      }
-      if (_labSeqAdvanced(
-            afterBorrow.xrayUserStopSeq,
-            _labNativeStopSeqAtPhase,
-          ) ||
-          _labNativeStopAdvanced(afterBorrow) ||
-          afterBorrow.paused ||
-          afterBorrow.killSwitchHeld) {
-        _cancelDpiLabRunForConnect(stopOrigin: true);
-      }
-    }
-    // Build 2190 (LC-3): a user connect/stop that landed
-    // during the disconnect await cancelled the run (or a
-    // connect is now in flight) — abort the phase instead
-    // of stamping `connecting = true` over nobody, which
-    // wedged every later connect for the process lifetime.
-    // The held candidates grade unverified (the runner's
-    // begin-failed path) and endRealPathPhase no-ops on
-    // the closed phase; the stand-down lifts here.
-    // Build 2190 (LC4-3): re-check external-active /
-    // external-connecting after the borrow await — a
-    // direct-page connect landing in that window (no
-    // shell gate, no latch) must abort the phase, not
-    // be displaced by its brief test sessions through
-    // the native claim.
-    if (_dpiLabCancelRequested ||
-        connecting ||
-        bridgeAfterBorrow ||
-        foreignAfterBorrow ||
-        snapshotPresentAfterBorrow != false ||
-        borrowSampleFailed ||
-        externalOnAfterBorrow != false ||
-        (labExternalEngineActive?.call() ?? false) ||
-        (labExternalConnectInFlight?.call() ?? false)) {
-      _labRealPhaseOpen = false;
-      _labRealCheckActive = false;
-      _labRealRestoreProfileId = '';
-      _labRealPhaseRefused = true;
-      notifyListeners();
-      return false;
-    }
-    // Build 2166: the generation snapshot is taken AFTER
-    // the disconnect above (which bumps it), so only a
-    // user act fresher than the phase itself can veto the
-    // restore in endRealPathPhase.
-    _labRealPhaseGen = _tunnelGen;
-    connecting = true;
-    _labPhaseOwnsConnecting = true;
-    // Build 2190: the phase's brief per-candidate
-    // connects are by design, but they read as "Ember
-    // connected by itself" when nothing announced them
-    // (owner report, v2189). Name the stage before the
-    // first test session comes up.
     diagnostics.add(
       'dpilab',
-      'DPI Lab real checks: each strategy that passed '
-          'will now connect briefly, one at a time, to '
-          'load a real page through the tunnel.',
+      'DPI Lab real checks: each strategy that passed will '
+          'now load a real page through its own test core. '
+          'The VPN stays exactly as it is.',
     );
     notifyListeners();
     return true;
   }
 
-  /// Build 2166: closes the real-check phase opened by
-  /// [beginRealPathPhase] and reconnects the user session
-  /// it borrowed the tunnel from — unless a fresher user
-  /// act (a connect or disconnect after the phase opened)
-  /// bumped the tunnel generation, which vetoes the
-  /// restore. A failed restore never wedges the teardown:
-  /// the stand-down always lifts. Safe no-op when no phase
-  /// is open.
+  /// Build 2192: closes the real-check phase. Nothing was
+  /// borrowed, so nothing is restored; the stand-down lifts
+  /// and the page's phase banner clears. Safe no-op when no
+  /// phase is open.
   Future<void> endRealPathPhase() async {
     if (!_labRealPhaseOpen) return;
-    _labRealPhaseOpen = false;
-    // Build 2190 (LC-3): ownership decides who clears
-    // `connecting` — the phase clears it only while it
-    // still owns it; a user connect that took it over (or
-    // a stop/non-Xray connect that released it) is never
-    // cleared from under, and nobody is left holding it.
-    _releaseLabPhaseConnecting();
-    final restoreId = _labRealRestoreProfileId;
-    _labRealRestoreProfileId = '';
-    try {
-      // Build 2190 (LC2-1): a session that landed
-      // legitimately during the run (another engine, or
-      // an Xray session that is not the Lab's test
-      // session) vetoes the restore — its
-      // stopOtherEngine must never kill that session.
-      // Build 2190 (LC6-2): through the sampler, and a
-      // still-failed sample vetoes below — a failed raw
-      // read here read bridge/running/sequences all
-      // negative and waved the restore toward a session
-      // it never saw (the pre-dial sample re-checked
-      // most of it, but this gate must not act on a
-      // dead read either).
-      // Build 2191 (R2191-1 round 4): the native
-      // on-state beside the phase legs — a stable-on
-      // Mozilla in a non-running phase vetoes the
-      // restore exactly as phase-running does, and a
-      // failed read vetoes fail-closed. Read before
-      // the sample, as at begin.
-      final externalOnAtEnd = await _labExternalOn();
-      // Round 8: snapshot presence + the Xray/AWG
-      // hold veto the restore like paused — the
-      // dial must never clear a kill-switch
-      // blackhole or claim over a held engine.
-      final snapshotPresentAtEnd = await _labSnapshotEnginePresent();
-      final landed = await _labStateSample();
-      // Build 2190 (LC3-1/LC3-2): still-connecting counts
-      // beside landed — the restore dial's stopOtherEngine
-      // must never stop a session that is landing, and a
-      // shade stop during the run vetoes the restore
-      // exactly as the cancel latch does.
-      final externalActiveAtEnd = labExternalEngineActive?.call() ?? false;
-      // Round 7: transport with no Ember owner
-      // (another app's VPN) and a baselined
-      // own-process engine veto the restore like
-      // bridgeRunning — the dial's prepare() /
-      // claim must never run against either.
-      final foreignTransportAtEnd = _labForeignTransport(
-        landed,
-        externalOnAtEnd,
-        externalActiveAtEnd,
-      );
-      if (landed.killSwitchHeld) {
-        diagnostics.add(
-          'dpilab',
-          'DPI Lab: your session was not reconnected '
-              'after the real checks: the kill switch '
-              'is holding the tunnel.',
-          ok: false,
-        );
-      } else if (_labEngineBaseline.isNotEmpty ||
-          snapshotPresentAtEnd == true) {
-        diagnostics.add(
-          'dpilab',
-          'DPI Lab: your session was not reconnected '
-              'after the real checks: another engine '
-              'is holding the tunnel.',
-          ok: false,
-        );
-      } else if (foreignTransportAtEnd) {
-        diagnostics.add(
-          'dpilab',
-          'DPI Lab: your session was not reconnected '
-              'after the real checks: another app\'s '
-              'VPN is holding the tunnel.',
-          ok: false,
-        );
+    // Adversarial H1: no orphaned desync proxy — if no
+    // live session owns it, the Lab's proxy stops here.
+    if (_sessionZapretStrategy.isEmpty && !connecting) {
+      try {
+        await ZapretPlatform.stop();
+      } catch (_) {
+        // Cleanup must not wedge the phase close.
       }
-      final foreignSession =
-          _labSampleFailed(landed) ||
-          externalOnAtEnd != false ||
-          externalActiveAtEnd ||
-          (labExternalConnectInFlight?.call() ?? false) ||
-          _labNativeStopAdvanced(landed) ||
-          landed.bridgeRunning ||
-          landed.killSwitchHeld ||
-          snapshotPresentAtEnd != false ||
-          _labEngineBaseline.isNotEmpty ||
-          foreignTransportAtEnd ||
-          (landed.running && landed.sinceMs != _labTestSessionSinceMs);
-      if (!_dpiLabCancelRequested &&
-          !foreignSession &&
-          restoreId.isNotEmpty &&
-          _tunnelGen == _labRealPhaseGen) {
-        final target = _profileById(restoreId);
-        if (target != null) {
-          // Build 2190: the restore dial is sequenced
-          // strictly after the checks and exempt from the
-          // user-connect cancellation (see _labRestoreDial).
-          // LC-1: any user connect/stop before this point
-          // set the cancel latch and vetoed the dial above,
-          // so it can never stop a session the user just
-          // started; a user connect during the dial waits
-          // on the completer and then proceeds (LC-3).
-          // Build 2190 (LC4-3): the pre-dial sample is
-          // read BEFORE the dial flags are set, and every
-          // veto is re-checked immediately before the
-          // dial in the same synchronous block that sets
-          // them — a connect landing in the sample await
-          // (direct page, no shell gate) vetoes the dial
-          // instead of being displaced by it. A user
-          // connect in that window cancels the run and
-          // proceeds on its own; it never waits here.
-          // Build 2190 (LC5-2): a failed pre-dial sample
-          // (seqBeforeDial -1) would disable the
-          // post-dial shade-stop check below for good —
-          // a shade stop during the dial would then
-          // resurrect the session unless the poll ticked
-          // inside the dial first. Retry, then veto the
-          // dial on a still-failed sample, exactly as
-          // begin refuses a failed entry sample.
-          // Round 4: the pre-dial on-state re-read
-          // before the sample, judged in dialVetoed.
-          final externalOnBeforeDial = await _labExternalOn();
-          final snapshotPresentBeforeDial = await _labSnapshotEnginePresent();
-          final beforeDial = await _labStateSample();
-          final seqBeforeDial = beforeDial.xrayUserStopSeq;
-          if (_labSampleFailed(beforeDial)) {
-            diagnostics.add(
-              'dpilab',
-              'DPI Lab: your session was not reconnected '
-                  'after the real checks: the session '
-                  'state could not be read.',
-              ok: false,
-            );
-          }
-          final externalActiveBeforeDial =
-              labExternalEngineActive?.call() ?? false;
-          final dialVetoed =
-              _labSampleFailed(beforeDial) ||
-              _dpiLabCancelRequested ||
-              _labRestoreStopRequested ||
-              _tunnelGen != _labRealPhaseGen ||
-              externalOnBeforeDial != false ||
-              externalActiveBeforeDial ||
-              (labExternalConnectInFlight?.call() ?? false) ||
-              _labNativeStopAdvanced(beforeDial) ||
-              beforeDial.bridgeRunning ||
-              beforeDial.killSwitchHeld ||
-              snapshotPresentBeforeDial != false ||
-              _labEngineBaseline.isNotEmpty ||
-              _labForeignTransport(
-                beforeDial,
-                externalOnBeforeDial,
-                externalActiveBeforeDial,
-              ) ||
-              (beforeDial.running &&
-                  beforeDial.sinceMs != _labTestSessionSinceMs);
-          // Build 2191 (R2191-1 round 5): the
-          // "reconnected" journal below fires only
-          // when the post-dial judgement proves the
-          // restored session still stands — the old
-          // gate read the pre-restore sample, so it
-          // could fire over a session a landing
-          // during the dial had already displaced.
-          var restoreStood = false;
-          if (!dialVetoed) {
-            _labRestoreDial = true;
-            _labRestoreCompleter = Completer<void>();
-            // Build 2190 (LC2-2): the dial's internal
-            // stops carry this origin token; a user stop
-            // during the dial carries none and wins
-            // (below).
-            final restoreToken = Object();
-            _labInternalStopToken = restoreToken;
-            try {
-              select(target, labRestoreDial: true);
-              await connect(
-                labRestoreDial: true,
-                labInternalStopToken: restoreToken,
-              );
-              // Build 2190 (LC2-2): a stop that landed
-              // during the dial (Dart disconnect, direct
-              // page, notification) wins — no resurrection.
-              // Build 2190 (LC5-2): the post-dial sample
-              // is the other half of the same window — a
-              // failed one (-1) can never read as an
-              // advance, so a shade stop during the dial
-              // would resurrect the session unchecked.
-              // Retry; still failed, fail closed toward
-              // the possible stop: cancel and stop the
-              // session this dial just landed (a user
-              // connect during the dial is still waiting
-              // on the completer, so nothing of the
-              // user's is stopped).
-              // Build 2191 (R2191-1 round 5): the dial
-              // was the one await with no native-stop
-              // leg after it — an adopted landing
-              // during it advances the LAB sequence,
-              // which the old post-dial test read and
-              // ignored (only the 2 s poll could rescue,
-              // and a landing in its last interval
-              // escaped). Either order harmed: landing
-              // first, the dial's claim displaced the
-              // landed session and the restored one
-              // stood with no cancel; dial first, the
-              // landing displaced the restored session
-              // and the test still passed. The on-state
-              // re-read (before the sample, as at every
-              // veto, so the sample judges a landing
-              // during the read) and the native-stop
-              // advance now judge here with the same
-              // stop/cancel consequence: a restored
-              // session still running is stopped, a
-              // landed session that displaced it
-              // (afterDial not running) is left standing.
-              final externalOnAfterDial = await _labExternalOn();
-              final snapshotPresentAfterDial =
-                  await _labSnapshotEnginePresent();
-              final afterDial = await _labStateSample();
-              if (_labSampleFailed(afterDial)) {
-                diagnostics.add(
-                  'dpilab',
-                  'DPI Lab: the session state could not '
-                      'be read after reconnecting, so the '
-                      'reconnected session was stopped '
-                      'rather than risk overriding a stop.',
-                  ok: false,
-                );
-              }
-              if (_labRestoreStopRequested ||
-                  _labSampleFailed(afterDial) ||
-                  externalOnAfterDial != false ||
-                  _labForeignTransport(
-                    afterDial,
-                    externalOnAfterDial,
-                    labExternalEngineActive?.call() ?? false,
-                  ) ||
-                  _labNativeStopAdvanced(afterDial) ||
-                  _labSeqAdvanced(afterDial.xrayUserStopSeq, seqBeforeDial) ||
-                  snapshotPresentAfterDial != false ||
-                  afterDial.killSwitchHeld ||
-                  afterDial.paused) {
-                _cancelDpiLabRunForConnect(stopOrigin: true);
-                if (afterDial.running || _labSampleFailed(afterDial)) {
-                  await _stopTunnel();
-                }
-              } else {
-                restoreStood = afterDial.running;
-              }
-            } finally {
-              _labRestoreDial = false;
-              if (identical(_labInternalStopToken, restoreToken)) {
-                _labInternalStopToken = null;
-              }
-              _labRestoreCompleter?.complete();
-              _labRestoreCompleter = null;
-            }
-          }
-          if (restoreStood &&
-              !_dpiLabCancelRequested &&
-              !_labRestoreStopRequested) {
-            diagnostics.add(
-              'dpilab',
-              'DPI Lab: your session (${target.name}) was '
-                  'reconnected after the real checks.',
-              ok: true,
-            );
-          }
-        }
-      }
-    } catch (_) {
-      // Build 2166: a failed restore never wedges teardown.
-    } finally {
-      _labRealCheckActive = false;
-      notifyListeners();
     }
+    _labRealPhaseOpen = false;
+    _labRealCheckActive = false;
+    _labProgressCandidateId = '';
+    _labProgressPhase = '';
+    _labHeldCandidateIds.clear();
+    notifyListeners();
   }
 
-  /// Build 2166: one candidate, one real session, one fetch
-  /// through the VPN network — connects [shaped] (the
-  /// candidate-shaped profile) through the real session
-  /// path exactly as a plain connect does, settles, then
-  /// fetches [dpiLabRealCheckUrl] bound to the VPN network
-  /// (see [XrayPlatform.realPathFetch]). Returns a
-  /// [RealPathOutcome] when the fetch ran; null means the
-  /// check itself could not run — no phase open, the test
-  /// session would not start, no VPN network to bind, or
-  /// the fetch threw — and proves nothing about the
-  /// candidate. The test session always ends through
-  /// [_stopTunnel], the production session-end funnel
-  /// (which also stops the zapret proxy via the session
-  /// bookkeeping [_startZapretForConnect] set).
+  /// Build 2192: one candidate, one throwaway core, one
+  /// full-page fetch by domain over its loopback SOCKS
+  /// (see [XrayPlatform.socksPathFetch]). No TUN opens and
+  /// the user's session — connected or not — is untouched.
+  /// Returns a [RealPathOutcome] when the fetch ran; null
+  /// means the check itself could not run (no phase open,
+  /// run cancelled, throwaway core would not start, zapret
+  /// proxy owned by a live session) and proves nothing
+  /// about the candidate.
   Future<RealPathOutcome?> realPathCheck(Profile shaped) async {
-    if (!_labRealPhaseOpen || _labBorrowDisconnect) return null;
-    // Build 2190 (LC2-2): a stop/connect that already
-    // cancelled the run means no brief session at all.
+    if (!_labRealPhaseOpen || _dpiLabCancelRequested) return null;
+    // Adversarial B2: re-validate before EVERY candidate —
+    // a network switch or foreign VPN landing mid-post-pass
+    // must not grade later candidates on the wrong network
+    // and file them under the run's fingerprint.
+    await _checkLabNativeStopSeq();
     if (_dpiLabCancelRequested) return null;
-    // Build 2190 (LC5-2): a failed check-start sample
-    // (seqAtCheckStart -1) disables this check's prep /
-    // settle / fetch sequence tests, so a shade stop in
-    // those windows would grade as a strategy failure.
-    // Retry, then grade could-not-run (unverified)
-    // before any brief session connects — returned
-    // before the try, so the teardown finally cannot
-    // stop a session this check never started.
-    final checkStart = await _labStateSample();
-    if (_labSampleFailed(checkStart)) {
+    await refreshNetworkFingerprint();
+    if (_dpiLabRunFp.isNotEmpty &&
+        networkFp.isNotEmpty &&
+        networkFp != _dpiLabRunFp) {
       diagnostics.add(
         'dpilab',
-        'The real check could not run: the session '
-            'state could not be read.',
+        'The real check stopped: the network changed '
+            'during the run, so the remaining strategies '
+            'stay unverified.',
         ok: false,
       );
       return null;
     }
-    // Build 2190 (LC6-2): the sampler's retry window is
-    // up to ~600 ms — a user connect landing inside it
-    // set the latch, and a shade stop advanced a
-    // sequence, while this check was still reading.
-    // Re-check both BEFORE the try: _startZapretForConnect
-    // stop-firsts the zap proxy, so proceeding here
-    // would take the proxy from under the user's new
-    // session before the prep latch check caught it.
-    // Returned before the try, so teardown cannot stop
-    // a session this check never started.
-    if (_dpiLabCancelRequested) return null;
-    if (_labNativeStopAdvanced(checkStart)) {
-      _cancelDpiLabRunForConnect(stopOrigin: true);
-      _releaseLabPhaseConnecting();
+    final phaseSample = await _labStateSample();
+    if (_labSampleFailed(phaseSample) ||
+        (phaseSample.vpnTransportUp &&
+            !phaseSample.running &&
+            !phaseSample.bridgeRunning)) {
+      diagnostics.add(
+        'dpilab',
+        'The real check could not run: another app\'s VPN '
+            'is holding the tunnel, so the candidates stay '
+            'unverified.',
+        ok: false,
+      );
       return null;
     }
-    // LC6-2: no test session identified for THIS check
-    // yet — a stale sinceMs/generation from the previous
-    // candidate must never identify (or blind-stop) a
-    // session in this check's teardown.
-    _labTestSessionSinceMs = 0;
-    _labTestSessionGen = -1;
-    final seqAtCheckStart = checkStart.xrayUserStopSeq;
+    var zapStarted = false;
     try {
       if (shaped.zapretStrategy.isNotEmpty) {
+        // The desync proxy is a singleton: a live session
+        // using it owns it, and the Lab must not stop it
+        // from under that session to grade a candidate.
+        if (_sessionZapretStrategy.isNotEmpty) {
+          diagnostics.add(
+            'dpilab',
+            'The real check could not run: the Zapret proxy '
+                'is in use by your session.',
+            ok: false,
+          );
+          return null;
+        }
+        if (connecting) return null;
         try {
-          await _startZapretForConnect(shaped.zapretStrategy);
+          // Adversarial H2 r5: Lab starts the proxy
+          // directly and never writes the session field.
+          await ZapretPlatform.stop();
+          if (_sessionZapretStrategy.isNotEmpty ||
+              connecting ||
+              _dpiLabCancelRequested) {
+            return null;
+          }
+          final started = await ZapretPlatform.start(
+            buildZapretArgs(shaped.zapretStrategy),
+          );
+          if (!started) throw StateError('zapret-start');
+          zapStarted = true;
+          await _awaitSidecarReady(
+            ZapretPlatform.state,
+            'Zapret desync proxy',
+            stop: () async {
+              if (_sessionZapretStrategy.isEmpty && !connecting) {
+                await ZapretPlatform.stop();
+              }
+            },
+          );
         } on StateError {
-          // Build 2166: production treats a zapret start
-          // failure as fatal for the candidate — the
-          // candidate cannot be connected either, so this
-          // is a real failure, not a could-not-run.
-          return const RealPathOutcome.fail();
+          // The candidate cannot be connected either — a
+          // real failure, not a could-not-run.
+          return const RealPathOutcome.fail('zapret');
         }
       }
       final pins = _mergedServerPins(
         await _serverNamePins(shaped),
         await _providerDnsPins(shaped),
       );
-      // Build 2166: the plain path — no underlays, balancer
-      // or sidecar; Lab-eligible profiles are plain Xray
-      // profiles, so the test session is the plain connect's
-      // own argument set.
-      final config = buildTunnelConfig(
-        shaped,
-        settings,
-        serverHostPins: pins,
-        // Build 2183 (Smart Iran wiring): the check borrows
-        // the real session's shape, Iran rules included.
-        smartIranEnabled: (await _loadSmartIranPrefs()).enabled,
-      );
-      // Build 2190 (LC2-2): a stop during prep (zap /
-      // pins / config) cancels before any brief session
-      // connects over it.
       if (_dpiLabCancelRequested) return null;
-      // Build 2190 (LC6-2): through the sampler — a
-      // failed raw prep read acted as "no stop" and
-      // connected the brief session over a shade stop
-      // (the settle test then required !running, which
-      // the test session itself defeats). Still failed
-      // is could-not-judge: cancel, grade unverified,
-      // connect nothing. A latch set during the retry
-      // (user connect) returns without flipping the
-      // cancel to stop-origin.
-      final prepState = await _labStateSample();
-      if (_dpiLabCancelRequested) return null;
-      // Round 4: the shared Lab sequence too — an
-      // adopted Mozilla landing during prep advanced
-      // it, and connecting the brief session now
-      // would claim-displace that user session.
-      if (_labSampleFailed(prepState) ||
-          _labNativeStopAdvanced(prepState) ||
-          _labSeqAdvanced(prepState.xrayUserStopSeq, seqAtCheckStart) ||
-          prepState.paused) {
-        if (_labSampleFailed(prepState)) {
-          diagnostics.add(
-            'dpilab',
-            'The real check could not run: the session '
-                'state could not be read.',
-            ok: false,
-          );
-        }
-        _cancelDpiLabRunForConnect(stopOrigin: true);
-        _releaseLabPhaseConnecting();
-        return null;
+      final String config;
+      try {
+        config = buildTestConfig(shaped, settings, serverHostPins: pins);
+      } catch (_) {
+        return const RealPathOutcome.fail('config');
       }
-      await XrayPlatform.setOn(
+      final r = await XrayPlatform.socksPathFetch(
         config: config,
-        name: shaped.name,
-        socksPort: settings.socksPort,
-        dns: settings.localDns,
-        ipv6: settings.ipv6Route,
-        mtu: settings.tunnelMtu,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
-        killSwitch: settings.killSwitch,
-        underlay: 'none',
-        underlayRegion: '',
-        underlayUpstream: '',
-        underlayProtocols: const [],
-        warpArgs: const [],
-        dnsttArgs: const [],
-        olcrtcArgs: const [],
-        wgWstunnel: false,
-        wstunnelArgs: const [],
-        bridge: settings.v2rayBridge,
-        reuseTun: settings.tunReuseOnReconnect,
-        coreAutoRestart: settings.coreAutoRestart,
+        url: dpiLabRealCheckUrl,
+        minBytes: dpiLabRealCheckMinBytes,
+        timeoutMs: dpiLabRealCheckTimeoutMs,
       );
-      // The service reports itself once the tunnel is really
-      // up (the plain connect's own poll: 40 × 250 ms).
-      for (var i = 0; i < 40; i++) {
-        await Future<void>.delayed(const Duration(milliseconds: 250));
-        state = await XrayPlatform.state();
-        if (state.running) break;
-      }
-      if (!state.running) {
-        // Build 2190 (LC6-2): judge WHY it is not running
-        // through the sampler before grading could-not-
-        // run and letting the next candidate connect — a
-        // shade stop during setOn/the poll, or a sample
-        // that still cannot be read, cancels the run
-        // instead of leaving the next brief session to
-        // connect over the stop. The poll loop's raw
-        // reads above only wait for running; they judge
-        // nothing.
-        final judge = await _labStateSample();
-        if (!_dpiLabCancelRequested &&
-            (_labSampleFailed(judge) ||
-                _labNativeStopAdvanced(judge) ||
-                _labSeqAdvanced(judge.xrayUserStopSeq, seqAtCheckStart) ||
-                judge.paused ||
-                judge.userStopped)) {
-          _cancelDpiLabRunForConnect(stopOrigin: true);
-          _releaseLabPhaseConnecting();
-        }
+      if (_dpiLabCancelRequested) return null;
+      // Adversarial B2 r4: re-validate AFTER the fetch —
+      // a network switch or foreign VPN landing during it
+      // grades on the new network; verdict is unverified.
+      await refreshNetworkFingerprint();
+      final postSample = await _labStateSample();
+      if (networkFp.isEmpty ||
+          networkFp != _dpiLabRunFp ||
+          _labSampleFailed(postSample) ||
+          (postSample.vpnTransportUp &&
+              !postSample.running &&
+              !postSample.bridgeRunning)) {
         diagnostics.add(
           'dpilab',
-          'The real check could not run: the test session '
-              'did not start.'
-              '${state.coreProblem.isEmpty ? '' : ' (${state.coreProblem})'}',
+          'The real check ran across a network change, so '
+              'the candidate stays unverified.',
           ok: false,
         );
         return null;
       }
-      _labTestSessionSinceMs = state.sinceMs;
-      _labTestSessionGen = _tunnelGen;
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-      // Build 2190 (LC2-2): a notification stop during
-      // the settle window cancels the phase — not only
-      // the fetch-failure branch below. The grade is
-      // could-not-run (unverified), never a failure, and
-      // no later candidate connects over the stop.
-      // Build 2190 (LC6-2): through the sampler — a
-      // failed raw settle read (running/seq/paused all
-      // negative) acted as "no stop" and fetched over
-      // it. Still failed is could-not-judge: cancel and
-      // grade unverified, exactly as a seen stop does.
-      final settled = await _labStateSample();
-      if (_dpiLabCancelRequested) return null;
-      // Round 4: a landing during the settle advanced
-      // the shared sequence even while a session
-      // still reads running (the landed Mozilla) —
-      // fetching now could pass through ITS tunnel
-      // and grade the candidate on it.
-      if (_labSampleFailed(settled) ||
-          _labNativeStopAdvanced(settled) ||
-          (!settled.running &&
-              (_labSeqAdvanced(settled.xrayUserStopSeq, seqAtCheckStart) ||
-                  settled.paused ||
-                  settled.userStopped))) {
-        if (_labSampleFailed(settled)) {
-          diagnostics.add(
-            'dpilab',
-            'The real check could not run: the session '
-                'state could not be read.',
-            ok: false,
-          );
-        }
-        _cancelDpiLabRunForConnect(stopOrigin: true);
-        _releaseLabPhaseConnecting();
+      if (r == null || r.error == 'core') {
+        diagnostics.add(
+          'dpilab',
+          'The real check could not run: the test core '
+              'did not start.',
+          ok: false,
+        );
         return null;
       }
-      if (_dpiLabCancelRequested) return null;
-      final r = await XrayPlatform.realPathFetch(
-        url: dpiLabRealCheckUrl,
-        minBytes: dpiLabRealCheckMinBytes,
-        timeoutMs: dpiLabRealCheckTimeoutMs,
-        socksPort: settings.socksPort,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
-        ipv6Route: settings.ipv6Route,
-      );
-      // Build 2191 (R2191-1 round 4): judge the fetch
-      // against a post-fetch sample BEFORE any
-      // verdict — a user connect landing during the
-      // fetch (the adopted fall-through advancing
-      // the shared sequence, displacing the test
-      // session) could let the fetch pass through
-      // the landed tunnel, and the pass below would
-      // grade the candidate on the user's session.
-      // Advanced or unreadable: cancel, grade
-      // could-not-run, verdict drops. The failure
-      // branch below judges this same sample.
-      final after = await _labStateSample();
-      if (_dpiLabCancelRequested) return null;
-      if (_labSampleFailed(after) || _labNativeStopAdvanced(after)) {
-        if (_labSampleFailed(after)) {
-          diagnostics.add(
-            'dpilab',
-            'The real check could not run: the session '
-                'state could not be read.',
-            ok: false,
-          );
-        }
-        _cancelDpiLabRunForConnect(stopOrigin: true);
-        _releaseLabPhaseConnecting();
-        return null;
-      }
-      if (r == null) return null;
-      if (r.error == 'no-vpn') return null;
       if (!r.ok) {
-        // Build 2190 (LC-4): the test session was stopped
-        // from outside mid-fetch — the notification's
-        // Disconnect/Pause (the native stop marks
-        // userStopped/paused; the Lab's own teardown has
-        // not run yet, so this cannot be it). That is a
-        // stop, not a strategy failure: cancel the run and
-        // grade the check could-not-run (unverified).
-        // Build 2190 (LC6-2): through the sampler — a
-        // failed raw read here graded the stop as a
-        // strategy failure (realFailed, recorded). Still
-        // failed cannot rule the stop out, so it grades
-        // could-not-run and cancels, never a failure.
-        // (The post-fetch sample above already judged
-        // failed/advanced; this leg is the Xray
-        // session's own stop marks.)
-        if (!after.running &&
-            (after.userStopped ||
-                after.paused ||
-                _labSeqAdvanced(after.xrayUserStopSeq, seqAtCheckStart))) {
-          _cancelDpiLabRunForConnect(stopOrigin: true);
-          _releaseLabPhaseConnecting();
-          return null;
-        }
-        // Build 2189: name the failure stage in the journal
-        // (dns/connect/tls/http-N/short-body/timeout) —
-        // the blanket fail hid the poisoned-DNS root cause
-        // for three builds.
         diagnostics.add(
           'dpilab',
           'The real check fetch failed at the ${r.error} '
               'stage (${r.bytes} bytes, status ${r.status}).',
           ok: false,
         );
-        return const RealPathOutcome.fail();
+        return RealPathOutcome.fail(r.error);
       }
       return RealPathOutcome.pass(r.ms);
     } catch (_) {
-      // Build 2166: any other throw means the check could
-      // not run — never fabricate a verdict from it.
+      // Any other throw means the check could not run —
+      // never fabricate a verdict from it.
       return null;
     } finally {
-      // Build 2190: a user connect cancelled the run and
-      // owns the tunnel now — the check's teardown must
-      // not stop the user's new session. Without a
-      // cancel, the test session always ends here.
-      // LC2-2: a cancel by STOP ends the Lab's own test
-      // session (identified by sinceMs, so a replacement
-      // session is never stopped) instead of leaving it
-      // up over the user's stop.
-      if (!_dpiLabCancelRequested) {
-        await _stopTunnel();
-      } else if (_labCancelWasStop && _labTestSessionSinceMs != 0) {
-        // Build 2190 (LC6-2): through the sampler — a
-        // failed raw teardown read (running false) left
-        // the Lab's test session up over the user's
-        // stop, and endRealPathPhase stops nothing
-        // either. Still failed cannot identify the
-        // session by sinceMs, so it stops the tunnel
-        // only while the generation is the one the test
-        // session was identified under: any Dart connect
-        // or disconnect since bumps it, and a user
-        // session landed after the stop is never stopped
-        // blind.
-        final now = await _labStateSample();
-        if ((now.running && now.sinceMs == _labTestSessionSinceMs) ||
-            (_labSampleFailed(now) && _tunnelGen == _labTestSessionGen)) {
-          await _stopTunnel();
+      // Adversarial H1: release even on cancel — only a
+      // live session re-stamping the strategy owns it now.
+      if (zapStarted && _sessionZapretStrategy.isEmpty && !connecting) {
+        try {
+          await ZapretPlatform.stop();
+        } catch (_) {
+          // A release failure must not lose the verdict.
         }
       }
     }
@@ -14327,6 +13587,9 @@ class XrayController extends ChangeNotifier {
       return const [];
     }
     _dpiLabRunning = true;
+    _labProgressCandidateId = '';
+    _labProgressPhase = '';
+    _labHeldCandidateIds.clear();
     // Build 2191 (SA-1): arm the run-owned marker
     // heartbeat NOW, synchronously and unconditionally
     // — no session-state precondition. A disconnected
@@ -14345,8 +13608,6 @@ class XrayController extends ChangeNotifier {
     // end). The effective cancellation is the owner's
     // stop OR a user connect cancelling the run.
     _dpiLabCancelRequested = false;
-    _labCancelWasStop = false;
-    _labRestoreStopRequested = false;
     _labRealPhaseRefused = false;
     // Build 2190 (LC4-2): no snapshot yet — reset before
     // the snapshot await so a poll in that window can
@@ -14367,8 +13628,6 @@ class XrayController extends ChangeNotifier {
     _labExternalStatesAtRunStart = const {};
     _labKillSwitchHeldAtRunStart = false;
     _labEngineBaseline.clear();
-    _labTestSessionSinceMs = 0;
-    _labTestSessionGen = -1;
     _labReconnectDeferJournaled = false;
     try {
       // Build 2191 (R2191-4 + R2191-1 round 9): the
@@ -14906,6 +14165,21 @@ class XrayController extends ChangeNotifier {
       _labEngineBaseline.clear();
       _labExternalStatesAtRunStart = const {};
       _dpiLabRunning = false;
+      // Adversarial M6: phase flags never stick past the
+      // run, whatever threw.
+      _labRealPhaseOpen = false;
+      _labRealCheckActive = false;
+      _labProgressCandidateId = '';
+      _labProgressPhase = '';
+      _labHeldCandidateIds.clear();
+      // Adversarial H1 r4: a sweep-cancel never opens the
+      // real phase — reap the Lab's desync proxy here
+      // unless a session owns it or is connecting.
+      if (_sessionZapretStrategy.isEmpty && !connecting) {
+        try {
+          await ZapretPlatform.stop();
+        } catch (_) {}
+      }
       await AndroidCore.setDpiLabRunning(false);
     }
   }
@@ -15037,7 +14311,7 @@ class XrayController extends ChangeNotifier {
           switch (r.verdict) {
             DpiLabVerdict.works =>
               '${r.candidate.label}: confirmed — the real '
-                  'check loaded YouTube through the tunnel in '
+                  'check loaded YouTube through the strategy in '
                   '${r.realMs} ms (quick test ${r.ms} ms, probes '
                   '${r.p0} / ${r.p1} / ${r.p2} ms).',
             // Build 2166: the real check ran and YouTube did
@@ -15047,7 +14321,9 @@ class XrayController extends ChangeNotifier {
               '${r.candidate.label}: FAILED the real check — '
                   'it answered the quick test (${r.ms} ms) and '
                   'held, but YouTube did not load through the '
-                  'tunnel. Not a win.',
+                  'strategy (failed at the '
+                  '${r.realError.isEmpty ? 'fetch' : r.realError} '
+                  'stage). Not a win.',
             // Build 2166: the real check could not run, so
             // the pre-filter pass proves nothing on its own.
             DpiLabVerdict.unverified =>
@@ -15077,6 +14353,11 @@ class XrayController extends ChangeNotifier {
             DpiLabVerdict.unconfirmed => null,
           },
         );
+        _labHeldCandidateIds.remove(r.candidate.id);
+        if (_labProgressCandidateId == r.candidate.id) {
+          _labProgressPhase = '';
+        }
+        notifyListeners();
         onResult?.call(r);
       },
       // Build 2127 (H1): a zap candidate's probe config
@@ -15087,6 +14368,18 @@ class XrayController extends ChangeNotifier {
       // blocked (the runner's prepare contract), never a
       // false measurement against a dead port.
       prepareCandidate: (candidateId) async {
+        // Build 2192: the desync proxy is a singleton — a
+        // live session using it owns it; a zap candidate
+        // must not restart it under that session.
+        if (_sessionZapretStrategy.isNotEmpty) {
+          diagnostics.add(
+            'dpilab',
+            'Zapret candidates could not be tested: the '
+                'Zapret proxy is in use by your session.',
+            ok: false,
+          );
+          return false;
+        }
         try {
           final started = await ZapretPlatform.start(
             buildZapretArgs(candidateId),
@@ -15095,7 +14388,13 @@ class XrayController extends ChangeNotifier {
           await _awaitSidecarReady(
             ZapretPlatform.state,
             'Zapret desync proxy',
-            stop: ZapretPlatform.stop,
+            // Adversarial H2: stop only while no live
+            // session owns the proxy at stop time.
+            stop: () async {
+              if (_sessionZapretStrategy.isEmpty) {
+                await ZapretPlatform.stop();
+              }
+            },
             isCancelled: isCancelled,
           );
           return true;
@@ -15110,9 +14409,12 @@ class XrayController extends ChangeNotifier {
         // running, a ByeDPI hop strategy adopted) may have
         // restarted the proxy under its own session —
         // stopping it here would kill that session's hop.
+        // Adversarial H1: a pre-existing non-zap session
+        // running throughout must not orphan the proxy —
+        // only cancel/connecting/session-ownership stand
+        // the release down.
         if (_dpiLabCancelRequested ||
             connecting ||
-            state.running ||
             _sessionZapretStrategy.isNotEmpty) {
           return;
         }
@@ -15132,6 +14434,14 @@ class XrayController extends ChangeNotifier {
       },
       realCheck: (candidate, shaped) => realPathCheck(shaped),
       isCancelled: isCancelled,
+      // Build 2192: live progress for the page (Testing /
+      // Waiting / Real check), notified immediately.
+      onProgress: (candidateId, phase) {
+        _labProgressCandidateId = candidateId;
+        _labProgressPhase = phase;
+        if (phase == 'held') _labHeldCandidateIds.add(candidateId);
+        notifyListeners();
+      },
     );
     // Build 2190: the returned list matches the funnel —
     // a verdict dropped after a user-connect cancellation
@@ -15241,8 +14551,12 @@ class XrayController extends ChangeNotifier {
         ? dpiLabSweepExcluded.add(candidateId)
         : dpiLabSweepExcluded.remove(candidateId);
     if (!changed) return;
-    await _save();
+    // Build 2192: repaint NOW, persist after — the tick
+    // waited on the whole-store save before notifying, so
+    // on device the tap looked dead and a second tap hit
+    // the stale closure.
     notifyListeners();
+    await _save();
   }
 
   /// Ticks every candidate for the sweep (build 2168): the
@@ -15251,8 +14565,8 @@ class XrayController extends ChangeNotifier {
   Future<void> selectAllDpiLabCandidates() async {
     if (dpiLabSweepExcluded.isEmpty) return;
     dpiLabSweepExcluded = {};
-    await _save();
     notifyListeners();
+    await _save();
   }
 
   /// Unticks every candidate the Lab offers for [p] (build
@@ -15271,8 +14585,8 @@ class XrayController extends ChangeNotifier {
     if (all.isEmpty) return;
     if (dpiLabSweepExcluded.containsAll(all)) return;
     dpiLabSweepExcluded = {...dpiLabSweepExcluded, ...all};
-    await _save();
     notifyListeners();
+    await _save();
   }
 
   /// Remembers a Lab result as this network's strategy (the
@@ -15298,13 +14612,19 @@ class XrayController extends ChangeNotifier {
     Profile p,
     DpiLabResult result, {
     bool manual = false,
+    // Build 2192: explicit filing provenance. A saved row
+    // files under the network IT was measured on with ITS
+    // measured time — never today's network, never a stale
+    // run fingerprint from an earlier run, never restamped
+    // as verified now.
+    String? measuredNetworkFp,
+    int? measuredMs,
   }) async {
     if (!settings.dpiLabEnabled) return '';
     if (!dpiLabCanRemember(result, manual: manual)) return '';
-    // File the win under the network the RUN measured (see
-    // runDpiLab), not whatever network the phone is on by
-    // the time the user taps Remember.
-    final fp = _dpiLabRunFp.isNotEmpty ? _dpiLabRunFp : networkFp;
+    final fp = (measuredNetworkFp != null && measuredNetworkFp.isNotEmpty)
+        ? measuredNetworkFp
+        : (_dpiLabRunFp.isNotEmpty ? _dpiLabRunFp : networkFp);
     if (fp.isEmpty) return '';
     dpiLabMemory.record(
       fp,
@@ -15318,7 +14638,7 @@ class XrayController extends ChangeNotifier {
         // grade keeps its quick-test ms.
         ms: result.realMs >= 0 ? result.realMs : result.ms,
         exitCountry: result.exitCountry,
-        verifiedMs: DateTime.now().millisecondsSinceEpoch,
+        verifiedMs: measuredMs ?? DateTime.now().millisecondsSinceEpoch,
         // Build 2167 (WS3): file the win under the class of
         // the profile it was earned on — application is
         // gated on this key (see dpiLabWinAppliesTo).
@@ -15349,23 +14669,23 @@ class XrayController extends ChangeNotifier {
         ok: true,
       );
     }
-    await _save();
     notifyListeners();
+    await _save();
     return fp;
   }
 
   /// Forgets one network's Lab win (the Lab page's control).
   Future<void> forgetDpiLabWin(String networkFpKey) async {
     dpiLabMemory.forget(networkFpKey);
-    await _save();
     notifyListeners();
+    await _save();
   }
 
   /// Forgets every network's Lab win (the Lab page's control).
   Future<void> clearDpiLabMemory() async {
     dpiLabMemory.clear();
-    await _save();
     notifyListeners();
+    await _save();
   }
 
   /// Drops stale Lab wins and persists the drop (build 2107,
@@ -15393,6 +14713,12 @@ class XrayController extends ChangeNotifier {
   /// only while the Lab master toggle is on, like every
   /// Lab consult path.
   Future<String> refreshDpiStrategies() async {
+    // Adversarial H3 r4: never replace the registry
+    // mid-run — held candidates resolve against it.
+    if (_dpiLabRunning) {
+      return 'Strategy updates wait until the Lab run '
+          'finishes.';
+    }
     try {
       // Build 2125 (audit A25-55): with a session up, the
       // feed is fetched through it (the updater's 2098
@@ -15434,6 +14760,10 @@ class XrayController extends ChangeNotifier {
         return 'The feed carried no usable strategies — '
             'your ${dpiRemoteStrategies.length} installed '
             'ones were kept.';
+      }
+      if (_dpiLabRunning) {
+        return 'Strategy updates wait until the Lab run '
+            'finishes.';
       }
       dpiRemoteStrategies = installDpiRemoteStrategies(parsed);
       dpiRemoteUpdatedMs = DateTime.now().millisecondsSinceEpoch;
@@ -16308,8 +15638,10 @@ class XrayController extends ChangeNotifier {
   /// label — the connect throws StateError('zapret-start')
   /// and the shell shows the plain line instead.
   Future<void> _startZapretForConnect(String strategy) async {
-    // A previous attempt's proxy (an earlier fallback-walk
-    // member, a failed start) never carries into this one.
+    // Adversarial H2 r5: claim ownership synchronously,
+    // before any await — Lab guards see the session owns
+    // the proxy throughout the start window.
+    _sessionZapretStrategy = strategy;
     await ZapretPlatform.stop();
     final started = await ZapretPlatform.start(buildZapretArgs(strategy));
     if (!started) {
@@ -16326,14 +15658,18 @@ class XrayController extends ChangeNotifier {
       await _awaitSidecarReady(
         ZapretPlatform.state,
         'Zapret desync proxy',
-        // The funnel stops the proxy on its own failure
-        // exits (build 2149, A43-06); the stop in the
-        // catch below is the same call, kept harmless.
-        stop: ZapretPlatform.stop,
+        // Adversarial H2: ownership-checked stop.
+        stop: () async {
+          if (_sessionZapretStrategy.isEmpty) {
+            await ZapretPlatform.stop();
+          }
+        },
       );
     } catch (e) {
       diagnostics.add('zapret', '$e', ok: false);
-      await ZapretPlatform.stop();
+      if (_sessionZapretStrategy.isEmpty) {
+        await ZapretPlatform.stop();
+      }
       throw StateError('zapret-start');
     }
     _sessionZapretStrategy = strategy;
@@ -16483,9 +15819,15 @@ class XrayController extends ChangeNotifier {
   /// carried is held for the accounting poll (see
   /// [_holdStatsDelta]) under the id the poll itself
   /// would use.
-  Future<bool> _proofSawDownlink() async {
+  Future<bool> _proofSawDownlink() async => await _proofDownlinkDelta() > 0;
+
+  /// Build 2192: the downlink delta itself (see
+  /// [_proofSawDownlink] for the accounting hold) — the
+  /// counter-evidence proof keys on a real volume of
+  /// returning bytes, not any byte at all.
+  Future<int> _proofDownlinkDelta() async {
     final delta = await XrayPlatform.trafficStats(statsApiPort(settings));
-    if (delta == null) return false;
+    if (delta == null) return 0;
     final up = delta['up'] ?? 0;
     final down = delta['down'] ?? 0;
     if (up > 0 || down > 0) {
@@ -16497,7 +15839,7 @@ class XrayController extends ChangeNotifier {
         down,
       );
     }
-    return down > 0;
+    return down;
   }
 
   /// Build 2167 (WS1, scan finding A-H1): ONE bridge-
@@ -16526,13 +15868,70 @@ class XrayController extends ChangeNotifier {
       minBytes: proofBridgeFetchMinBytes,
       timeoutMs: proofBridgeFetchTimeoutMs,
       socksPort: settings.socksPort,
-      socksUser: _lanUser,
-      socksPass: _lanPass,
+      socksUser: _socksUser,
+      socksPass: _socksPass,
       ipv6Route: settings.ipv6Route,
     );
     checkAlive();
     _lastProofFetchError = (r == null || r.ok) ? '' : r.error;
-    return bridgeFetchProves(r);
+    if (bridgeFetchProves(r)) return true;
+    // Build 2192: counter-evidence fallback. On the owner's
+    // device the bridge fetch still fails (16:05 proof event
+    // on 2191) while real apps browse through the same
+    // session — the bound-socket crossing is the fragile
+    // step, not the tunnel. The fallback still demands two
+    // independent proofs: (1) the live core itself fetches
+    // the proof page through its SOCKS inbound, and (2) at
+    // least 32 KiB of REAL downlink moved through the core
+    // counters across the proof window — far more than the
+    // proof fetch's own trace body, so only genuine user
+    // traffic crossing the TUN can supply it. A dead core,
+    // a dead server, or a bridge that carries nothing all
+    // still fail: (1) needs the core+server, (2) needs the
+    // bridge to have carried real bytes back.
+    // Adversarial B1: LAN-share clients' downlink rides
+    // the same counters without touching the TUN — the
+    // fallback is disabled while sharing is on. The
+    // baseline delta is DISCARDED (it predates the proof
+    // window); only bytes returning during the core fetch
+    // itself count, and the core must load a real page
+    // (YouTube, 32 KiB), not a 32-byte trace.
+    // Adopted sessions never stamped LAN state in this
+    // process — fallback disabled for them (r5 B1).
+    if (!_sessionLanStamped || _sessionLanShare || settings.lanShareEnabled) {
+      return false;
+    }
+    await _proofDownlinkDelta();
+    checkAlive();
+    final core = await XrayPlatform.liveSocksFetch(
+      socksPort: settings.socksPort,
+      url: dpiLabRealCheckUrl,
+      minBytes: dpiLabRealCheckMinBytes,
+      timeoutMs: 8000,
+      socksUser: _socksUser,
+      socksPass: _socksPass,
+    );
+    checkAlive();
+    if (core == null || !core.ok) return false;
+    final after = await _proofDownlinkDelta();
+    checkAlive();
+    // The fetch's own bytes ride the same counters, so
+    // the threshold must exceed them by a real-traffic
+    // margin — otherwise the fallback satisfies itself.
+    if (after >= core.bytes + 65536) {
+      diagnostics.add(
+        'connect',
+        'Session proof: the bridge fetch failed at the '
+            '${_lastProofFetchError.isEmpty ? 'fetch' : _lastProofFetchError} '
+            'stage, but the core fetched the proof page and '
+            '$after bytes of real traffic returned '
+            'through the tunnel — the session carries.',
+        ok: true,
+      );
+      _lastProofFetchError = '';
+      return true;
+    }
+    return false;
   }
 
   /// Build 2183 (W-CLOCKLEAK): one cancellable delay owned
@@ -16604,8 +16003,8 @@ class XrayController extends ChangeNotifier {
       if (!state.running) return false;
       final ms = await XrayPlatform.tunnelCheck(
         settings.socksPort,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
       );
       checkAlive();
       if (ms < 0) return false;
@@ -16643,8 +16042,8 @@ class XrayController extends ChangeNotifier {
     if (!state.running) return false;
     final ms = await XrayPlatform.tunnelCheck(
       settings.socksPort,
-      socksUser: _lanUser,
-      socksPass: _lanPass,
+      socksUser: _socksUser,
+      socksPass: _socksPass,
     );
     checkAlive();
     if (ms >= 0 && await _bridgeProofPass(checkAlive)) return true;
@@ -17321,6 +16720,12 @@ class XrayController extends ChangeNotifier {
       if (dialProfile.zapretStrategy.isNotEmpty) {
         await _startZapretForConnect(dialProfile.zapretStrategy);
         checkAlive();
+      } else if (_sessionZapretStrategy.isEmpty) {
+        // Adversarial H1 r5: reap a Lab proxy orphaned by
+        // the connecting stand-down before this session.
+        try {
+          await ZapretPlatform.stop();
+        } catch (_) {}
       }
       // Build 2125 (A25-22): the geo files must exist
       // before the core starts on this config — load()
@@ -17623,6 +17028,8 @@ class XrayController extends ChangeNotifier {
           diagnostics.add('connect', '${p.name}: $famNote', ok: false);
         }
       }
+      _sessionLanShare = settings.lanShareEnabled;
+      _sessionLanStamped = true;
       await XrayPlatform.setOn(
         config: config,
         name: p.name,
@@ -17633,8 +17040,8 @@ class XrayController extends ChangeNotifier {
         // MTU wins while Auto MTU is on; otherwise the stored
         // manual value, untouched.
         mtu: _sessionMtuOverride > 0 ? _sessionMtuOverride : settings.tunnelMtu,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
         killSwitch: settings.killSwitch,
         // Build 2161: the overlay session also passes 'warp'
         // — the service spawns + supervises the warp core
@@ -17984,7 +17391,6 @@ class XrayController extends ChangeNotifier {
         _dpiLabRunning && _labRestoreDial && !labInternalStop;
     if (_dpiLabRunning && !labInternalStop && !labAutomatic) {
       _cancelDpiLabRunForConnect(stopOrigin: true);
-      if (_labRestoreDial) _labRestoreStopRequested = true;
       _releaseLabPhaseConnecting();
     }
     // A manual disconnect ends the auto-reconnect episode too
@@ -18080,6 +17486,7 @@ class XrayController extends ChangeNotifier {
   }
 
   Future<void> _stopTunnel() async {
+    _sessionLanStamped = false;
     // Build 2183 (W-CLOCKLEAK): the session is ending, so
     // any adoption-proof wait in flight ends with it — the
     // wait belongs to the ending session, and its
@@ -18896,8 +18303,8 @@ class XrayController extends ChangeNotifier {
             await XrayPlatform.dnsPingViaPort(
               settings.socksPort,
               probed,
-              socksUser: _lanUser,
-              socksPass: _lanPass,
+              socksUser: _socksUser,
+              socksPass: _socksPass,
               timeoutMs: timeoutMs,
             ),
           );
@@ -18948,8 +18355,8 @@ class XrayController extends ChangeNotifier {
       return XrayPlatform.dnsPingViaPort(
         settings.socksPort,
         servers,
-        socksUser: _lanUser,
-        socksPass: _lanPass,
+        socksUser: _socksUser,
+        socksPass: _socksPass,
       );
     }
     return XrayPlatform.dnsPingDirect(servers);
@@ -19080,8 +18487,8 @@ class XrayController extends ChangeNotifier {
             host: host,
             path: '/',
             acceptAnyStatus: true,
-            user: _lanUser,
-            pass: _lanPass,
+            user: _socksUser,
+            pass: _socksPass,
           );
       for (final host in liveTunnelProbeHosts) {
         if (!state.running || state.sinceMs != sinceMs) break;

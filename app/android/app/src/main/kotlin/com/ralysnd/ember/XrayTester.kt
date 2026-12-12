@@ -1898,9 +1898,27 @@ object XrayTester {
         val cm = context.getSystemService(
             Context.CONNECTIVITY_SERVICE,
         ) as? ConnectivityManager
-        val network = cm?.allNetworks?.firstOrNull { candidate ->
-            cm?.getNetworkCapabilities(candidate)
+        // Build 2192: bind OUR VPN network, not the first
+        // VPN-transport network listed — during rapid session
+        // cycling a stale/blackhole/foreign TUN can precede
+        // ours, and binding it fails every fetch while the
+        // session is healthy. Owner UID is API 31+; older
+        // releases keep the first-VPN behaviour.
+        val vpnNetworks = cm?.allNetworks?.filter { candidate ->
+            cm.getNetworkCapabilities(candidate)
                 ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+        } ?: emptyList()
+        // Adversarial B1: on API 31+ a foreign VPN must
+        // never be bound as our bridge — no own-UID network
+        // means no-vpn, not first-VPN. Pre-31 keeps the
+        // first-VPN behaviour (ownerUid unavailable).
+        val network = if (android.os.Build.VERSION.SDK_INT >= 31) {
+            vpnNetworks.firstOrNull { candidate ->
+                cm?.getNetworkCapabilities(candidate)?.ownerUid ==
+                    android.os.Process.myUid()
+            }
+        } else {
+            vpnNetworks.firstOrNull()
         } ?: return fail("no-vpn")
         var target = try {
             URL(url)
@@ -1926,10 +1944,23 @@ object XrayTester {
             // first, IPv6 literals appended as fallback when
             // the IPv6 route is on (build 2190, S-1). Auth is
             // clear-after-probe like tunnelCheck/exitInfo.
+            // Build 2192: resolution gets at most half the
+            // budget — a stalled DoH endpoint must not starve
+            // the fetch it exists to enable (the A phase was
+            // uncapped; only AAAA had a reserve).
+            // Per-hop (adversarial H4): a redirect hop gets
+            // half of what REMAINS, not an absolute deadline
+            // from the first hop.
+            val resolveDeadline =
+                SystemClock.elapsedRealtime() + remaining() / 2
             val addresses = try {
                 setSocksAuth(socksUser, socksPass, socksPort)
                 resolveViaCoreDoh(host, socksPort, ipv6Route) {
-                    remaining()
+                    minOf(
+                        remaining(),
+                        (resolveDeadline -
+                            SystemClock.elapsedRealtime()).toInt(),
+                    )
                 }
             } finally {
                 setSocksAuth("", "", socksPort)
@@ -1945,13 +1976,41 @@ object XrayTester {
                     val socket = Socket()
                     plain = socket
                     network.bindSocket(socket)
+                    // Build 2192: one blackholed address must
+                    // not eat the whole budget when others
+                    // remain to try.
+                    val connectCap = if (addresses.size > 1) {
+                        minOf(4000, remaining() / 2).coerceAtLeast(1)
+                    } else {
+                        remaining().coerceAtLeast(1)
+                    }
                     socket.connect(
                         InetSocketAddress(
                             java.net.InetAddress.getByName(address),
                             port,
                         ),
-                        remaining().coerceAtLeast(1),
+                        connectCap,
                     )
+                    // Adversarial H4: TLS handshake + reads on
+                    // this address are capped too when sibling
+                    // addresses remain — an accept-then-stall
+                    // address must not eat the whole budget.
+                    // One per-address deadline for handshake
+                    // and reads (adversarial H4 r4: the cap
+                    // was overwritten by remaining() below).
+                    val addressCapMs = if (addresses.size > 1) {
+                        minOf(6000, remaining() / 2).coerceAtLeast(1)
+                    } else {
+                        remaining().coerceAtLeast(1)
+                    }
+                    val addressDeadline =
+                        SystemClock.elapsedRealtime() + addressCapMs
+                    fun addressRemaining(): Int = minOf(
+                        remaining(),
+                        (addressDeadline -
+                            SystemClock.elapsedRealtime()).toInt(),
+                    )
+                    socket.soTimeout = addressCapMs
                     val factory =
                         javax.net.ssl.SSLSocketFactory.getDefault()
                             as javax.net.ssl.SSLSocketFactory
@@ -1982,8 +2041,8 @@ object XrayTester {
                     }
                     params.endpointIdentificationAlgorithm = "HTTPS"
                     ssl.sslParameters = params
-                    ssl.soTimeout = remaining().coerceAtLeast(1)
-                    val handshakeWatchdog = armWatchdog(remaining()) {
+                    ssl.soTimeout = addressRemaining().coerceAtLeast(1)
+                    val handshakeWatchdog = armWatchdog(addressRemaining()) {
                         socket.close()
                     }
                     try {
@@ -2039,10 +2098,16 @@ object XrayTester {
                     var head = ""
                     var headDone = false
                     while (true) {
-                        if (remaining() <= 0) {
+                        if (addressRemaining() <= 0) {
+                            if (addresses.size > 1 &&
+                                remaining() > 0) {
+                                lastError = "timeout"
+                                break
+                            }
                             return fail("timeout", total, status)
                         }
-                        ssl.soTimeout = remaining().coerceAtLeast(1)
+                        ssl.soTimeout =
+                            addressRemaining().coerceAtLeast(1)
                         val read = input.read(buffer)
                         if (read == -1) break
                         total += read
@@ -2157,6 +2222,157 @@ object XrayTester {
     }
 
     /**
+     * Build 2192: one full-page HTTPS fetch through a
+     * THROWAWAY core instance of [configJson], by domain over
+     * its loopback SOCKS — the DPI Lab real check. The
+     * candidate's shaping lives in the outbound, which this
+     * exercises exactly; no TUN opens, no session is borrowed
+     * or disturbed (the 2166-2191 TUN-borrowing form read as
+     * Ember connecting itself mid-test and failed every
+     * candidate through one systemic bound-socket fetch).
+     * Pass = HTTP 200 and at least [minBytes] read within
+     * [timeoutMs]; redirects followed by HttpURLConnection
+     * (same-protocol only, so an http downgrade surfaces as
+     * http-3xx, never a pass). Error words name the stage:
+     * core (throwaway core would not start — could-not-run),
+     * dns/connect/tls/http-N/short-body/timeout.
+     */
+    fun socksPathFetch(
+        context: Context,
+        configJson: String,
+        url: String,
+        minBytes: Int,
+        timeoutMs: Int,
+    ): Map<String, Any> {
+        val port = takeFreePort()
+        if (port < 0) {
+            return mapOf(
+                "ok" to 0, "ms" to -1, "bytes" to 0,
+                "status" to -1, "error" to "core",
+            )
+        }
+        val config = configJson.replace("\"port\": 0", "\"port\": $port")
+            .replace("\"port\":0", "\"port\":$port")
+        val instance = startInstance(context, config, port)
+            ?: return mapOf(
+                "ok" to 0, "ms" to -1, "bytes" to 0,
+                "status" to -1, "error" to "core",
+            )
+        try {
+            setSocksAuth("", "", port)
+            return fetchViaSocks(port, url, minBytes, timeoutMs)
+        } finally {
+            try {
+                kill(instance.proc)
+            } finally {
+                deleteQuietly(instance.configFile)
+            }
+        }
+    }
+
+    /**
+     * Build 2192: the same full fetch through the LIVE
+     * tunnel's SOCKS inbound — the session proof's core
+     * evidence beside the bridge fetch. Auth is
+     * clear-after-probe like tunnelCheck/exitInfo.
+     */
+    fun liveSocksFetch(
+        port: Int,
+        url: String,
+        minBytes: Int,
+        timeoutMs: Int,
+        user: String = "",
+        pass: String = "",
+    ): Map<String, Any> {
+        try {
+            setSocksAuth(user, pass, port)
+            return fetchViaSocks(port, url, minBytes, timeoutMs)
+        } finally {
+            setSocksAuth("", "", port)
+        }
+    }
+
+    /** Shared SOCKS fetch body for [socksPathFetch] and
+     * [liveSocksFetch]. Deadline- and size-bounded; the
+     * watchdog disconnects a dripping exit at the deadline. */
+    private fun fetchViaSocks(
+        port: Int,
+        url: String,
+        minBytes: Int,
+        timeoutMs: Int,
+    ): Map<String, Any> {
+        val start = SystemClock.elapsedRealtime()
+        fun remaining(): Int =
+            (timeoutMs - (SystemClock.elapsedRealtime() - start)).toInt()
+        fun fail(error: String, bytes: Int = 0, status: Int = -1) = mapOf(
+            "ok" to 0,
+            "ms" to -1,
+            "bytes" to bytes,
+            "status" to status,
+            "error" to error,
+        )
+        var conn: HttpURLConnection? = null
+        return try {
+            val c = openViaSocks(URL(url), port)
+            conn = c
+            c.connectTimeout = remaining().coerceAtLeast(1)
+            c.readTimeout = remaining().coerceAtLeast(1)
+            c.instanceFollowRedirects = true
+            c.setRequestProperty(
+                "User-Agent",
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
+                    "AppleWebKit/537.36 (KHTML, like Gecko) " +
+                    "Chrome/131.0.0.0 Safari/537.36",
+            )
+            c.setRequestProperty("Accept", "text/html")
+            val watchdog = armWatchdog(remaining()) { c.disconnect() }
+            val status = try {
+                c.responseCode
+            } finally {
+                watchdog.cancel(false)
+            }
+            if (status != 200) return fail("http-$status", 0, status)
+            val input = c.inputStream
+            val buffer = ByteArray(8192)
+            var total = 0
+            while (total < minBytes) {
+                if (remaining() <= 0) return fail("timeout", total, status)
+                c.readTimeout = remaining().coerceAtLeast(1)
+                val read = input.read(buffer)
+                if (read == -1) break
+                total += read
+            }
+            if (total >= minBytes) {
+                mapOf(
+                    "ok" to 1,
+                    "ms" to (SystemClock.elapsedRealtime() - start).toInt(),
+                    "bytes" to total,
+                    "status" to status,
+                    "error" to "",
+                )
+            } else {
+                fail("short-body", total, status)
+            }
+        } catch (e: java.net.SocketTimeoutException) {
+            fail("timeout")
+        } catch (e: javax.net.ssl.SSLException) {
+            fail("tls")
+        } catch (e: java.net.UnknownHostException) {
+            fail("dns")
+        } catch (e: Exception) {
+            fail(
+                if (remaining() <= 0) "timeout" else "connect",
+            )
+        } finally {
+            try {
+                conn?.disconnect()
+            } catch (e: Exception) {
+                // Already gone.
+            }
+        }
+    }
+
+    /**
      * Build 2189: resolve [host] to IP literals through
      * the live core — a DoH JSON query over the loopback
      * SOCKS (the SOCKS handshake carries the DoH hostname,
@@ -2254,22 +2470,32 @@ object XrayTester {
                 "https://dns.google/resolve",
             )) {
                 if (remainingMs() <= 0) return out
+                // Build 2192: each endpoint is capped at 3 s
+                // so a stalled first endpoint actually reaches
+                // the fallback instead of consuming the whole
+                // resolution budget.
+                val attemptStart = SystemClock.elapsedRealtime()
+                fun attemptRemaining(): Int = minOf(
+                    remainingMs(),
+                    (3000 - (SystemClock.elapsedRealtime() -
+                        attemptStart)).toInt(),
+                )
                 try {
                     val conn = openViaSocks(
                         URL("$endpoint?name=$host&$query"),
                         socksPort,
                     )
                     conn.connectTimeout =
-                        remainingMs().coerceAtLeast(1)
-                    conn.readTimeout = remainingMs().coerceAtLeast(1)
+                        attemptRemaining().coerceAtLeast(1)
+                    conn.readTimeout = attemptRemaining().coerceAtLeast(1)
                     conn.setRequestProperty(
                         "Accept",
                         "application/dns-json",
                     )
-                    val dohWatchdog = armWatchdog(remainingMs()) {
+                    val dohWatchdog = armWatchdog(attemptRemaining()) {
                         conn.disconnect()
                     }
-                    if (remainingMs() <= 0) {
+                    if (attemptRemaining() <= 0) {
                         // disconnect() before the engine exists
                         // is a no-op on Android; never enter the
                         // header phase with an expired budget.
@@ -2291,12 +2517,12 @@ object XrayTester {
                     val input = conn.inputStream
                     var capped = false
                     while (true) {
-                        if (remainingMs() <= 0) {
+                        if (attemptRemaining() <= 0) {
                             capped = true
                             break
                         }
                         conn.readTimeout =
-                            remainingMs().coerceAtLeast(1)
+                            attemptRemaining().coerceAtLeast(1)
                         val read = input.read(buffer)
                         if (read == -1) break
                         if (body.size() + read > 65536) {

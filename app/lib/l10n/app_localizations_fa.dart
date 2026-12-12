@@ -7399,6 +7399,40 @@ class AppLocalizationsFa extends AppLocalizations {
   String get emberDpiLabPageUseThis => 'استفاده از این';
 
   @override
+  String get emberDpiLabPageSortedByPing =>
+      'مرتب‌شده بر اساس پینگ — سریع‌ترین تأییدشده اول.';
+
+  @override
+  String get emberDpiLabPageDisabledWhileRunning =>
+      'حین اجرای تست لب در دسترس نیست — اول تست را متوقف کن.';
+
+  @override
+  String emberDpiLabPageRealFailedStage(String stage) {
+    return 'بررسی واقعی در مرحلهٔ $stage ناموفق بود — یوتیوب لود نشد';
+  }
+
+  @override
+  String emberDpiLabPageQuickMs(String ms) {
+    return 'تست سریع $ms میلی‌ثانیه';
+  }
+
+  @override
+  String get emberDpiLabPageBlockedUseThis =>
+      'این استراتژی اصلاً جواب نداده، چیزی برای استفاده نیست. دوباره تستش کن یا یکی را انتخاب کن که جواب داده.';
+
+  @override
+  String get emberDpiLabPageRealChecking =>
+      'بررسی واقعی: در حال لود یوتیوب با این استراتژی…';
+
+  @override
+  String get emberDpiLabPageHeldForRealCheck =>
+      'تست سریع را گذراند — منتظر بررسی واقعی';
+
+  @override
+  String get emberDpiLabPageRealCheckPhase =>
+      'بررسی واقعی: هر استراتژی که قبول شده حالا یوتیوب را از هستهٔ تست خودش لود می‌کند. VPN دقیقاً همان‌طور که هست می‌ماند — هیچ‌چیز خودش وصل نمی‌شود.';
+
+  @override
   String get emberSenpaiPageTheScannerIsNot => 'اسکنر در دسترس نیست.';
 
   @override

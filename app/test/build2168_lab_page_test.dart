@@ -182,7 +182,7 @@ void main() {
     setUp(_mockBlockedProbes);
     tearDown(_unmock);
 
-    testWidgets('A: the tick toggles from the zone edge and the label', (
+    testWidgets('A: checkbox alone ticks; label tap selects, never ticks (2192)', (
       tester,
     ) async {
       _device(tester);
@@ -212,10 +212,8 @@ void main() {
       expect(tester.getSize(zone).height, greaterThanOrEqualTo(48));
 
       final centre = tester.getCenter(icon);
-      // 30 px right of the icon's centre is OUTSIDE the
-      // pre-2168 target (the 20 px icon) and inside the
-      // leading toggle zone.
-      await tester.tapAt(centre + const Offset(30, 0));
+      // Build 2192: the checkbox zone alone ticks.
+      await tester.tapAt(centre);
       await tester.pump();
       await tester.pump();
       expect(xray.dpiLabSweepExcluded, {first.id});
@@ -236,11 +234,13 @@ void main() {
         findsOneWidget,
       );
 
-      // The label itself is part of the zone.
+      // Build 2192: the label is the SELECT zone — tapping
+      // it must never untick (the owner's broken-selection
+      // verdict). No result yet, so nothing files either.
       await tester.tap(find.text(first.label));
       await tester.pump();
       await tester.pump();
-      expect(xray.dpiLabSweepExcluded, {first.id});
+      expect(xray.dpiLabSweepExcluded, isEmpty);
     });
 
     testWidgets('B: select none disables Run; select all re-enables it', (

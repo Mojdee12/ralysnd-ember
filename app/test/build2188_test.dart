@@ -56,8 +56,8 @@ String _fnBody(String src, String marker) {
 
 void main() {
   group('build 2188 — A-1 test-config credential retention', () {
-    test('pubspec is 2.2.0+2191', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
+    test('pubspec is 2.2.0+2192', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2192'));
     });
 
     test('startInstance: unique name, returns file, cleans failures', () {
@@ -102,8 +102,10 @@ void main() {
         'fun stunTestViaConfig(',
         'fun speedTest(',
         'fun speedTestUp(',
+        // Build 2192: the Lab real-check throwaway core.
+        'fun socksPathFetch(',
       ];
-      // Exactly these 8 call sites (definition excluded).
+      // Exactly these 9 call sites (definition excluded; 2192 added socksPathFetch).
       expect(
         '= startInstance('.allMatches(tester).length,
         callers.length,

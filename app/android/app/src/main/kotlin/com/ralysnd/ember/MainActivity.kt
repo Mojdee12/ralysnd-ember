@@ -2071,6 +2071,35 @@ class MainActivity : FlutterActivity() {
                         )
                     }
                 }
+                "xraySocksPathFetch" -> {
+                    // Build 2192: the Lab real check through a
+                    // throwaway core — ping pool, like the delay
+                    // tests it sits beside; no TUN opens.
+                    val config = call.argument<String>("config") ?: ""
+                    val url = call.argument<String>("url") ?: ""
+                    val minBytes = call.argument<Int>("minBytes") ?: 32768
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
+                    inPingPool(result) {
+                        XrayTester.socksPathFetch(
+                            this, config, url, minBytes, timeoutMs,
+                        )
+                    }
+                }
+                "xrayLiveSocksFetch" -> {
+                    // Build 2192: session-proof core evidence
+                    // through the live SOCKS inbound.
+                    val port = call.argument<Int>("socksPort") ?: 10808
+                    val url = call.argument<String>("url") ?: ""
+                    val minBytes = call.argument<Int>("minBytes") ?: 32
+                    val timeoutMs = call.argument<Int>("timeoutMs") ?: 12000
+                    val user = call.argument<String>("socksUser") ?: ""
+                    val pass = call.argument<String>("socksPass") ?: ""
+                    inBackground(result) {
+                        XrayTester.liveSocksFetch(
+                            port, url, minBytes, timeoutMs, user, pass,
+                        )
+                    }
+                }
                 "xrayMeasureDelayEx" -> {
                     val config = call.argument<String>("config") ?: ""
                     // Build 2101 (S5): rounds/budgetMs ride along

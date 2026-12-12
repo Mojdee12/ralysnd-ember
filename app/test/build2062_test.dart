@@ -295,13 +295,16 @@ void main() {
   group('Controller + platform plumbing (build 2062)', () {
     test('controller derives LAN creds from settings, warp port gets none', () {
       final c = dartSrc('xray/xray_controller.dart');
-      expect(c, contains('settings.lanShareAuthReady ? settings.lanShareUser'));
-      expect(c, contains('settings.lanShareAuthReady ? settings.lanSharePass'));
-      expect(c, contains("socksUser: warpSession ? '' : _lanUser"));
-      expect(c, contains("socksPass: warpSession ? '' : _lanPass"));
-      expect(c, contains('socksUser: _lanUser'));
-      expect(c, contains('socksPass: _lanPass'));
-      expect(c, contains('socksUser: _lanUser,'));
+      // PIN UPDATED by build 2192: _socksUser/_socksPass
+      // mirror the config builder (LAN login, else
+      // local-proxy login when ready and sharing off).
+      expect(c, contains('settings.lanShareAuthReady'));
+      expect(c, contains('settings.localProxyAuthReady'));
+      expect(c, contains("socksUser: warpSession ? '' : _socksUser"));
+      expect(c, contains("socksPass: warpSession ? '' : _socksPass"));
+      expect(c, contains('socksUser: _socksUser'));
+      expect(c, contains('socksPass: _socksPass'));
+      expect(c, contains('socksUser: _socksUser,'));
       expect(
         c,
         contains(

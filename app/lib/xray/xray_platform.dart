@@ -854,6 +854,77 @@ class XrayPlatform {
     }
   }
 
+  /// Build 2192: one full-page fetch through a throwaway
+  /// core instance of [config] (the DPI Lab real check) —
+  /// by domain over its loopback SOCKS, no TUN opens and no
+  /// session is borrowed. Null means the check could not
+  /// run at all; error 'core' means the throwaway core
+  /// would not start (also could-not-run, never a fail).
+  static Future<RealPathFetchResult?> socksPathFetch({
+    required String config,
+    required String url,
+    required int minBytes,
+    required int timeoutMs,
+  }) async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>(
+        'xraySocksPathFetch',
+        {
+          'config': config,
+          'url': url,
+          'minBytes': minBytes,
+          'timeoutMs': timeoutMs,
+        },
+      );
+      if (m == null) return null;
+      return RealPathFetchResult(
+        ok: (m['ok'] as num?)?.toInt() == 1,
+        ms: (m['ms'] as num?)?.toInt() ?? -1,
+        bytes: (m['bytes'] as num?)?.toInt() ?? 0,
+        status: (m['status'] as num?)?.toInt() ?? -1,
+        error: m['error'] is String ? m['error'] as String : '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Build 2192: the same full fetch through the LIVE
+  /// tunnel's SOCKS inbound — session-proof core evidence
+  /// beside the bridge-crossing fetch.
+  static Future<RealPathFetchResult?> liveSocksFetch({
+    required int socksPort,
+    required String url,
+    required int minBytes,
+    required int timeoutMs,
+    String socksUser = '',
+    String socksPass = '',
+  }) async {
+    try {
+      final m = await _channel.invokeMapMethod<String, dynamic>(
+        'xrayLiveSocksFetch',
+        {
+          'socksPort': socksPort,
+          'url': url,
+          'minBytes': minBytes,
+          'timeoutMs': timeoutMs,
+          'socksUser': socksUser,
+          'socksPass': socksPass,
+        },
+      );
+      if (m == null) return null;
+      return RealPathFetchResult(
+        ok: (m['ok'] as num?)?.toInt() == 1,
+        ms: (m['ms'] as num?)?.toInt() ?? -1,
+        bytes: (m['bytes'] as num?)?.toInt() ?? 0,
+        status: (m['status'] as num?)?.toInt() ?? -1,
+        error: m['error'] is String ? m['error'] as String : '',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// The real through-tunnel delay plus the exit identity
   /// observed through the same throwaway core (build 2032):
   /// {'ms', 'ip', 'countryCode'} — ip/countryCode '' when

@@ -12365,6 +12365,54 @@ abstract class AppLocalizations {
   /// **'Use this'**
   String get emberDpiLabPageUseThis;
 
+  /// No description provided for @emberDpiLabPageSortedByPing.
+  ///
+  /// In en, this message translates to:
+  /// **'Sorted by ping — fastest confirmed first.'**
+  String get emberDpiLabPageSortedByPing;
+
+  /// No description provided for @emberDpiLabPageDisabledWhileRunning.
+  ///
+  /// In en, this message translates to:
+  /// **'Not available while a Lab run is in progress — stop the run first.'**
+  String get emberDpiLabPageDisabledWhileRunning;
+
+  /// No description provided for @emberDpiLabPageRealFailedStage.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed the real check at the {stage} stage — YouTube did not load'**
+  String emberDpiLabPageRealFailedStage(String stage);
+
+  /// No description provided for @emberDpiLabPageQuickMs.
+  ///
+  /// In en, this message translates to:
+  /// **'quick test {ms} ms'**
+  String emberDpiLabPageQuickMs(String ms);
+
+  /// No description provided for @emberDpiLabPageBlockedUseThis.
+  ///
+  /// In en, this message translates to:
+  /// **'This strategy never answered, so there is nothing to use. Test it again or pick one that answered.'**
+  String get emberDpiLabPageBlockedUseThis;
+
+  /// No description provided for @emberDpiLabPageRealChecking.
+  ///
+  /// In en, this message translates to:
+  /// **'Real check: loading YouTube through this strategy…'**
+  String get emberDpiLabPageRealChecking;
+
+  /// No description provided for @emberDpiLabPageHeldForRealCheck.
+  ///
+  /// In en, this message translates to:
+  /// **'Passed the quick test — waiting for the real check'**
+  String get emberDpiLabPageHeldForRealCheck;
+
+  /// No description provided for @emberDpiLabPageRealCheckPhase.
+  ///
+  /// In en, this message translates to:
+  /// **'Real check: each strategy that passed now loads YouTube through its own test core. The VPN stays exactly as it is — nothing connects by itself.'**
+  String get emberDpiLabPageRealCheckPhase;
+
   /// No description provided for @emberSenpaiPageTheScannerIsNot.
   ///
   /// In en, this message translates to:

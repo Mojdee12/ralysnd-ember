@@ -7424,6 +7424,40 @@ class AppLocalizationsEs extends AppLocalizations {
   String get emberDpiLabPageUseThis => 'Use this';
 
   @override
+  String get emberDpiLabPageSortedByPing =>
+      'Sorted by ping — fastest confirmed first.';
+
+  @override
+  String get emberDpiLabPageDisabledWhileRunning =>
+      'Not available while a Lab run is in progress — stop the run first.';
+
+  @override
+  String emberDpiLabPageRealFailedStage(String stage) {
+    return 'Failed the real check at the $stage stage — YouTube did not load';
+  }
+
+  @override
+  String emberDpiLabPageQuickMs(String ms) {
+    return 'quick test $ms ms';
+  }
+
+  @override
+  String get emberDpiLabPageBlockedUseThis =>
+      'This strategy never answered, so there is nothing to use. Test it again or pick one that answered.';
+
+  @override
+  String get emberDpiLabPageRealChecking =>
+      'Real check: loading YouTube through this strategy…';
+
+  @override
+  String get emberDpiLabPageHeldForRealCheck =>
+      'Passed the quick test — waiting for the real check';
+
+  @override
+  String get emberDpiLabPageRealCheckPhase =>
+      'Real check: each strategy that passed now loads YouTube through its own test core. The VPN stays exactly as it is — nothing connects by itself.';
+
+  @override
   String get emberSenpaiPageTheScannerIsNot => 'The scanner is not available.';
 
   @override

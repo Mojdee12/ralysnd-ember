@@ -146,7 +146,10 @@ void main() {
       // Build 2181 re-point (F9): 4 -> 5 — the L3 bridge
       // connect passes the setting to BridgePlatform.start
       // as well.
-      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 5);
+      // PIN UPDATED by build 2192: 5 -> 4 — the Lab real
+      // check no longer starts a session (throwaway core),
+      // so its kill-switch start path is gone.
+      expect('killSwitch: settings.killSwitch,'.allMatches(src).length, 4);
     });
 
     test('reconnect notices read the held flag from the live state', () {

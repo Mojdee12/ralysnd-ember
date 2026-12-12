@@ -78,12 +78,8 @@ void main() {
       );
     });
 
-    test('the proof target is the exit-identity family, bridge-grade',
-        () {
-      expect(
-        proofBridgeFetchUrl,
-        'https://www.cloudflare.com/cdn-cgi/trace',
-      );
+    test('the proof target is the exit-identity family, bridge-grade', () {
+      expect(proofBridgeFetchUrl, 'https://www.cloudflare.com/cdn-cgi/trace');
       expect(proofBridgeFetchMinBytes, 32);
       expect(proofBridgeFetchTimeoutMs, 12000);
     });
@@ -156,63 +152,44 @@ void main() {
           .setMockMethodCallHandler(const MethodChannel('app/android'), null);
     });
 
-    test(
-      'exit lookup + a passing bridge fetch proves the session',
-      () async {
-        exitLands = true;
-        fetchRuns = true;
-        fetchOk = true;
-        expect(await controller.awaitXrayCarries(() {}), isTrue);
-      },
-    );
+    test('exit lookup + a passing bridge fetch proves the session', () async {
+      exitLands = true;
+      fetchRuns = true;
+      fetchOk = true;
+      expect(await controller.awaitXrayCarries(() {}), isTrue);
+    });
 
-    test(
-      'an exit lookup alone no longer proves anything',
-      () async {
-        exitLands = true;
-        checkMs = -1;
-        fetchRuns = true;
-        fetchOk = false; // the bridge carries nothing
-        expect(await controller.awaitXrayCarries(() {}), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
+    test('an exit lookup alone no longer proves anything', () async {
+      exitLands = true;
+      checkMs = -1;
+      fetchRuns = true;
+      fetchOk = false; // the bridge carries nothing
+      expect(await controller.awaitXrayCarries(() {}), isFalse);
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
-    test(
-      'a tunnel check alone no longer proves anything',
-      () async {
-        exitLands = false;
-        checkMs = 42; // SOCKS answers…
-        fetchRuns = true;
-        fetchOk = false; // …but nothing crosses the bridge
-        expect(await controller.awaitXrayCarries(() {}), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
+    test('a tunnel check alone no longer proves anything', () async {
+      exitLands = false;
+      checkMs = 42; // SOCKS answers…
+      fetchRuns = true;
+      fetchOk = false; // …but nothing crosses the bridge
+      expect(await controller.awaitXrayCarries(() {}), isFalse);
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
-    test(
-      'a bridge fetch that could not run (null) is not a pass',
-      () async {
-        exitLands = false;
-        checkMs = 42;
-        fetchRuns = false; // realPathFetch returns null
-        expect(await controller.awaitXrayCarries(() {}), isFalse);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
+    test('a bridge fetch that could not run (null) is not a pass', () async {
+      exitLands = false;
+      checkMs = 42;
+      fetchRuns = false; // realPathFetch returns null
+      expect(await controller.awaitXrayCarries(() {}), isFalse);
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
-    test(
-      'the 2135 grace re-check survives — as the bridge fetch',
-      () async {
-        exitLands = false;
-        checkMs = -1;
-        stats = {'up': 5, 'down': 100}; // bytes came back
-        fetchRuns = true;
-        fetchOk = true;
-        expect(await controller.awaitXrayCarries(() {}), isTrue);
-      },
-      timeout: const Timeout(Duration(minutes: 2)),
-    );
+    test('the 2135 grace re-check survives — as the bridge fetch', () async {
+      exitLands = false;
+      checkMs = -1;
+      stats = {'up': 5, 'down': 100}; // bytes came back
+      fetchRuns = true;
+      fetchOk = true;
+      expect(await controller.awaitXrayCarries(() {}), isTrue);
+    }, timeout: const Timeout(Duration(minutes: 2)));
 
     test('a session that stops mid-proof fails at once', () async {
       exitLands = false;
@@ -231,8 +208,7 @@ void main() {
         );
       });
 
-      test('a passing tunnel check cannot re-prove a dead bridge',
-          () async {
+      test('a passing tunnel check cannot re-prove a dead bridge', () async {
         checkMs = 42;
         fetchRuns = true;
         fetchOk = false;
@@ -242,8 +218,7 @@ void main() {
         );
       });
 
-      test('a failed tunnel check fails the fresh proof at once',
-          () async {
+      test('a failed tunnel check fails the fresh proof at once', () async {
         checkMs = -1;
         fetchRuns = true;
         fetchOk = true;
@@ -269,8 +244,7 @@ void main() {
       expect(end, greaterThan(start));
     });
 
-    test('no verdict inside the proof is SOCKS-side evidence alone',
-        () {
+    test('no verdict inside the proof is SOCKS-side evidence alone', () {
       expect(seg, isNot(contains('if (exitInfo != null) return true;')));
       expect(seg, isNot(contains('return ms >= 0;')));
       expect(seg, isNot(contains('return recheckMs >= 0;')));
@@ -282,7 +256,39 @@ void main() {
       // re-check: five call sites, all with checkAlive.
       expect('_bridgeProofPass(checkAlive)'.allMatches(seg).length, 5);
       expect(controller, contains('XrayPlatform.realPathFetch('));
-      expect(controller, contains('return bridgeFetchProves(r);'));
+      // PIN UPDATED by build 2192: bridge fetch first; the
+      // counter-evidence fallback runs only after it fails
+      // and demands BOTH a live-core YouTube fetch AND
+      // >=32768 downlink bytes during that fetch (LAN-share
+      // disables it). No other return-true path.
+      // PIN UPDATED 2192 (adversarial r4): LAN-share
+      // gate = session stamp OR live setting (below).
+      expect(controller, contains('if (bridgeFetchProves(r)) return true;'));
+      // PIN UPDATED 2192 (adversarial r5): the gate is
+      // NOT-stamped (adopted session — never stamped in
+      // this process) OR the SESSION stamp OR the live
+      // setting, and both stamps are taken immediately
+      // before setOn — a mid-session toggle-off cannot
+      // re-enable the fallback over LAN clients'
+      // downlink, and an adopted session never runs it.
+      expect(
+        controller,
+        contains(
+          'if (!_sessionLanStamped || _sessionLanShare || '
+          'settings.lanShareEnabled) {\n'
+          '      return false;\n'
+          '    }',
+        ),
+      );
+      expect(
+        controller,
+        contains(
+          '_sessionLanShare = settings.lanShareEnabled;\n'
+          '      _sessionLanStamped = true;\n'
+          '      await XrayPlatform.setOn(',
+        ),
+      );
+      expect(controller, contains('if (after >= core.bytes + 65536)'));
     });
 
     test('the seamless-switch latch stamps only on a bridge pass', () {

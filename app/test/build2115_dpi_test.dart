@@ -360,19 +360,21 @@ void main() {
     test('the page offers the pick on answered rows', () {
       final page = _src('ui/ember/dpi_lab_page.dart');
       expect(page, contains('_pickManually'));
-      expect(page, contains('rememberDpiLabWin(p, r, manual: true)'));
+      // PIN UPDATED by build 2192: provenance args added.
+      expect(page, contains('rememberDpiLabWin('));
+      expect(page, contains('manual: true'));
       // PIN UPDATED by build 2167 (WS4): both row labels are
       // localized — ARB keys emberDpiLabPageUseThis (en 'Use
       // this') and emberDpiLabPageYourPick (en 'Your pick'),
       // used in dpi_lab_page.dart.
       expect(page, contains('emberDpiLabPageUseThis'));
       expect(page, contains('emberDpiLabPageYourPick'));
-      // Blocked rows offer nothing: the affordance is gated
-      // on the verdict not being blocked. (Build 2120
-      // re-point: the row's effective result is `shown` —
-      // the fresh result or the saved one — since the pick
-      // is now offered on saved answered rows too.)
-      expect(page, contains('shown.verdict != DpiLabVerdict.blocked'));
+      // PIN UPDATED by build 2192: blocked rows show the
+      // reserved Use-this slot dimmed and EXPLAIN on tap
+      // (owner: selection did nothing silently); filing is
+      // still refused for blocked.
+      expect(page, contains('emberDpiLabPageBlockedUseThis'));
+      expect(page, contains('shown.verdict == DpiLabVerdict.blocked'));
     });
   });
 }

@@ -27,11 +27,21 @@
 // connect/switch cancels the run cleanly (journal line,
 // remaining strategies not-tested, a verdict landing
 // after the cancel dropped — never recorded as failed,
-// unverified not-run grades kept); the Lab's own restore
-// dial stays sequenced after the checks and exempt; the
-// phase announces its brief connects; a cancelled run's
+// unverified not-run grades kept); a cancelled run's
 // closing line is a stopped line, never a network
 // verdict.
+//
+// Build 2192 (owner device verdict): the real check no
+// longer borrows/opens TUN at all — each candidate is
+// graded by a throwaway-core socksPathFetch, the phase
+// stamps no `connecting`, disconnects nothing and
+// restores nothing, and a foreign VPN transport refuses
+// the phase. Locks that pinned the borrow/restore/
+// test-session mechanics are REPLACED below (each marked
+// 'PIN REPLACED/UPDATED by build 2192') with locks
+// pinning that guarantee; the sweep stand-down fortress
+// (marker, cancel-on-user-connect, adoption/supervision
+// guards) is unchanged and stays at full strictness.
 
 import 'dart:io';
 
@@ -474,10 +484,19 @@ void main() {
         "'The switch needs a different ByeDPI hop — a full '",
         '_cancelDpiLabRunForConnect();',
       );
+      // PIN UPDATED 2192 (adversarial r6): the LAN
+      // restamp now sits between the cancel and the
+      // rotation; the cancel still precedes the
+      // rotateConfig call itself.
       _before(
         switchServer,
         '_cancelDpiLabRunForConnect();',
-        'final rotated = await XrayPlatform.rotateConfig(config);',
+        'await XrayPlatform.rotateConfig(config);',
+      );
+      _before(
+        switchServer,
+        '_sessionLanStamped = true;',
+        'await XrayPlatform.rotateConfig(config);',
       );
       // LC-2: an automatic switch stands down instead.
       expect(
@@ -508,10 +527,17 @@ void main() {
         'Future<List<DpiLabResult>> runDpiLab(',
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
       );
+      // PIN UPDATED by build 2192: progress/held state
+      // resets at run start; the borrow-era latches
+      // (_labCancelWasStop, _labRestoreStopRequested)
+      // are deleted with the TUN borrow.
       expect(
         run,
         contains(
           '_dpiLabRunning = true; '
+          "_labProgressCandidateId = ''; "
+          "_labProgressPhase = ''; "
+          '_labHeldCandidateIds.clear(); '
           '_labMarkerHeartbeat?.cancel(); '
           '_labMarkerHeartbeat = Timer.periodic('
           'const Duration(seconds: 60), (_) { '
@@ -519,8 +545,6 @@ void main() {
           'unawaited(AndroidCore.setDpiLabRunning(true, heartbeat: true)); '
           '}); '
           '_dpiLabCancelRequested = false; '
-          '_labCancelWasStop = false; '
-          '_labRestoreStopRequested = false; '
           '_labRealPhaseRefused = false; '
           '_labXrayStopSeqAtRunStart = -1; '
           '_labOtherStopSeqAtRunStart = -1; '
@@ -539,12 +563,26 @@ void main() {
           '_labExternalStatesAtRunStart = const {}; '
           '_labKillSwitchHeldAtRunStart = false; '
           '_labEngineBaseline.clear(); '
-          '_labTestSessionSinceMs = 0; '
-          '_labTestSessionGen = -1; '
           '_labReconnectDeferJournaled = false; '
           'try { final freshDeadline = ',
         ),
       );
+      // PIN REPLACED by build 2192: the deleted
+      // borrow/restore/test-session fields stay deleted
+      // controller-wide — resurrecting any of them (the
+      // borrow machinery's state) breaks here.
+      for (final deleted in [
+        '_labBorrowDisconnect',
+        '_labCancelWasStop',
+        '_labRestoreStopRequested',
+        '_labTestSessionSinceMs',
+        '_labTestSessionGen',
+        '_labRealRestoreProfileId',
+        '_labRealPhaseGen',
+        '_labSnapshotEnginePresent',
+      ]) {
+        expect(flat, isNot(contains(deleted)), reason: deleted);
+      }
       expect(
         run,
         contains(
@@ -628,6 +666,9 @@ void main() {
         'stopped, not complete', () {
       final page = _flat(_src(_pagePath));
       // LC-6: full count + an unverified grade is stopped.
+      // PIN UPDATED by build 2192: the page's any()
+      // calls lost their trailing-comma formatting;
+      // the stopped semantics are unchanged.
       expect(
         page,
         contains(
@@ -637,18 +678,23 @@ void main() {
           '(results.length < _runOrder.length || '
           'results.any( (r) => r.verdict == '
           'DpiLabVerdict.unverified, ))) || '
-          '(results.any( (r) => r.verdict == '
-          'DpiLabVerdict.unverified, ) && '
-          '!results.any( (r) => r.verdict == '
-          'DpiLabVerdict.works, ));',
+          '(results.any((r) => r.verdict == '
+          'DpiLabVerdict.unverified) && '
+          '!results.any((r) => r.verdict == '
+          'DpiLabVerdict.works));',
         ),
       );
     });
   });
 
-  group('2190 Lab-connect — Lab dial sequenced after checks', () {
-    test('the real-check phase announces its brief '
-        'connects before the first test session', () {
+  group('2190 Lab-connect — real-check phase never '
+      'borrows TUN (2192)', () {
+    // PIN REPLACED by build 2192: there are no brief
+    // connects to announce — the phase opens no TUN,
+    // stamps no `connecting`, disconnects nothing, and
+    // journals that the VPN stays exactly as it is.
+    test('the real-check phase announces the VPN stays '
+        'exactly as it is and stamps nothing', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
@@ -657,65 +703,97 @@ void main() {
       expect(
         begin,
         contains(
-          'connecting = true; '
-          '_labPhaseOwnsConnecting = true; diagnostics.add( '
+          '_labRealPhaseOpen = true; '
+          '_labRealCheckActive = true; diagnostics.add( '
           "'dpilab', 'DPI Lab real checks: each strategy "
-          "that passed ' 'will now connect briefly, one at "
-          "a time, to ' 'load a real page through the "
-          "tunnel.', );",
+          "that passed will ' 'now load a real page "
+          "through its own test core. ' 'The VPN stays "
+          "exactly as it is.', ); notifyListeners(); "
+          'return true;',
         ),
       );
+      for (final banned in [
+        'connecting',
+        'disconnect(',
+        '_stopTunnel',
+        'XrayPlatform.setOn',
+        'connect(',
+      ]) {
+        expect(begin, isNot(contains(banned)), reason: banned);
+      }
     });
 
-    test('the restore dial runs after the checks under '
-        'the exemption flag; a user cancel vetoes it and '
-        'keeps ownership of connecting', () {
+    // PIN REPLACED by build 2192: nothing was borrowed,
+    // so endRealPathPhase restores nothing — its whole
+    // body is the no-op guard, stopping the zapret
+    // proxy only while no live session owns it (before
+    // the flags clear, so no orphaned desync proxy
+    // outlives the phase), then clearing the phase
+    // flags/progress/held set. Any dial, tunnel stop
+    // or `connecting` touch reappearing here breaks
+    // the exact-body pin and the banned-shape pins;
+    // the zapret stop is the body's one await.
+    // PIN UPDATED 2192 (adversarial r4): the stop is
+    // ownership AND not-connecting guarded
+    // (_sessionZapretStrategy.isEmpty &&
+    // !connecting) — a session mid-connect
+    // through the proxy keeps it; `connecting` is
+    // read, never stamped, so the banned shapes are
+    // the stamps.
+    test('end phase restores nothing: stops unowned '
+        'zapret, clears flags, progress and held', () {
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
-      // LC-3: ownership, not the latch, clears connecting.
-      expect(end, contains('_releaseLabPhaseConnecting();'));
       expect(
         end,
         contains(
-          'if (!_dpiLabCancelRequested && !foreignSession && '
-          'restoreId.isNotEmpty && '
-          '_tunnelGen == _labRealPhaseGen) {',
+          'Future<void> endRealPathPhase() async { '
+          'if (!_labRealPhaseOpen) return; '
+          'if (_sessionZapretStrategy.isEmpty && '
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false; '
+          "_labProgressCandidateId = ''; "
+          "_labProgressPhase = ''; "
+          '_labHeldCandidateIds.clear(); '
+          'notifyListeners(); }',
         ),
       );
-      expect(
-        end,
-        contains(
-          '_labRestoreDial = true; '
-          '_labRestoreCompleter = Completer<void>(); '
-          'final restoreToken = Object(); '
-          '_labInternalStopToken = restoreToken;',
-        ),
-      );
-      expect(
-        end,
-        contains(
-          'select(target, labRestoreDial: true); '
-          'await connect( labRestoreDial: true, '
-          'labInternalStopToken: restoreToken, );',
-        ),
-      );
-      expect(
-        end,
-        contains(
-          '} finally { _labRestoreDial = false; '
-          'if (identical(_labInternalStopToken, '
-          'restoreToken)) { _labInternalStopToken = null; } '
-          '_labRestoreCompleter?.complete(); '
-          '_labRestoreCompleter = null; }',
-        ),
-      );
+      expect(_count(end, 'await '), 1);
+      expect(_count(end, 'ZapretPlatform.stop()'), 1);
+      for (final banned in [
+        'select(',
+        'connect(',
+        'disconnect(',
+        '_stopTunnel',
+        'XrayPlatform.setOn',
+        '_labRestoreDial',
+        'connecting = true',
+        'connecting = false',
+      ]) {
+        expect(end, isNot(contains(banned)), reason: banned);
+      }
     });
 
-    test('a cancelled check never tears down the user '
-        'session that replaced it', () {
+    // PIN REPLACED by build 2192: a cancelled check
+    // tears down nothing (there is no test session) —
+    // it drops its verdict at every cancel check, and
+    // a throwaway core that would not start grades
+    // could-not-run (null), never a candidate failure.
+    // PIN UPDATED 2192 (adversarial r4): after the
+    // fetch the run fingerprint is re-validated
+    // before judging (a network switch during the
+    // fetch grades unverified), and the finally zap
+    // release is ownership AND not-connecting
+    // guarded; `connecting` is read, never stamped.
+    test('a cancelled check drops its verdict and tears '
+        'down no session; core-start failure is '
+        'unverified', () {
       final check = _region(
         controller,
         'Future<RealPathOutcome?> realPathCheck(',
@@ -723,22 +801,81 @@ void main() {
       );
       expect(
         check,
-        contains('if (!_dpiLabCancelRequested) { await _stopTunnel(); }'),
+        contains(
+          'Future<RealPathOutcome?> realPathCheck('
+          'Profile shaped) async { '
+          'if (!_labRealPhaseOpen || '
+          '_dpiLabCancelRequested) return null;',
+        ),
       );
-      // LC2-2: + the stop-origin teardown of the Lab's
-      // own test session, sinceMs-identified.
-      expect(_count(check, 'await _stopTunnel();'), 2);
+      // Cancel after the pin awaits, before the config
+      // is built or any fetch runs.
       expect(
         check,
         contains(
-          'else if (_labCancelWasStop && '
-          '_labTestSessionSinceMs != 0)',
+          'if (_dpiLabCancelRequested) return null; '
+          'final String config;',
         ),
       );
+      // Cancel after the fetch drops the verdict before
+      // it is judged; PIN UPDATED 2192 (adversarial
+      // r4): fingerprint re-validated post-fetch, then
+      // core-start failure is null.
+      expect(
+        check,
+        contains(
+          'if (_dpiLabCancelRequested) return null; '
+          'await refreshNetworkFingerprint(); '
+          // PIN UPDATED 2192 (adversarial r5): post-fetch
+          // transport sample + empty-fp null — a foreign
+          // VPN landing (or unreadable sample / empty
+          // fingerprint) during the fetch grades
+          // unverified, never a verdict.
+          'final postSample = await _labStateSample(); '
+          'if (networkFp.isEmpty || '
+          'networkFp != _dpiLabRunFp || '
+          '_labSampleFailed(postSample) || '
+          '(postSample.vpnTransportUp && '
+          '!postSample.running && '
+          '!postSample.bridgeRunning)) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "ran across a network change, so ' "
+          "'the candidate stays unverified.', "
+          'ok: false, ); return null; } '
+          "if (r == null || r.error == 'core') { "
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: the test core ' 'did not "
+          "start.', ok: false, ); return null; }",
+        ),
+      );
+      // A fetch failure journals its stage and fails;
+      // only a completed fetch passes.
+      expect(
+        check,
+        contains(
+          'if (!r.ok) { diagnostics.add( '
+          "'dpilab', 'The real check fetch failed at "
+          "the \${r.error} ' 'stage (\${r.bytes} bytes, "
+          "status \${r.status}).', ok: false, ); "
+          'return RealPathOutcome.fail(r.error); } '
+          'return RealPathOutcome.pass(r.ms);',
+        ),
+      );
+      expect(_count(check, 'XrayPlatform.socksPathFetch('), 1);
+      for (final banned in [
+        '_stopTunnel',
+        'XrayPlatform.setOn',
+        'XrayPlatform.realPathFetch',
+        'disconnect(',
+        'connecting = true',
+        'connecting = false',
+      ]) {
+        expect(check, isNot(contains(banned)), reason: banned);
+      }
     });
 
-    test('pubspec is 2.2.0+2191', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
+    test('pubspec is 2.2.0+2192', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2192'));
     });
   });
 
@@ -976,8 +1113,16 @@ void main() {
       );
     });
 
-    test('LC-3: begin-phase abort + connecting ownership; '
-        'restore-dial user actions wait, never swallow', () {
+    // PIN REPLACED by build 2192: begin no longer
+    // borrows, so there is no post-borrow abort chain
+    // and no `connecting` stamp to own — every refusal
+    // (already open/cancelled, unreadable state, native
+    // stop advanced, foreign VPN transport, cancel
+    // landing during the sample) returns false with
+    // the refused flag set, before the phase opens.
+    test('LC-3: begin-phase refusals, no connecting '
+        'stamp; restore-dial user actions wait, never '
+        'swallow', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
@@ -986,28 +1131,69 @@ void main() {
       expect(
         begin,
         contains(
-          'if (_dpiLabCancelRequested || connecting || '
-          'bridgeAfterBorrow || foreignAfterBorrow || '
-          'snapshotPresentAfterBorrow != false || '
-          'borrowSampleFailed || '
-          'externalOnAfterBorrow != false || '
-          '(labExternalEngineActive?.call() ?? false) || '
-          '(labExternalConnectInFlight?.call() ?? '
-          'false)) { '
-          '_labRealPhaseOpen = false; '
-          '_labRealCheckActive = false; '
-          "_labRealRestoreProfileId = ''; "
+          'Future<bool> beginRealPathPhase() async { '
+          'if (_labRealPhaseOpen || '
+          '_dpiLabCancelRequested) { '
           '_labRealPhaseRefused = true; '
-          'notifyListeners(); return false; }',
+          'return false; } '
+          'final sample = await _labStateSample(); '
+          'if (_labSampleFailed(sample)) { '
+          '_labRealPhaseRefused = true;',
+        ),
+      );
+      expect(
+        begin,
+        contains(
+          'if (_labNativeStopAdvanced(sample)) { '
+          '_cancelDpiLabRunForConnect(stopOrigin: true); '
+          '_labRealPhaseRefused = true; '
+          'return false; }',
+        ),
+      );
+      // Foreign VPN: transport up with no Ember Xray/
+      // Bridge session owning it — probes would ride
+      // it and grade the wrong network. No external-
+      // engine or baseline exemption: any such
+      // transport is foreign for grading.
+      expect(
+        begin,
+        contains(
+          'if (sample.vpnTransportUp && '
+          '!sample.running && '
+          '!sample.bridgeRunning) { '
+          '_labRealPhaseRefused = true;',
         ),
       );
       _before(
         begin,
-        'if (_dpiLabCancelRequested || connecting || '
-            'bridgeAfterBorrow',
-        'connecting = true;',
+        'if (sample.vpnTransportUp &&',
+        '_labRealPhaseOpen = true;',
       );
-      expect(begin, contains('_labBorrowDisconnect = true;'));
+      // PIN UPDATED 2192 (adversarial r4): the final
+      // re-check also refuses an EMPTY run fingerprint.
+      expect(
+        begin,
+        contains(
+          'if (_dpiLabCancelRequested || '
+          '_dpiLabRunFp.isEmpty) { '
+          '_labRealPhaseRefused = true; '
+          'return false; } '
+          '_labRealPhaseOpen = true; '
+          '_labRealCheckActive = true;',
+        ),
+      );
+      for (final banned in [
+        'connecting',
+        'disconnect(',
+        '_stopTunnel',
+        'XrayPlatform.setOn',
+        '_labBorrowDisconnect',
+        'externalActive',
+        'labExternalEngineActive',
+        '_labEngineBaseline',
+      ]) {
+        expect(begin, isNot(contains(banned)), reason: banned);
+      }
       final release = _region(
         controller,
         'void _releaseLabPhaseConnecting()',
@@ -1113,25 +1299,68 @@ void main() {
         'Future<RealPathOutcome?> realPathCheck(',
         'Future<List<DpiLabResult>> runDpiLab(',
       );
+      // PIN REPLACED by build 2192: the check stops no
+      // tunnel — cancel drops the verdict, and the
+      // only release is the zapret proxy the check
+      // itself started, released even on cancel; only
+      // a live session re-stamping the strategy owns
+      // it and stands the release down.
+      // PIN UPDATED 2192 (adversarial r4): post-fetch
+      // fingerprint re-validation before judging, and
+      // the finally release also stands down while a
+      // session is connecting.
       expect(
         check,
         contains(
-          'final after = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
-          'if (_labSampleFailed(after) || '
-          '_labNativeStopAdvanced(after)) {',
+          'await refreshNetworkFingerprint(); '
+          // PIN UPDATED 2192 (adversarial r5): post-fetch
+          // transport sample + empty-fp null — a foreign
+          // VPN landing (or unreadable sample / empty
+          // fingerprint) during the fetch grades
+          // unverified, never a verdict.
+          'final postSample = await _labStateSample(); '
+          'if (networkFp.isEmpty || '
+          'networkFp != _dpiLabRunFp || '
+          '_labSampleFailed(postSample) || '
+          '(postSample.vpnTransportUp && '
+          '!postSample.running && '
+          '!postSample.bridgeRunning)) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "ran across a network change, so ' "
+          "'the candidate stays unverified.', "
+          'ok: false, ); return null; } '
+          "if (r == null || r.error == 'core') {",
         ),
       );
+      expect(
+        check,
+        contains(
+          '} finally { if (zapStarted && '
+          '_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } }',
+        ),
+      );
+      expect(check, isNot(contains('_stopTunnel')));
+      expect(check, isNot(contains('XrayPlatform.setOn')));
       final guarded = _region(
         controller,
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
         'Map<String, DpiLabSavedResult> dpiLabSavedFor(',
       );
+      // A pre-existing non-zap session running
+      // throughout does not orphan the proxy: only
+      // cancel/connecting/session-ownership stand the
+      // release down (no state.running term).
       expect(
         guarded,
         contains(
           'if (_dpiLabCancelRequested || connecting || '
-          'state.running || '
           '_sessionZapretStrategy.isNotEmpty) { return; } '
           'await ZapretPlatform.stop();',
         ),
@@ -1211,6 +1440,9 @@ void main() {
         'Future<List<DpiLabResult>> runDpiLab(',
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
       );
+      // PIN UPDATED by build 2192: the run finally
+      // also clears the phase flags (never stuck past
+      // the run, whatever threw) and progress/held.
       expect(
         run,
         contains(
@@ -1219,6 +1451,18 @@ void main() {
           '_labEngineBaseline.clear(); '
           '_labExternalStatesAtRunStart = const {}; '
           '_dpiLabRunning = false; '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false; '
+          "_labProgressCandidateId = ''; "
+          "_labProgressPhase = ''; "
+          '_labHeldCandidateIds.clear(); '
+          // PIN UPDATED 2192 (adversarial r4): the
+          // finally reaps the Lab's desync proxy (a
+          // sweep-cancel never opens the real phase),
+          // ownership AND not-connecting guarded.
+          'if (_sessionZapretStrategy.isEmpty && '
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) {} } '
           'await AndroidCore.setDpiLabRunning(false); }',
         ),
       );
@@ -1227,13 +1471,31 @@ void main() {
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
+      // PIN REPLACED by build 2192: end has no finally
+      // (no restore to protect) — after the no-op
+      // guard the unowned-zapret stop precedes the
+      // clears, so the flags never clear over a live
+      // orphaned proxy.
       expect(
         end,
         contains(
-          '} finally { _labRealCheckActive = false; '
+          'if (!_labRealPhaseOpen) return; '
+          'if (_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false; '
+          "_labProgressCandidateId = ''; "
+          "_labProgressPhase = ''; "
+          '_labHeldCandidateIds.clear(); '
           'notifyListeners(); }',
         ),
       );
+      expect(end, isNot(contains('finally')));
     });
   });
 
@@ -1436,7 +1698,12 @@ void main() {
         attempt,
         contains('} finally { _reconnectAttemptInFlight = false; }'),
       );
-      // Restore veto: foreign landed session.
+      // PIN REPLACED by build 2192: there is no restore
+      // for a foreign landed session to veto — end
+      // judges no landed sample and dials nothing, so a
+      // session that landed during the phase is simply
+      // left exactly as it is; only the zapret proxy
+      // stops, and only while no session owns it.
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
@@ -1445,127 +1712,259 @@ void main() {
       expect(
         end,
         contains(
-          'final foreignSession = '
-          '_labSampleFailed(landed) || '
-          'externalOnAtEnd != false || '
-          'externalActiveAtEnd || '
-          '(labExternalConnectInFlight?.call() ?? false) || '
-          '_labNativeStopAdvanced(landed) || '
-          'landed.bridgeRunning || '
-          'landed.killSwitchHeld || '
-          'snapshotPresentAtEnd != false || '
-          '_labEngineBaseline.isNotEmpty || '
-          'foreignTransportAtEnd || '
-          '(landed.running && '
-          'landed.sinceMs != _labTestSessionSinceMs);',
+          'if (!_labRealPhaseOpen) return; '
+          'if (_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false;',
         ),
       );
+      for (final banned in [
+        'landed',
+        'foreignSession',
+        '_labStateSample',
+        '_labEngineBaseline',
+        'select(',
+        'connect(',
+        '_labRestoreDial',
+      ]) {
+        expect(end, isNot(contains(banned)), reason: banned);
+      }
     });
 
-    test('LC2-2: origin-token stops; borrow/settle/restore '
-        'stop cancels, no resurrection', () {
+    // PIN REPLACED by build 2192: borrow/settle/restore
+    // windows no longer exist. Begin refuses (unreadable
+    // state, native stop, foreign VPN, cancel) before
+    // opening and touches no tunnel; the check grades
+    // through a throwaway core with zapret-singleton
+    // ownership, cancel drops verdicts, core-start
+    // failure is could-not-run; end clears and dials
+    // nothing. The disconnect restore-wait and native
+    // sequence pins below are unchanged.
+    test('LC2-2: origin-token stops; phase opens no TUN, '
+        'check cancel drops verdicts, no resurrection', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
-      expect(
+      _before(
         begin,
-        contains(
-          '_labBorrowDisconnect = true; '
-          'final borrowToken = Object(); '
-          '_labInternalStopToken = borrowToken; try { '
-          'await disconnect(labInternalStopToken: borrowToken); '
-          '} finally { _labBorrowDisconnect = false;',
-        ),
+        'final sample = await _labStateSample();',
+        'if (_labSampleFailed(sample)) {',
       );
-      // LC2-7: the finally-clear itself is pinned.
-      expect(
+      _before(
         begin,
-        contains(
-          '} finally { _labBorrowDisconnect = false; '
-          'if (identical(_labInternalStopToken, '
-          'borrowToken)) { _labInternalStopToken = null; } }',
-        ),
+        'if (_labSampleFailed(sample)) {',
+        'if (_labNativeStopAdvanced(sample)) {',
       );
       expect(
         begin,
         contains(
-          'final afterBorrow = await _labStateSample(); '
-          'bridgeAfterBorrow = afterBorrow.bridgeRunning; '
-          'foreignAfterBorrow = _labForeignTransport( '
-          'afterBorrow, externalOnAfterBorrow, '
-          'labExternalEngineActive?.call() ?? false, '
-          '); '
-          'if (foreignAfterBorrow) { '
-          "diagnostics.add( 'dpilab', "
-          'snapshotPresentAfterBorrow == true '
-          "? 'The real check could not run: another ' "
-          "'engine is holding the tunnel.' "
-          ': snapshotPresentAfterBorrow == null '
-          "? 'The real check could not run: the session ' "
-          "'state could not be read.' "
-          ": 'The real check could not run: another ' "
-          "'app\\'s VPN is holding the tunnel, so ' "
-          "'the candidates stay unverified.', "
-          'ok: false, ); } '
-          'borrowSampleFailed = '
-          '_labSampleFailed(afterBorrow); '
-          'if (borrowSampleFailed) { diagnostics.add(',
-        ),
-      );
-      expect(
-        begin,
-        contains(
-          'if (_labSeqAdvanced( '
-          'afterBorrow.xrayUserStopSeq, '
-          '_labNativeStopSeqAtPhase, ) || '
-          '_labNativeStopAdvanced(afterBorrow) || '
-          'afterBorrow.paused || '
-          'afterBorrow.killSwitchHeld) { '
-          '_cancelDpiLabRunForConnect(stopOrigin: true); }',
+          'if (_labNativeStopAdvanced(sample)) { '
+          '_cancelDpiLabRunForConnect(stopOrigin: true); '
+          '_labRealPhaseRefused = true; '
+          'return false; }',
         ),
       );
       _before(
         begin,
-        '_cancelDpiLabRunForConnect(stopOrigin: true);',
-        'connecting = true;',
+        'if (_labNativeStopAdvanced(sample)) {',
+        'if (sample.vpnTransportUp &&',
       );
+      expect(
+        begin,
+        contains(
+          'if (sample.vpnTransportUp && '
+          '!sample.running && '
+          '!sample.bridgeRunning) { '
+          '_labRealPhaseRefused = true; '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: another app",
+        ),
+      );
+      _before(
+        begin,
+        'if (sample.vpnTransportUp &&',
+        '_labRealPhaseOpen = true;',
+      );
+      for (final banned in [
+        'disconnect(',
+        'connecting',
+        '_stopTunnel',
+        'XrayPlatform.setOn',
+        'borrowToken',
+      ]) {
+        expect(begin, isNot(contains(banned)), reason: banned);
+      }
       final check = _region(
         controller,
         'Future<RealPathOutcome?> realPathCheck(',
         'Future<List<DpiLabResult>> runDpiLab(',
       );
-      // Prep window (LC6-2: sampler + failed term).
-      _before(
-        check,
-        'final prepState = await _labStateSample();',
-        'await XrayPlatform.setOn(',
-      );
-      _before(
-        check,
-        'if (_labSampleFailed(prepState) ||',
-        'await XrayPlatform.setOn(',
-      );
-      // Settle window, before the fetch (LC6-2).
+      // Head re-validation before EVERY candidate: a
+      // shade stop, a network switch away from the
+      // run fingerprint, or a failed/foreign sample
+      // refuses (null) before any zapret start, config
+      // or fetch — later candidates never grade on the
+      // wrong network under the run's fingerprint.
       expect(
         check,
         contains(
-          'final settled = await _labStateSample(); '
+          'if (!_labRealPhaseOpen || '
+          '_dpiLabCancelRequested) return null; '
+          'await _checkLabNativeStopSeq(); '
           'if (_dpiLabCancelRequested) return null; '
-          'if (_labSampleFailed(settled) || '
-          '_labNativeStopAdvanced(settled) || '
-          '(!settled.running && '
-          '(_labSeqAdvanced(settled.xrayUserStopSeq, '
-          'seqAtCheckStart) || '
-          'settled.paused || settled.userStopped))) {',
+          'await refreshNetworkFingerprint(); '
+          'if (_dpiLabRunFp.isNotEmpty && '
+          'networkFp.isNotEmpty && '
+          'networkFp != _dpiLabRunFp) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "stopped: the network changed ' 'during the "
+          "run, so the remaining strategies ' 'stay "
+          "unverified.', ok: false, ); return null; } "
+          'final phaseSample = await _labStateSample(); '
+          'if (_labSampleFailed(phaseSample) || '
+          '(phaseSample.vpnTransportUp && '
+          '!phaseSample.running && '
+          '!phaseSample.bridgeRunning)) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: another app\\'s VPN ' 'is "
+          "holding the tunnel, so the candidates stay ' "
+          "'unverified.', ok: false, ); return null; } "
+          'var zapStarted = false; try {',
         ),
       );
+      // Zapret singleton: a live session owns it — the
+      // check grades could-not-run (null), never stops
+      // it from under the session; a start failure is a
+      // real candidate failure. PIN UPDATED 2192
+      // (adversarial r5): the Lab starts the proxy
+      // DIRECTLY (stop/start/_awaitSidecarReady),
+      // refuses while a session is connecting, and
+      // never writes the session field. PIN UPDATED
+      // 2192 (adversarial r6): ownership/connecting/
+      // cancel are re-checked after the stop await,
+      // immediately before start, and zapStarted is
+      // set right after a successful start — before
+      // _awaitSidecarReady — so the finally release
+      // owns a proxy whose readiness wait throws.
+      expect(
+        check,
+        contains(
+          'if (shaped.zapretStrategy.isNotEmpty) { '
+          'if (_sessionZapretStrategy.isNotEmpty) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: the Zapret proxy ' 'is in use "
+          "by your session.', ok: false, ); "
+          'return null; } '
+          'if (connecting) return null; '
+          'try { '
+          'await ZapretPlatform.stop(); '
+          'if (_sessionZapretStrategy.isNotEmpty || '
+          'connecting || _dpiLabCancelRequested) { '
+          'return null; } '
+          'final started = await ZapretPlatform.start( '
+          'buildZapretArgs(shaped.zapretStrategy), ); '
+          "if (!started) throw StateError('zapret-start'); "
+          'zapStarted = true; '
+          'await _awaitSidecarReady( '
+          'ZapretPlatform.state, '
+          "'Zapret desync proxy', "
+          'stop: () async { '
+          'if (_sessionZapretStrategy.isEmpty && '
+          '!connecting) { '
+          'await ZapretPlatform.stop(); '
+          '} }, ); '
+          '} on StateError { '
+          "return const RealPathOutcome.fail('zapret'); "
+          '} }',
+        ),
+      );
+      expect(check, isNot(contains('_startZapretForConnect')));
+      expect(check, isNot(contains('_sessionZapretStrategy =')));
+      // Shaped test config through the throwaway core's
+      // loopback SOCKS — the only fetch, sequenced
+      // after the pre-fetch cancel check.
       _before(
         check,
-        'final settled = await _labStateSample();',
-        'final r = await XrayPlatform.realPathFetch(',
+        'if (_dpiLabCancelRequested) return null; '
+            'final String config;',
+        'final r = await XrayPlatform.socksPathFetch(',
       );
+      expect(
+        check,
+        contains(
+          'config = buildTestConfig(shaped, settings, '
+          'serverHostPins: pins);',
+        ),
+      );
+      expect(
+        check,
+        contains(
+          'final r = await XrayPlatform.socksPathFetch( '
+          'config: config, url: dpiLabRealCheckUrl, '
+          'minBytes: dpiLabRealCheckMinBytes, '
+          'timeoutMs: dpiLabRealCheckTimeoutMs, );',
+        ),
+      );
+      // Post-fetch cancel drops the verdict; PIN
+      // UPDATED 2192 (adversarial r4): the fingerprint
+      // is then re-validated (network switch during
+      // the fetch = unverified) before core-start
+      // failure grades could-not-run; any other throw
+      // too. The finally release is ownership AND
+      // not-connecting guarded.
+      expect(
+        check,
+        contains(
+          'if (_dpiLabCancelRequested) return null; '
+          'await refreshNetworkFingerprint(); '
+          // PIN UPDATED 2192 (adversarial r5): post-fetch
+          // transport sample + empty-fp null — a foreign
+          // VPN landing (or unreadable sample / empty
+          // fingerprint) during the fetch grades
+          // unverified, never a verdict.
+          'final postSample = await _labStateSample(); '
+          'if (networkFp.isEmpty || '
+          'networkFp != _dpiLabRunFp || '
+          '_labSampleFailed(postSample) || '
+          '(postSample.vpnTransportUp && '
+          '!postSample.running && '
+          '!postSample.bridgeRunning)) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "ran across a network change, so ' "
+          "'the candidate stays unverified.', "
+          'ok: false, ); return null; } '
+          "if (r == null || r.error == 'core') {",
+        ),
+      );
+      expect(
+        check,
+        contains(
+          '} catch (_) { return null; } finally { '
+          'if (zapStarted && '
+          '_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) {',
+        ),
+      );
+      for (final banned in [
+        'XrayPlatform.setOn',
+        'XrayPlatform.realPathFetch',
+        '_stopTunnel',
+        'disconnect(',
+        'XrayPlatform.state()',
+      ]) {
+        expect(check, isNot(contains(banned)), reason: banned);
+      }
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
@@ -1574,22 +1973,23 @@ void main() {
       expect(
         end,
         contains(
-          // 2191 round 5: + on-state / native-stop legs.
-          'if (_labRestoreStopRequested || '
-          '_labSampleFailed(afterDial) || '
-          'externalOnAfterDial != false || '
-          '_labForeignTransport( afterDial, '
-          'externalOnAfterDial, '
-          'labExternalEngineActive?.call() ?? false, '
-          ') || '
-          '_labNativeStopAdvanced(afterDial) || '
-          '_labSeqAdvanced(afterDial.xrayUserStopSeq, '
-          'seqBeforeDial) || '
-          'snapshotPresentAfterDial != false || '
-          'afterDial.killSwitchHeld || '
-          'afterDial.paused) {',
+          'if (_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false; '
+          "_labProgressCandidateId = ''; "
+          "_labProgressPhase = ''; "
+          '_labHeldCandidateIds.clear(); '
+          'notifyListeners(); }',
         ),
       );
+      // The unowned-zapret stop is end's one await.
+      expect(_count(end, 'await '), 1);
       // Disconnect waits the restore dial out, then stops.
       final disconnect = _region(
         controller,
@@ -1839,12 +2239,13 @@ void main() {
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
-      // LC3-3/LC3-4 exact: throw wrapper + head + paused
-      // + external-active + external-connecting + shade-
-      // stop + awg/warp-held + borrow abort = 8 sites.
-      // LC4-1/LC4-2: + failed-sample + bridge-held = 10.
-      // 2191 round 8: + kill-switch-held refusal = 12.
-      expect(_count(begin, '_labRealPhaseRefused = true;'), 12);
+      // PIN UPDATED by build 2192: begin shrank to five
+      // refusal sites — head (already open/cancelled) +
+      // failed sample + native-stop advanced + foreign
+      // VPN transport + cancel landing during the
+      // sample = 5. Deleting any refusal (or adding a
+      // silent one) breaks the count.
+      expect(_count(begin, '_labRealPhaseRefused = true;'), 5);
       final page = _flat(_src(_pagePath));
       expect(page, contains('xray.dpiLabRealPhaseRefused'));
     });
@@ -1983,37 +2384,50 @@ void main() {
       );
     });
 
-    test('LC3-1: begin/restore veto sees external-'
-        'connecting, not only external-active', () {
+    // PIN REPLACED by build 2192: with no borrow and
+    // no restore, an external engine merely connecting
+    // vetoes nothing at begin/end — what begin judges
+    // is external-ACTIVE as a leg of the foreign-VPN
+    // refusal (Ember's own engine exempts the transport;
+    // a transport nobody owns refuses). End judges no
+    // external state at all.
+    test('LC3-1: foreign-VPN refusal has no external/'
+        'baseline exemption; external-connecting '
+        'vetoes nothing', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
+      // Any VPN transport not owned by an Ember Xray/
+      // Bridge session refuses — external engines and
+      // the run baseline exempt nothing.
       expect(
         begin,
         contains(
-          'if (labExternalConnectInFlight?.call() ?? false) { '
+          'if (sample.vpnTransportUp && '
+          '!sample.running && '
+          '!sample.bridgeRunning) { '
           '_labRealPhaseRefused = true;',
         ),
       );
       _before(
         begin,
-        'if (labExternalConnectInFlight?.call() ?? false)',
+        'if (sample.vpnTransportUp &&',
         '_labRealPhaseOpen = true;',
       );
+      expect(begin, isNot(contains('externalActive')));
+      expect(begin, isNot(contains('labExternalEngineActive')));
+      expect(begin, isNot(contains('_labEngineBaseline')));
+      expect(begin, isNot(contains('labExternalConnectInFlight')));
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
-      expect(
-        end,
-        contains(
-          '(labExternalConnectInFlight?.call() ?? false) || '
-          '_labNativeStopAdvanced(landed) ||',
-        ),
-      );
+      expect(end, isNot(contains('labExternalConnectInFlight')));
+      expect(end, isNot(contains('labExternalEngineActive')));
+      expect(end, isNot(contains('foreignSession')));
     });
 
     test('LC3-2: shade stops advance a Dart-visible '
@@ -2157,8 +2571,15 @@ void main() {
           '_cancelDpiLabRunForConnect(stopOrigin: true);',
         ),
       );
-      // Per-probe check: definition + measure + endure.
-      expect(_count(flat, '_checkLabNativeStopSeq'), 3);
+      // Per-probe check: definition + measure + endure
+      // + realPathCheck head re-validation.
+      expect(_count(flat, '_checkLabNativeStopSeq'), 4);
+      final check = _region(
+        controller,
+        'Future<RealPathOutcome?> realPathCheck(',
+        'Future<List<DpiLabResult>> runDpiLab(',
+      );
+      expect(_count(check, 'await _checkLabNativeStopSeq();'), 1);
       final guarded = _region(
         controller,
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
@@ -2171,6 +2592,9 @@ void main() {
         'droppedAfterCancel.add(r.candidate.id);',
       );
       // Begin refuses over a shade stop too.
+      // PIN UPDATED by build 2192: the judged sample is
+      // begin's one sampler read (`sample`, was the
+      // borrow-era `state`).
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
@@ -2179,32 +2603,58 @@ void main() {
       expect(
         begin,
         contains(
-          'if (_labNativeStopAdvanced(state)) { '
+          'if (_labNativeStopAdvanced(sample)) { '
           '_cancelDpiLabRunForConnect(stopOrigin: true); '
           '_labRealPhaseRefused = true; return false; }',
         ),
       );
     });
 
-    test('LC3-3: begin throw closes incomplete; '
+    // PIN REPLACED by build 2192: begin has no inner
+    // wrapper to throw through — every refusal returns
+    // false with the refused flag set, the guarded run
+    // turns that into the phase-refused throw, and
+    // all-unverified grades derive the same incomplete
+    // close from the grades themselves.
+    test('LC3-3: begin refusal closes incomplete; '
         'all-unverified derives the same', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
+      expect(begin, isNot(contains('_beginRealPathPhaseInner')));
+      expect(begin, isNot(contains('rethrow')));
       expect(
         begin,
         contains(
-          'try { return await _beginRealPathPhaseInner(); } '
-          'catch (_) { _labRealPhaseRefused = true;',
+          'if (_labSampleFailed(sample)) { '
+          '_labRealPhaseRefused = true;',
         ),
       );
-      expect(begin, contains('rethrow;'));
+      expect(
+        begin,
+        contains(
+          'if (sample.vpnTransportUp && '
+          '!sample.running && '
+          '!sample.bridgeRunning) { '
+          '_labRealPhaseRefused = true;',
+        ),
+      );
       final guarded = _region(
         controller,
         'Future<List<DpiLabResult>> _runDpiLabGuarded(',
         'Map<String, DpiLabSavedResult> dpiLabSavedFor(',
+      );
+      expect(
+        guarded,
+        contains(
+          'beginRealChecks: () async { '
+          'if (!await beginRealPathPhase()) { '
+          "throw StateError('real-phase-refused'); } }, "
+          'endRealChecks: () async { '
+          'await endRealPathPhase(); },',
+        ),
       );
       // Derived from grades + no winner, before the
       // network verdict line.
@@ -2214,11 +2664,12 @@ void main() {
         "'DPI Lab: no strategy carried traffic on this '",
       );
       final page = _flat(_src(_pagePath));
+      // PIN UPDATED by build 2192: any() formatting.
       expect(
         page,
         contains(
-          '!results.any( (r) => r.verdict == '
-          'DpiLabVerdict.works, )',
+          '!results.any((r) => r.verdict == '
+          'DpiLabVerdict.works)',
         ),
       );
     });
@@ -2376,8 +2827,13 @@ void main() {
         ),
       );
       // Bridge running visibility in xrayState, parsed
-      // in Dart, snapshotted at run start, refusing the
-      // phase borrow and vetoing the restore.
+      // in Dart, snapshotted at run start.
+      // PIN REPLACED by build 2192: bridgeRunning no
+      // longer refuses a borrow or vetoes a restore —
+      // with running it is the only ownership exempting
+      // a transport from the foreign-VPN refusal at
+      // begin (no external/baseline exemption), and
+      // end judges no bridge state at all.
       expect(
         main,
         contains(
@@ -2405,14 +2861,22 @@ void main() {
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
-      expect(begin, contains('if (state.bridgeRunning) {'));
+      expect(
+        begin,
+        contains(
+          'if (sample.vpnTransportUp && '
+          '!sample.running && '
+          '!sample.bridgeRunning) {',
+        ),
+      );
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
-      expect(end, contains('landed.bridgeRunning ||'));
-      expect(end, contains('beforeDial.bridgeRunning ||'));
+      expect(end, isNot(contains('bridgeRunning')));
+      expect(end, isNot(contains('landed')));
+      expect(end, isNot(contains('beforeDial')));
     });
 
     test('LC4-1: manifest process map pinned beside the '
@@ -2485,10 +2949,12 @@ void main() {
           'sampleSeq > snapshotSeq;',
         ),
       );
-      // Definition + discriminator x3 + phase poll +
-      // borrow + restore + prep/settle/fetch +
-      // did-not-start judge (LC6-2) = 11 sites.
-      expect(_count(flat, '_labSeqAdvanced('), 11);
+      // PIN UPDATED by build 2192: the borrow/restore/
+      // prep/settle/fetch judge sites are deleted with
+      // the TUN borrow — definition + discriminator x3
+      // + phase poll = 5 sites. A new advance judge
+      // anywhere breaks the count.
+      expect(_count(flat, '_labSeqAdvanced('), 5);
       // No Lab advance comparison may return to != —
       // the WG peer walk's two fail-safe teardown
       // checks (a failed read there ends the walk
@@ -2531,6 +2997,8 @@ void main() {
       // Definition + poll + per-probe helper.
       expect(_count(flat, '_adoptLabStopSeqSnapshot('), 3);
       // Begin refuses a failed sample outright.
+      // PIN UPDATED by build 2192: `sample`, not the
+      // borrow-era `state`.
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
@@ -2539,93 +3007,91 @@ void main() {
       expect(
         begin,
         contains(
-          'if (_labSampleFailed(state)) { '
+          'if (_labSampleFailed(sample)) { '
           '_labRealPhaseRefused = true;',
         ),
       );
     });
 
-    test('LC4-3: begin/restore vetoes re-check after '
-        'their awaits, immediately before acting', () {
+    // PIN REPLACED by build 2192: there are no borrow
+    // or restore awaits to re-check after. Begin's one
+    // await is the sampler read; the foreign-VPN
+    // refusal judges that sample, and the cancel latch
+    // is re-checked immediately before the phase flags
+    // open, with nothing awaited between. End awaits
+    // nothing and dials nothing.
+    test('LC4-3: begin re-checks cancel after its sample '
+        'await, immediately before opening; end awaits '
+        'only the unowned-zapret stop', () {
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
-      // Abort test after the borrow await sees external
-      // active/connecting and a landed Bridge session.
       _before(
         begin,
-        'await disconnect(labInternalStopToken: '
-            'borrowToken);',
-        'bridgeAfterBorrow ||',
+        'final sample = await _labStateSample();',
+        'if (sample.vpnTransportUp &&',
       );
+      // PIN UPDATED 2192 (adversarial r4): the final
+      // re-check is cancel OR empty run fingerprint
+      // — a phase with no network identity to grade
+      // against never opens.
+      _before(
+        begin,
+        'if (sample.vpnTransportUp &&',
+        'if (_dpiLabCancelRequested || '
+            '_dpiLabRunFp.isEmpty) { '
+            '_labRealPhaseRefused = true; '
+            'return false; } '
+            '_labRealPhaseOpen = true;',
+      );
+      // Adjacency: final cancel/empty-fingerprint
+      // re-check, then the flags open — no await can
+      // slip between.
       expect(
         begin,
         contains(
-          'if (_dpiLabCancelRequested || connecting || '
-          'bridgeAfterBorrow || foreignAfterBorrow || '
-          'snapshotPresentAfterBorrow != false || '
-          'borrowSampleFailed || '
-          'externalOnAfterBorrow != false || '
-          '(labExternalEngineActive?.call() ?? false) || '
-          '(labExternalConnectInFlight?.call() ?? '
-          'false)) {',
+          'if (_dpiLabCancelRequested || '
+          '_dpiLabRunFp.isEmpty) { '
+          '_labRealPhaseRefused = true; '
+          'return false; } '
+          '_labRealPhaseOpen = true; '
+          '_labRealCheckActive = true;',
         ),
       );
-      _before(begin, 'bridgeAfterBorrow ||', 'connecting = true;');
-      // Restore: pre-dial sample read first, every veto
-      // re-checked, dial flags set only after — in that
-      // order, with nothing awaited between the re-check
-      // and the dial.
+      expect(_count(begin, 'await '), 1);
+      for (final banned in [
+        'disconnect(',
+        'connecting',
+        'XrayPlatform.setOn',
+        '_stopTunnel',
+      ]) {
+        expect(begin, isNot(contains(banned)), reason: banned);
+      }
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
+      // End's one await is the unowned-zapret stop,
+      // before the flags clear; it dials nothing.
+      expect(_count(end, 'await '), 1);
+      expect(end, isNot(contains('select(')));
+      expect(end, isNot(contains('connect(')));
       expect(
         end,
         contains(
-          'final externalOnBeforeDial = '
-          'await _labExternalOn(); '
-          'final snapshotPresentBeforeDial = '
-          'await _labSnapshotEnginePresent(); '
-          'final beforeDial = await _labStateSample(); '
-          'final seqBeforeDial = '
-          'beforeDial.xrayUserStopSeq; '
-          'if (_labSampleFailed(beforeDial)) { '
-          'diagnostics.add(',
+          'if (_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false;',
         ),
-      );
-      expect(
-        end,
-        contains(
-          'final dialVetoed = '
-          '_labSampleFailed(beforeDial) || '
-          '_dpiLabCancelRequested || '
-          '_labRestoreStopRequested || '
-          '_tunnelGen != _labRealPhaseGen || '
-          'externalOnBeforeDial != false || '
-          'externalActiveBeforeDial || '
-          '(labExternalConnectInFlight?.call() ?? false) || '
-          '_labNativeStopAdvanced(beforeDial) || '
-          'beforeDial.bridgeRunning || '
-          'beforeDial.killSwitchHeld || '
-          'snapshotPresentBeforeDial != false || '
-          '_labEngineBaseline.isNotEmpty || '
-          '_labForeignTransport( beforeDial, '
-          'externalOnBeforeDial, '
-          'externalActiveBeforeDial, ) || '
-          '(beforeDial.running && beforeDial.sinceMs != '
-          '_labTestSessionSinceMs); '
-          'var restoreStood = false; '
-          'if (!dialVetoed) { _labRestoreDial = true;',
-        ),
-      );
-      _before(
-        end,
-        'final beforeDial = await _labStateSample();',
-        'select(target, labRestoreDial: true);',
       );
     });
 
@@ -2775,8 +3241,11 @@ void main() {
       );
     });
 
-    test('LC5-2: failed samples refuse/veto at borrow, '
-        'pre-dial, check start; begin checks all three', () {
+    // PIN REPLACED by build 2192: failed-sample judges
+    // at borrow/pre-dial/check-start are gone with the
+    // TUN borrow; begin is the phase's one judge.
+    test('LC5-2: failed sample refuses at begin and at '
+        'check head; end judges no sample', () {
       // The one failed-sample predicate: ANY of the
       // three sequences at -1 (channel failure or a
       // corrupt sequence file) fails the sample.
@@ -2811,88 +3280,110 @@ void main() {
           'return sample; }',
         ),
       );
-      // LC6-2 site counts, exact: predicate definition
-      // + retry loop + per-probe + begin + borrow +
-      // landed + pre-dial x2 + post-dial x3 +
-      // check-start + prep x2 + judge + settle x2 +
-      // fetch x2 + teardown + disconnect = 21, plus
-      // 2191 (SA-2) run-start before/after = 23;
-      // sampler definition + 13 direct call sites
-      // = 14 (2191 round 3: the two run-start
-      // samples ride _labBoundedRead as tear-offs,
-      // pinned in build2191_labgate). The raw
-      // count pin in round 7 is what catches a NEW
-      // acting point on a raw sample (LC6-3).
-      // Round 9: + the pre-marker comparator leg.
-      expect(_count(flat, '_labSampleFailed('), 24);
-      expect(_count(flat, '_labStateSample('), 14);
+      // PIN UPDATED by build 2192: the borrow/landed/
+      // pre-dial/post-dial/prep/judge/settle/fetch/
+      // teardown judge sites are deleted with the TUN
+      // borrow; the check-head re-validation is the
+      // one surviving in-check judge. PIN UPDATED 2192
+      // (adversarial r5): the post-fetch transport
+      // sample is the second in-check judge.
+      // _labSampleFailed sites: definition + retry
+      // loop + per-probe + begin + check head +
+      // check post-fetch + run-start preMarker/
+      // firstRead/atStart + disconnect = 10.
+      // _labStateSample sites: definition + per-probe
+      // + begin + check head + check post-fetch +
+      // disconnect = 6 (run-start rides it as a
+      // tear-off). The raw count pin in round 7
+      // catches a NEW acting point on a raw sample
+      // (LC6-3).
+      expect(_count(flat, '_labSampleFailed('), 10);
+      expect(_count(flat, '_labStateSample('), 6);
       final begin = _region(
         controller,
         'Future<bool> beginRealPathPhase()',
         'Future<void> endRealPathPhase()',
       );
-      // Begin entry: retrying sample, all-three refusal
-      // (a corrupt other-engine sequence alone refuses).
+      // PIN REPLACED by build 2192: begin entry is the
+      // one failed-sample judge — retrying sample, then
+      // refusal before the phase can open (a corrupt
+      // other-engine sequence alone refuses).
       expect(
         begin,
         contains(
-          'state = await _labStateSample(); '
-          'warpSession = state.running && '
-          'state.name == warpSessionName;',
+          'final sample = await _labStateSample(); '
+          'if (_labSampleFailed(sample)) { '
+          '_labRealPhaseRefused = true;',
         ),
       );
-      // Borrow: failed sample aborts the phase before
-      // connecting is stamped (abort chain re-pointed
-      // in LC4-3; the flag's own chain here).
       _before(
         begin,
-        'borrowSampleFailed = _labSampleFailed(afterBorrow);',
-        'connecting = true;',
+        'if (_labSampleFailed(sample)) {',
+        '_labRealPhaseOpen = true;',
       );
-      expect(begin, contains('borrowSampleFailed ||'));
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
-      // Pre-dial veto and post-dial fail-closed stop,
-      // chained (veto chain re-pointed in LC4-3).
-      expect(end, contains('final afterDial = await _labStateSample();'));
-      expect(
-        end,
-        contains(
-          'if (afterDial.running || '
-          '_labSampleFailed(afterDial)) { '
-          'await _stopTunnel(); }',
-        ),
-      );
-      // Check start: failed sample grades could-not-run
-      // before the sequence snapshot and before any
-      // brief session (zap/setOn) can connect.
+      // No pre-dial veto or post-dial stop: end samples
+      // nothing and stops no tunnel (only the unowned
+      // zapret proxy, pinned in LC4-3).
+      expect(end, isNot(contains('_labStateSample')));
+      expect(end, isNot(contains('_labSampleFailed')));
+      expect(end, isNot(contains('_stopTunnel')));
       final check = _region(
         controller,
         'Future<RealPathOutcome?> realPathCheck(',
         'Future<List<DpiLabResult>> runDpiLab(',
       );
+      // The check re-validates at its head through the
+      // sampler (never a raw read): native-stop check,
+      // fingerprint against the run's, then a failed
+      // or foreign phase sample refuses — all before
+      // the zapret ownership judge. Its could-not-run
+      // returns are cancel, network change, foreign
+      // VPN, zapret ownership and core-start failure,
+      // all null (unverified).
       expect(
         check,
         contains(
-          'final checkStart = await _labStateSample(); '
-          'if (_labSampleFailed(checkStart)) { '
-          'diagnostics.add(',
+          'await _checkLabNativeStopSeq(); '
+          'if (_dpiLabCancelRequested) return null; '
+          'await refreshNetworkFingerprint(); '
+          'if (_dpiLabRunFp.isNotEmpty && '
+          'networkFp.isNotEmpty && '
+          'networkFp != _dpiLabRunFp) {',
+        ),
+      );
+      expect(
+        check,
+        contains(
+          'final phaseSample = await _labStateSample(); '
+          'if (_labSampleFailed(phaseSample) || '
+          '(phaseSample.vpnTransportUp && '
+          '!phaseSample.running && '
+          '!phaseSample.bridgeRunning)) {',
         ),
       );
       _before(
         check,
-        'if (_labSampleFailed(checkStart))',
-        'final seqAtCheckStart = '
-            'checkStart.xrayUserStopSeq;',
+        'final phaseSample = await _labStateSample();',
+        'if (_sessionZapretStrategy.isNotEmpty) {',
       );
-      _before(
+      // PIN UPDATED 2192 (adversarial r5): head +
+      // post-fetch samples.
+      expect(_count(check, '_labStateSample('), 2);
+      expect(check, isNot(contains('XrayPlatform.state()')));
+      expect(check, contains('if (_sessionZapretStrategy.isNotEmpty) {'));
+      expect(
         check,
-        'final seqAtCheckStart = '
-            'checkStart.xrayUserStopSeq;',
-        'await XrayPlatform.setOn(',
+        contains(
+          "if (r == null || r.error == 'core') { "
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: the test core ' 'did not "
+          "start.', ok: false, ); return null; }",
+        ),
       );
     });
 
@@ -3044,8 +3535,9 @@ void main() {
       );
     });
 
-    test('LC6-2: in-check samples judge through the '
-        'sampler, still-failed cancels/unverified', () {
+    test('LC6-2: per-probe samples judge through the '
+        'sampler; in-check cancel/core/zapret drop to '
+        'unverified', () {
       // Per-probe: failed sample cancels before the
       // verdict can be emitted.
       final perProbe = _region(
@@ -3074,105 +3566,149 @@ void main() {
         'Future<RealPathOutcome?> realPathCheck(',
         'Future<List<DpiLabResult>> runDpiLab(',
       );
-      // Check start: the refusal RETURN is pinned
-      // (LC6-3: deleting it graded the candidate on a
-      // dead discriminator, lock green), and the latch
-      // + shade-stop re-checks sit after the sampler
-      // retry and BEFORE zap stop-firsts the proxy.
+      // PIN REPLACED by build 2192: in-check samples
+      // (prep/judge/settle/fetch/teardown) are deleted
+      // with the test session — the one surviving
+      // in-check sample is the head re-validation
+      // (native-stop, run fingerprint, failed/foreign
+      // phase sample), through the sampler only; the
+      // check opens no TUN and stops no tunnel. Cancel
+      // still drops the verdict at the head, pre-fetch
+      // and post-fetch checks; zapret ownership and
+      // core-start failure grade could-not-run (null),
+      // never a failure.
       expect(
         check,
         contains(
-          'final checkStart = await _labStateSample(); '
-          'if (_labSampleFailed(checkStart)) { '
-          "diagnostics.add( 'dpilab', "
-          "'The real check could not run: the session ' "
-          "'state could not be read.', ok: false, ); "
-          'return null; } '
+          'await _checkLabNativeStopSeq(); '
           'if (_dpiLabCancelRequested) return null; '
-          'if (_labNativeStopAdvanced(checkStart)) { '
-          '_cancelDpiLabRunForConnect(stopOrigin: true); '
-          '_releaseLabPhaseConnecting(); return null; } '
-          '_labTestSessionSinceMs = 0; '
-          '_labTestSessionGen = -1; '
-          'final seqAtCheckStart = '
-          'checkStart.xrayUserStopSeq; try {',
+          'await refreshNetworkFingerprint(); '
+          'if (_dpiLabRunFp.isNotEmpty && '
+          'networkFp.isNotEmpty && '
+          'networkFp != _dpiLabRunFp) {',
+        ),
+      );
+      expect(
+        check,
+        contains(
+          'final phaseSample = await _labStateSample(); '
+          'if (_labSampleFailed(phaseSample) || '
+          '(phaseSample.vpnTransportUp && '
+          '!phaseSample.running && '
+          '!phaseSample.bridgeRunning)) {',
         ),
       );
       _before(
         check,
+        'final phaseSample = await _labStateSample();',
+        'final r = await XrayPlatform.socksPathFetch(',
+      );
+      // PIN UPDATED 2192 (adversarial r5): head +
+      // post-fetch samples.
+      expect(_count(check, '_labStateSample('), 2);
+      expect(check, isNot(contains('XrayPlatform.state()')));
+      expect(
+        check,
+        contains(
+          'if (!_labRealPhaseOpen || '
+          '_dpiLabCancelRequested) return null;',
+        ),
+      );
+      expect(
+        check,
+        contains(
+          'if (_sessionZapretStrategy.isNotEmpty) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: the Zapret proxy ' 'is in use "
+          "by your session.', ok: false, ); "
+          'return null; }',
+        ),
+      );
+      // PIN UPDATED 2192 (adversarial r5): Lab-direct
+      // zap start, never the connect funnel's starter.
+      _before(
+        check,
+        'if (_sessionZapretStrategy.isNotEmpty) {',
+        'await ZapretPlatform.start(',
+      );
+      expect(check, isNot(contains('_startZapretForConnect')));
+      expect(check, isNot(contains('_sessionZapretStrategy =')));
+      _before(
+        check,
         'if (_dpiLabCancelRequested) return null; '
-            'if (_labNativeStopAdvanced(checkStart))',
-        'await _startZapretForConnect(',
+            'final String config;',
+        'final r = await XrayPlatform.socksPathFetch(',
       );
-      // Prep / judge / settle / fetch-fail: sampler +
-      // failed term chained into the cancel.
       expect(
         check,
         contains(
-          'final prepState = await _labStateSample(); '
           'if (_dpiLabCancelRequested) return null; '
-          'if (_labSampleFailed(prepState) || '
-          '_labNativeStopAdvanced(prepState) || '
-          '_labSeqAdvanced(prepState.xrayUserStopSeq, '
-          'seqAtCheckStart) || prepState.paused) {',
+          'await refreshNetworkFingerprint(); '
+          // PIN UPDATED 2192 (adversarial r5): post-fetch
+          // transport sample + empty-fp null — a foreign
+          // VPN landing (or unreadable sample / empty
+          // fingerprint) during the fetch grades
+          // unverified, never a verdict.
+          'final postSample = await _labStateSample(); '
+          'if (networkFp.isEmpty || '
+          'networkFp != _dpiLabRunFp || '
+          '_labSampleFailed(postSample) || '
+          '(postSample.vpnTransportUp && '
+          '!postSample.running && '
+          '!postSample.bridgeRunning)) { '
+          "diagnostics.add( 'dpilab', 'The real check "
+          "ran across a network change, so ' "
+          "'the candidate stays unverified.', "
+          'ok: false, ); return null; } '
+          "if (r == null || r.error == 'core') { "
+          "diagnostics.add( 'dpilab', 'The real check "
+          "could not run: the test core ' 'did not "
+          "start.', ok: false, ); return null; }",
         ),
       );
       expect(
         check,
         contains(
-          'final judge = await _labStateSample(); '
-          'if (!_dpiLabCancelRequested && '
-          '(_labSampleFailed(judge) || '
-          '_labNativeStopAdvanced(judge) || '
-          '_labSeqAdvanced(judge.xrayUserStopSeq, '
-          'seqAtCheckStart) || judge.paused || '
-          'judge.userStopped)) { '
-          '_cancelDpiLabRunForConnect(stopOrigin: true);',
+          '} finally { if (zapStarted && '
+          '_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); }',
         ),
       );
-      expect(
-        check,
-        contains(
-          '_labTestSessionSinceMs = state.sinceMs; '
-          '_labTestSessionGen = _tunnelGen;',
-        ),
-      );
-      expect(
-        check,
-        contains(
-          'final after = await _labStateSample(); '
-          'if (_dpiLabCancelRequested) return null; '
-          'if (_labSampleFailed(after) || '
-          '_labNativeStopAdvanced(after)) {',
-        ),
-      );
-      // Teardown: sampler, sinceMs identification, and
-      // the generation-guarded blind stop on a
-      // still-failed sample.
-      expect(
-        check,
-        contains(
-          'final now = await _labStateSample(); '
-          'if ((now.running && '
-          'now.sinceMs == _labTestSessionSinceMs) || '
-          '(_labSampleFailed(now) && '
-          '_tunnelGen == _labTestSessionGen)) { '
-          'await _stopTunnel(); }',
-        ),
-      );
-      // End-phase landed gate and restore-wait
-      // disconnect: sampler + failed term.
+      for (final banned in [
+        'XrayPlatform.setOn',
+        'XrayPlatform.realPathFetch',
+        '_stopTunnel',
+        'disconnect(',
+      ]) {
+        expect(check, isNot(contains(banned)), reason: banned);
+      }
+      // End-phase: no landed gate, no restore — stops
+      // only the unowned zapret proxy, then clears;
+      // samples nothing.
       final end = _region(
         controller,
         'Future<void> endRealPathPhase()',
         'Future<RealPathOutcome?> realPathCheck(',
       );
-      expect(end, contains('final landed = await _labStateSample();'));
+      expect(end, isNot(contains('_labStateSample')));
+      expect(end, isNot(contains('landed')));
+      expect(end, isNot(contains('foreignSession')));
       expect(
         end,
         contains(
-          'final foreignSession = '
-          '_labSampleFailed(landed) ||',
+          'if (_sessionZapretStrategy.isEmpty && '
+          // PIN UPDATED 2192 (adversarial r4): zap stop
+          // guarded by session-empty + !connecting
+          // (the controller field).
+          '!connecting) { try { '
+          'await ZapretPlatform.stop(); } catch (_) { '
+          '} } '
+          '_labRealPhaseOpen = false; '
+          '_labRealCheckActive = false;',
         ),
       );
       final disconnect = _region(
@@ -3195,17 +3731,19 @@ void main() {
     test('LC6-3: raw state() site counts catch new '
         'acting points', () {
       // Every Lab judge point reads through the sampler;
-      // the ONLY raw reads left in Lab regions are the
+      // the ONLY raw read left in Lab regions is the
       // poll tick's sample (its discriminators act only
       // on positive evidence: userStopped/paused flags
       // and seq-guarded advances, both false/-1 on a
-      // failed read) and realPathCheck's setOn wait loop
-      // (waits for running, judges nothing — the judge
-      // sample after it decides). A new acting point on
-      // a raw sample anywhere in the controller breaks
-      // the total; one inside a Lab region breaks its
+      // failed read). A new acting point on a raw
+      // sample anywhere in the controller breaks the
+      // total; one inside a Lab region breaks its
       // region count too.
-      expect(_count(flat, 'XrayPlatform.state()'), 17);
+      // PIN UPDATED by build 2192: realPathCheck's setOn
+      // wait loop is deleted with the TUN borrow, so
+      // the check region drops to zero raw reads and
+      // the controller total drops by one.
+      expect(_count(flat, 'XrayPlatform.state()'), 16);
       final regions = <String, (String, String, int)>{
         'per-probe': (
           'Future<void> _checkLabNativeStopSeq()',
@@ -3225,7 +3763,7 @@ void main() {
         'check': (
           'Future<RealPathOutcome?> realPathCheck(',
           'Future<List<DpiLabResult>> runDpiLab(',
-          1,
+          0,
         ),
         'run-start': (
           'Future<List<DpiLabResult>> runDpiLab(',
@@ -3243,20 +3781,17 @@ void main() {
         final region = _region(controller, spec.$1, spec.$2);
         expect(_count(region, 'XrayPlatform.state()'), spec.$3, reason: name);
       });
-      // The two surviving raw reads are exactly the
-      // named shapes.
+      // PIN REPLACED by build 2192: the poll tick's is
+      // the sole surviving raw read in a Lab region,
+      // exactly the named shape; the check reads no
+      // state at all.
       final check = _region(
         controller,
         'Future<RealPathOutcome?> realPathCheck(',
         'Future<List<DpiLabResult>> runDpiLab(',
       );
-      expect(
-        check,
-        contains(
-          'state = await XrayPlatform.state(); '
-          'if (state.running) break;',
-        ),
-      );
+      expect(check, isNot(contains('XrayPlatform.state()')));
+      expect(check, isNot(contains('XrayPlatform.setOn')));
       final poll = _region(
         controller,
         'Future<void> _pollTick()',

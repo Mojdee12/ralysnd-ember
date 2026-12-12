@@ -72,16 +72,20 @@ import 'zapret_args.dart';
 const dpiLabQuickBudgetMs = 8000;
 
 /// Build 2166: the real-traffic standard a strategy must
-/// meet to be called CONFIRMED. The Lab's own probes (the
-/// quick delay round and the 5.4 s endurance hold) ride a
-/// throwaway core's loopback SOCKS — they never cross the
-/// TUN bridge, so on the owner's carrier they have
-/// "confirmed" strategies whose real browsing died seconds
-/// later. A works verdict therefore now additionally
-/// requires a real-path check: an HTTP 200 fetch of this
-/// URL through the REAL session (over the TUN bridge),
-/// delivering at least [dpiLabRealCheckMinBytes] of the
-/// page within [dpiLabRealCheckTimeoutMs].
+/// meet to be called CONFIRMED. The quick delay round and
+/// the 5.4 s endurance hold are tiny loopback probes, so a
+/// works verdict additionally requires a full-page fetch:
+/// HTTP 200 and at least [dpiLabRealCheckMinBytes] within
+/// [dpiLabRealCheckTimeoutMs]. Build 2192: that fetch rides
+/// the candidate's own throwaway core SOCKS by domain. The
+/// 2166-2191 form borrowed the real TUN per candidate; on
+/// the owner's device that read as Ember connecting itself
+/// mid-test, and its bound-socket fetch failed every
+/// candidate systemically. The shaping under test lives in
+/// the outbound, which the throwaway core exercises exactly;
+/// the TUN bridge is common to every candidate and is proven
+/// by the normal session proof, not re-proven per strategy.
+/// No VPN opens during a Lab run.
 const dpiLabRealCheckUrl = 'https://www.youtube.com/';
 
 /// The minimum bytes of the real-check page that must
@@ -1117,6 +1121,12 @@ class DpiLabResult {
     // call site stays valid; -1 unless the real-path
     // post-pass graded this result.
     this.realMs = -1,
+    // Build 2192: the real check's failure stage
+    // (dns/connect/tls/http-N/short-body/timeout/core),
+    // '' when it passed or never ran. The row names it, so
+    // a systemic fetch failure is distinguishable from a
+    // strategy failure on the page, not only in the journal.
+    this.realError = '',
   });
 
   final DpiLabCandidate candidate;
@@ -1144,6 +1154,10 @@ class DpiLabResult {
   /// exactly the probe-blindness lie build 2166 removes.
   final int realMs;
 
+  /// Build 2192: failure stage of the real check, '' when
+  /// it passed or never ran (see the constructor).
+  final String realError;
+
   /// The delay the UI may show for this result (build
   /// 2166): the real check's delay for a real-confirmed
   /// works verdict, and -1 — show no number — for every
@@ -1152,18 +1166,98 @@ class DpiLabResult {
       verdict == DpiLabVerdict.works && realMs >= 0 ? realMs : -1;
 }
 
-/// The run's winner: the first CONFIRMED result, or null —
-/// a freezes result is evidence, not a win. Build 2166:
-/// this stays "first works" — with a real check wired,
-/// works now means REAL-confirmed (the real-path post-pass
-/// graded it), so the first works is the first strategy
-/// proven over the real session, not merely the first
-/// whose loopback probes answered.
+/// The run's winner: the FASTEST confirmed result, or null
+/// (build 2192 — owner verdict: results must be ordered by
+/// ping and BEST must mean best ping; up to 2191 this was
+/// the first works in probe order). Confirmed means works
+/// with a measured real-check delay; the lowest [realMs]
+/// wins, ties break by quick ms then probe order. A legacy
+/// works row with no real grade ranks after every measured
+/// one. A freezes result is evidence, not a win.
 DpiLabResult? dpiLabWinner(List<DpiLabResult> results) {
+  DpiLabResult? best;
   for (final r in results) {
-    if (r.verdict == DpiLabVerdict.works) return r;
+    if (r.verdict != DpiLabVerdict.works) continue;
+    if (best == null || _dpiLabWorksCompare(r, best) < 0) best = r;
   }
-  return null;
+  return best;
+}
+
+/// Measured works before legacy works, then realMs, then
+/// quick ms. Probe-order stability is the caller's sort.
+int _dpiLabWorksCompare(DpiLabResult a, DpiLabResult b) {
+  final aMeasured = a.realMs >= 0;
+  final bMeasured = b.realMs >= 0;
+  if (aMeasured != bMeasured) return aMeasured ? -1 : 1;
+  if (aMeasured && a.realMs != b.realMs) return a.realMs - b.realMs;
+  final aMs = a.ms < 0 ? 1 << 30 : a.ms;
+  final bMs = b.ms < 0 ? 1 << 30 : b.ms;
+  return aMs - bMs;
+}
+
+/// Build 2192: display order for Lab rows — ordered by ping,
+/// honestly. Fresh results first: measured works by realMs,
+/// legacy works, then answered-but-unconfirmed tiers
+/// (unverified, unconfirmed, freezes, realFailed) each by
+/// labelled quick ms, then blocked. Saved-only rows follow
+/// in the same tier order (never outranking fresh evidence,
+/// never BEST), then untested candidates in probe order.
+/// Probe order is the stable tie-break everywhere. The page
+/// freezes this order while a run streams and reorders once
+/// at the end, so rows never jump under the owner's thumb.
+List<DpiLabCandidate> dpiLabOrderedCandidates({
+  required List<DpiLabCandidate> candidates,
+  required List<DpiLabResult> fresh,
+  required Map<String, DpiLabSavedResult> saved,
+}) {
+  final probeIndex = {
+    for (var i = 0; i < candidates.length; i++) candidates[i].id: i,
+  };
+  final freshById = {for (final r in fresh) r.candidate.id: r};
+  int tier(DpiLabResult r) => switch (r.verdict) {
+    DpiLabVerdict.works => r.realMs >= 0 ? 0 : 1,
+    DpiLabVerdict.unverified => 2,
+    DpiLabVerdict.unconfirmed => 3,
+    DpiLabVerdict.freezes => 4,
+    DpiLabVerdict.realFailed => 5,
+    DpiLabVerdict.blocked => 6,
+  };
+  int compareResults(DpiLabResult a, DpiLabResult b) {
+    final t = tier(a) - tier(b);
+    if (t != 0) return t;
+    if (a.verdict == DpiLabVerdict.works) {
+      final w = _dpiLabWorksCompare(a, b);
+      if (w != 0) return w;
+    } else if (a.verdict != DpiLabVerdict.blocked) {
+      final aMs = a.ms < 0 ? 1 << 30 : a.ms;
+      final bMs = b.ms < 0 ? 1 << 30 : b.ms;
+      if (aMs != bMs) return aMs - bMs;
+    }
+    return (probeIndex[a.candidate.id] ?? 0) -
+        (probeIndex[b.candidate.id] ?? 0);
+  }
+
+  final freshRows = [
+    for (final c in candidates)
+      if (freshById[c.id] != null) freshById[c.id]!,
+  ]..sort(compareResults);
+  final savedRows = <DpiLabResult>[];
+  final untested = <DpiLabCandidate>[];
+  for (final c in candidates) {
+    if (freshById.containsKey(c.id)) continue;
+    final s = saved[c.id]?.toResult();
+    if (s != null) {
+      savedRows.add(s);
+    } else {
+      untested.add(c);
+    }
+  }
+  savedRows.sort(compareResults);
+  return [
+    for (final r in freshRows) r.candidate,
+    for (final r in savedRows) r.candidate,
+    ...untested,
+  ];
 }
 
 /// Whether [result] may be filed as a network's remembered
@@ -1222,6 +1316,7 @@ class DpiLabSavedResult {
     // value is threaded through of()/toResult()/toJson()/
     // fromJson() below.
     this.realMs = -1,
+    this.realError = '',
   });
 
   final String candidateId;
@@ -1239,6 +1334,10 @@ class DpiLabSavedResult {
   /// the measurement — including every book written before
   /// build 2166, whose JSON carries no 'rms' key.
   final int realMs;
+
+  /// Build 2192: the real check's failure stage, persisted
+  /// with the row ('' when it passed or never ran).
+  final String realError;
 
   /// When the evidence was measured (epoch ms).
   final int measuredMs;
@@ -1266,6 +1365,7 @@ class DpiLabSavedResult {
     // Build 2166: the real check's delay is part of the
     // evidence — a saved works row must keep it.
     realMs: r.realMs,
+    realError: r.realError,
   );
 
   /// The result in the shape the row / pick machinery
@@ -1287,6 +1387,7 @@ class DpiLabSavedResult {
       // works row still presents its real ping (and only
       // that) via DpiLabResult.displayMs.
       realMs: realMs,
+      realError: realError,
     );
   }
 
@@ -1303,6 +1404,7 @@ class DpiLabSavedResult {
     // book written before this build has no such key and
     // reads back as -1 (see fromJson).
     'rms': realMs,
+    if (realError.isNotEmpty) 'rerr': realError,
   };
 
   static int _savedInt(Object? raw) =>
@@ -1318,9 +1420,7 @@ class DpiLabSavedResult {
     if (raw is! Map) return null;
     if (dpiLabCandidateById(candidateId) == null) return null;
     final v = raw['v'];
-    final verdict = v is String
-        ? DpiLabVerdict.values.asNameMap()[v]
-        : null;
+    final verdict = v is String ? DpiLabVerdict.values.asNameMap()[v] : null;
     if (verdict == null) return null;
     final at = raw['at'];
     if (at is! num || !at.isFinite) return null;
@@ -1338,6 +1438,7 @@ class DpiLabSavedResult {
       // so a pre-2166 book (no 'rms') decodes with no real
       // delay — honest, never a fabricated ping.
       realMs: _savedInt(raw['rms']),
+      realError: raw['rerr'] is String ? raw['rerr'] as String : '',
     );
   }
 }
@@ -1419,9 +1520,7 @@ class DpiLabResultBook {
 
   Map<String, dynamic> toJson() => {
     for (final e in _byProfile.entries)
-      e.key: {
-        for (final r in e.value.entries) r.key: r.value.toJson(),
-      },
+      e.key: {for (final r in e.value.entries) r.key: r.value.toJson()},
   };
 
   /// Reads a stored book. Every entry is validated on its
@@ -1512,12 +1611,17 @@ typedef DpiLabEndure = Future<Map<String, int>?> Function(String config);
 /// check could not run — and is never a pass and never a
 /// fail.
 class RealPathOutcome {
-  const RealPathOutcome.pass(this.ms);
-  const RealPathOutcome.fail() : ms = -1;
+  const RealPathOutcome.pass(this.ms) : error = '';
+  const RealPathOutcome.fail([this.error = '']) : ms = -1;
 
   /// The real fetch's measured delay (ms) on a pass;
   /// -1 on a fail.
   final int ms;
+
+  /// Build 2192: the fetch's failure stage on a fail
+  /// (dns/connect/tls/http-N/short-body/timeout), '' on a
+  /// pass. Carried onto the result row.
+  final String error;
 
   bool get passed => ms >= 0;
 }
@@ -1533,11 +1637,10 @@ class RealPathOutcome {
 /// it could not run (a platform blocker, a session that
 /// would not start): null grades the candidate
 /// [DpiLabVerdict.unverified], never a pass, never a fail.
-typedef DpiLabRealCheck =
-    Future<RealPathOutcome?> Function(
-      DpiLabCandidate candidate,
-      Profile shapedProfile,
-    );
+typedef DpiLabRealCheck = Future<RealPathOutcome?> Function(
+  DpiLabCandidate candidate,
+  Profile shapedProfile,
+);
 
 /// Runs discovery for [profile] on the current network:
 /// candidates in probe order, sequentially (throwaway cores
@@ -1620,6 +1723,13 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
   DpiLabRealCheck? realCheck,
   Future<void> Function()? beginRealChecks,
   Future<void> Function()? endRealChecks,
+  // Build 2192: live progress for the page — (candidateId,
+  // phase) with phase 'probing' | 'held' | 'real-check'.
+  // The page derives Testing/Waiting from this instead of
+  // guessing from result absence (held candidates have no
+  // result until graded, so the guess pointed at them for
+  // the whole post-pass).
+  void Function(String candidateId, String phase)? onProgress,
 }) async {
   // Build 2166: results are collected into probe-order
   // SLOTS. A slot starts null only for a HELD pre-filter
@@ -1639,6 +1749,7 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
     if (realCheck != null && result.verdict == DpiLabVerdict.works) {
       // Held for the real-path post-pass: not reported,
       // not returned, until real traffic grades it.
+      onProgress?.call(result.candidate.id, 'held');
       held[slots.length] = result;
       slots.add(null);
       return;
@@ -1654,12 +1765,37 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
   // if a future caller forgets to.
   if (dpiLabEligible(profile)) {
     if (race) {
-      final candidates = dpiLabCandidatesFor(
-        profile,
-      ).where((c) => !excludeIds.contains(c.id)).toList();
-      for (var i = 0; i < candidates.length; i += 4) {
+      final candidates = dpiLabCandidatesFor(profile)
+          .where((c) => !excludeIds.contains(c.id))
+          .toList();
+      // Build 2192: zap candidates never race — they share
+      // ONE desync proxy port, so parallel prepares overwrite
+      // each other's arguments and a release stops a
+      // sibling's proxy mid-probe. Zap rows probe singly;
+      // the rest chunk by four as before.
+      final chunks = <List<DpiLabCandidate>>[];
+      var pending = <DpiLabCandidate>[];
+      for (final c in candidates) {
+        if (isZapretCandidate(c.id)) {
+          if (pending.isNotEmpty) {
+            chunks.add(pending);
+            pending = [];
+          }
+          chunks.add([c]);
+        } else {
+          pending.add(c);
+          if (pending.length == 4) {
+            chunks.add(pending);
+            pending = [];
+          }
+        }
+      }
+      if (pending.isNotEmpty) chunks.add(pending);
+      for (final chunk in chunks) {
         if (isCancelled?.call() ?? false) break;
-        final chunk = candidates.skip(i).take(4).toList();
+        for (final c in chunk) {
+          onProgress?.call(c.id, 'probing');
+        }
         final chunkResults = await Future.wait([
           for (final candidate in chunk)
             _probeCandidate(
@@ -1685,6 +1821,7 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
       for (final candidate in dpiLabCandidatesFor(profile)) {
         if (excludeIds.contains(candidate.id)) continue;
         if (isCancelled?.call() ?? false) break;
+        onProgress?.call(candidate.id, 'probing');
         final result = await _probeCandidate(
           profile,
           settings,
@@ -1724,7 +1861,10 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
         slots[entry.key] = graded;
         onResult?.call(graded);
       }
-      return [for (final r in slots) if (r != null) r];
+      return [
+        for (final r in slots)
+          if (r != null) r,
+      ];
     }
     var beginFailed = false;
     try {
@@ -1751,6 +1891,7 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
             -1,
           );
         } else {
+          onProgress?.call(entry.value.candidate.id, 'real-check');
           RealPathOutcome? outcome;
           try {
             outcome = await realCheck(
@@ -1773,10 +1914,11 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
               DpiLabVerdict.works,
               o.ms,
             ),
-            _ => _dpiLabWithRealVerdict(
+            final o => _dpiLabWithRealVerdict(
               entry.value,
               DpiLabVerdict.realFailed,
               -1,
+              o.error,
             ),
           };
         }
@@ -1801,7 +1943,10 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
       }
     }
   }
-  return [for (final r in slots) if (r != null) r];
+  return [
+    for (final r in slots)
+      if (r != null) r,
+  ];
 }
 
 /// Build 2166: [held] re-graded by the real-path post-pass.
@@ -1813,8 +1958,9 @@ Future<List<DpiLabResult>> runDpiLabDiscovery({
 DpiLabResult _dpiLabWithRealVerdict(
   DpiLabResult held,
   DpiLabVerdict verdict,
-  int realMs,
-) => DpiLabResult(
+  int realMs, [
+  String realError = '',
+]) => DpiLabResult(
   candidate: held.candidate,
   verdict: verdict,
   ms: held.ms,
@@ -1823,6 +1969,7 @@ DpiLabResult _dpiLabWithRealVerdict(
   p1: held.p1,
   p2: held.p2,
   realMs: realMs,
+  realError: realError,
 );
 
 Future<DpiLabResult> _probeCandidate(

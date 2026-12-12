@@ -45,6 +45,25 @@
 // is bracketed for v6 with the port only when explicit
 // and non-default, and hostname+OFF never appends the
 // port (2189's bare host).
+//
+// PIN UPDATED by build 2192 (adversarial): the Lab real
+// check left realPathFetch for a throwaway-core SOCKS
+// fetch (socksPathFetch), so the proof is now the sole
+// Dart call site plumbing ipv6Route — the Lab
+// replacement is pinned in its place. realPathFetch
+// itself gained: strict ownerUid VPN-network selection
+// (API 31+ no foreign first-VPN fallback — no own-UID
+// network is no-vpn; pre-31 first-VPN), resolution
+// capped per hop at half of what remains
+// (elapsedRealtime() + remaining() / 2), a per-address
+// connect cap, and a per-address soTimeout cap
+// (minOf(6000, remaining() / 2) after connect when
+// several addresses remain); the DoH endpoint loop gained
+// a 3 s per-endpoint attempt cap (attemptRemaining =
+// min of the phase-capped budget and the attempt slice,
+// so it can only tighten the R-1 AAAA reserve, never
+// extend it). Every guarantee below is unchanged; the
+// chains/counts now pin the 2192 shape of it.
 
 import 'dart:io';
 
@@ -140,22 +159,49 @@ void main() {
       'fun exitInfo(',
     );
 
-    test('both Dart call sites pass settings.ipv6Route', () {
+    // PIN UPDATED by build 2192: the Lab real check no
+    // longer borrows the TUN via realPathFetch — it runs
+    // a throwaway core and fetches by domain over its
+    // SOCKS (socksPathFetch), so it needs no ipv6Route
+    // plumbing (the candidate core resolves/dials, v6
+    // included, per its own config). The session proof
+    // is the sole realPathFetch call site left, and the
+    // Lab replacement is pinned here so the second site
+    // cannot silently drift back onto the TUN fetch or
+    // borrow the live session's SOCKS port/auth.
+    test('sole Dart call site (proof) passes '
+        'settings.ipv6Route; Lab uses the throwaway '
+        'SOCKS fetch', () {
       final controller = _flat(_src(_controllerPath));
-      final calls = <String>[];
-      var at = 0;
-      while (true) {
-        at = controller.indexOf('XrayPlatform.realPathFetch(', at);
-        if (at < 0) break;
-        final end = controller.indexOf(');', at);
-        calls.add(controller.substring(at, end));
-        at = end;
+      List<String> callsFor(String fn) {
+        final calls = <String>[];
+        var at = 0;
+        while (true) {
+          at = controller.indexOf('XrayPlatform.$fn(', at);
+          if (at < 0) break;
+          final end = controller.indexOf(');', at);
+          calls.add(controller.substring(at, end));
+          at = end;
+        }
+        return calls;
       }
-      expect(calls.length, 2);
+
+      final calls = callsFor('realPathFetch');
+      expect(calls.length, 1);
       for (final call in calls) {
         expect(call, contains('ipv6Route: settings.ipv6Route'));
         expect(call, contains('socksPort: settings.socksPort'));
+        // Build 2192 renamed the credential getters
+        // _lanUser/_lanPass -> _socksUser/_socksPass.
+        expect(call, contains('socksUser: _socksUser'));
+        expect(call, contains('socksPass: _socksPass'));
       }
+      final lab = callsFor('socksPathFetch');
+      expect(lab.length, 1);
+      expect(lab.single, contains('config: config'));
+      expect(lab.single, contains('url: dpiLabRealCheckUrl'));
+      expect(lab.single, isNot(contains('ipv6Route')));
+      expect(lab.single, isNot(contains('socksPort')));
     });
 
     test('the platform channel carries ipv6Route, default OFF', () {
@@ -203,15 +249,37 @@ void main() {
           '): Map<String, Any> {',
         ),
       );
+      // PIN UPDATED by build 2192 (adversarial):
+      // resolution is capped per hop at half of what
+      // remains (resolveDeadline = elapsedRealtime() +
+      // remaining() / 2, recomputed each redirect hop —
+      // not an absolute deadline from the first hop) — the
+      // budget lambda handed to the resolve is
+      // min(remaining, deadline - now), so a stalled DoH
+      // (the A phase was uncapped; only AAAA had the R-1
+      // reserve) cannot starve the fetch it enables. The
+      // auth set/clear bracketing and the ipv6Route
+      // argument are unchanged, and the R-1 reserve inside
+      // the resolve now subtracts from this already-capped
+      // budget.
       expect(
         fetch,
         contains(
+          'val resolveDeadline = '
+          'SystemClock.elapsedRealtime() + remaining() / 2 '
+          'val addresses = try { '
           'setSocksAuth(socksUser, socksPass, socksPort) '
           'resolveViaCoreDoh(host, socksPort, ipv6Route) { '
-          'remaining() } '
+          'minOf( remaining(), '
+          '(resolveDeadline - '
+          'SystemClock.elapsedRealtime()).toInt(), ) } '
           '} finally { setSocksAuth("", "", socksPort) }',
         ),
       );
+      // The deadline is named only at its construction
+      // and inside the capped lambda — no second,
+      // divergent resolution deadline can creep in.
+      expect(_count(fetch, 'resolveDeadline'), 2);
       expect(
         resolve,
         contains(
@@ -269,6 +337,14 @@ void main() {
     });
 
     test('AAAA rides the same endpoints and shared budget', () {
+      // PIN UPDATED by build 2192: each endpoint attempt
+      // is capped at 3 s (attemptRemaining) so a stalled
+      // first endpoint reaches the fallback instead of
+      // consuming the whole resolution budget. The cap
+      // is min(phase-capped remainingMs, 3 s slice), so
+      // the attempt can only tighten the shared budget —
+      // same endpoints, same budget, same SOCKS port for
+      // A and AAAA, exactly as before.
       expect(
         resolve,
         contains(
@@ -276,6 +352,12 @@ void main() {
           '"https://cloudflare-dns.com/dns-query", '
           '"https://dns.google/resolve", )) { '
           'if (remainingMs() <= 0) return out '
+          'val attemptStart = '
+          'SystemClock.elapsedRealtime() '
+          'fun attemptRemaining(): Int = minOf( '
+          'remainingMs(), '
+          '(3000 - (SystemClock.elapsedRealtime() - '
+          'attemptStart)).toInt(), ) '
           'try { val conn = openViaSocks( '
           r'URL("$endpoint?name=$host&$query"), socksPort, )',
         ),
@@ -339,25 +421,60 @@ void main() {
       expect(_count(resolve, 'sharedRemainingMs'), 3);
       expect(_count(resolve, 'aaaaReserveMs'), 2);
       expect(_count(resolve, 'val remainingMs'), 1);
+      // PIN UPDATED by build 2192: the endpoint loop's
+      // consumers now read attemptRemaining() — the 3 s
+      // per-endpoint cap defined as min(shadowed
+      // remainingMs, attempt slice), so it inherits the
+      // R-1 phase cap and can only tighten it: a fresh
+      // 3 s slice for the fallback endpoint still cannot
+      // spend the reserve, because remainingMs() (phase
+      // deadline minus reserve) bounds every attempt.
+      // Anti-bypass counts, recomputed for 2192:
+      // remainingMs() is called only at endpoint entry
+      // and inside attemptRemaining's minOf (2) — no
+      // consumer reaches the phase budget directly past
+      // the attempt cap; attemptRemaining is defined
+      // once (no uncapped redefinition/shadow) and named
+      // 7 times (definition + connect timeout, read
+      // timeout, watchdog, expired-budget re-check,
+      // body-read check, body-read timeout refresh);
+      // attemptStart is set once and read once, inside
+      // the cap; the 3000 ms slice appears only there.
+      expect(_count(resolve, 'remainingMs()'), 2);
+      expect(_count(resolve, 'fun attemptRemaining'), 1);
+      expect(_count(resolve, 'attemptRemaining()'), 7);
+      expect(_count(resolve, 'val attemptStart'), 1);
+      expect(_count(resolve, 'attemptStart'), 2);
+      expect(_count(resolve, '3000'), 1);
       // Every budget consumer in the endpoint loop reads
-      // the shadowed (capped) remainingMs: endpoint entry
-      // (a phase-expired fallback endpoint returns the A
-      // answers at once instead of eating the reserve),
-      // connect/read timeouts, the DoH watchdog, the
-      // expired-budget re-check, and the body-read loop.
+      // attemptRemaining (hence the shadowed, capped
+      // remainingMs): endpoint entry (a phase-expired
+      // fallback endpoint returns the A answers at once
+      // instead of eating the reserve) and the attempt
+      // definition itself, then connect/read timeouts,
+      // the DoH watchdog, the expired-budget re-check,
+      // and the body-read loop.
       for (final chain in [
         ')) { if (remainingMs() <= 0) return out '
+            'val attemptStart = '
+            'SystemClock.elapsedRealtime() '
+            'fun attemptRemaining(): Int = minOf( '
+            'remainingMs(), '
+            '(3000 - (SystemClock.elapsedRealtime() - '
+            'attemptStart)).toInt(), ) '
             'try { val conn = openViaSocks(',
         'conn.connectTimeout = '
-            'remainingMs().coerceAtLeast(1) '
-            'conn.readTimeout = remainingMs().coerceAtLeast(1)',
-        'val dohWatchdog = armWatchdog(remainingMs()) { '
+            'attemptRemaining().coerceAtLeast(1) '
+            'conn.readTimeout = '
+            'attemptRemaining().coerceAtLeast(1)',
+        'val dohWatchdog = '
+            'armWatchdog(attemptRemaining()) { '
             'conn.disconnect() } '
-            'if (remainingMs() <= 0) {',
-        'while (true) { if (remainingMs() <= 0) { '
+            'if (attemptRemaining() <= 0) {',
+        'while (true) { if (attemptRemaining() <= 0) { '
             'capped = true break } '
             'conn.readTimeout = '
-            'remainingMs().coerceAtLeast(1)',
+            'attemptRemaining().coerceAtLeast(1)',
       ]) {
         expect(resolve, contains(chain), reason: chain);
       }
@@ -449,14 +566,88 @@ void main() {
 
     test('bind before connect to the literal, SNI and '
         'endpoint identification against the real host', () {
+      // PIN UPDATED by build 2192 (adversarial): the bound
+      // network is OUR VPN network — on API 31+ only an
+      // ownerUid match qualifies, with NO foreign
+      // first-VPN fallback (no own-UID network is no-vpn);
+      // pre-31 (ownerUid unavailable) keeps first-VPN. A
+      // stale/foreign TUN listed first can no longer be
+      // bound and blackhole the proof.
       expect(
         fetch,
         contains(
-          'network.bindSocket(socket) socket.connect( '
+          'val vpnNetworks = cm?.allNetworks?.filter { '
+          'candidate -> '
+          'cm.getNetworkCapabilities(candidate) '
+          '?.hasTransport('
+          'NetworkCapabilities.TRANSPORT_VPN) == true } '
+          '?: emptyList() '
+          'val network = if '
+          '(android.os.Build.VERSION.SDK_INT >= 31) { '
+          'vpnNetworks.firstOrNull { candidate -> '
+          'cm?.getNetworkCapabilities(candidate)'
+          '?.ownerUid == '
+          'android.os.Process.myUid() } '
+          '} else { vpnNetworks.firstOrNull() } '
+          '?: return fail("no-vpn")',
+        ),
+      );
+      expect(_count(fetch, 'ownerUid'), 1);
+      // PIN UPDATED by build 2192 (adversarial): a
+      // per-address connect cap sits between bind and
+      // connect — with several addresses one blackholed
+      // literal gets at most min(4000, remaining / 2), so
+      // the rest still get tried; a single address keeps
+      // the whole remaining budget.
+      // PIN UPDATED 2192 (adversarial r4): immediately
+      // after connect ONE per-address deadline is
+      // built (addressCapMs = minOf(6000,
+      // remaining() / 2) with several addresses, full
+      // remaining alone; addressDeadline;
+      // addressRemaining() = lesser of remaining()
+      // and time-to-deadline) and the plain socket's
+      // soTimeout is addressCapMs, so an
+      // accept-then-stall literal cannot eat the
+      // budget either — handshake/reads ride the
+      // same deadline (pinned in build2189).
+      // Bind still precedes connect, and the connect
+      // target is still the validated literal.
+      expect(
+        fetch,
+        contains(
+          'network.bindSocket(socket) '
+          'val connectCap = if (addresses.size > 1) { '
+          'minOf(4000, remaining() / 2).coerceAtLeast(1) '
+          '} else { remaining().coerceAtLeast(1) } '
+          'socket.connect( '
           'InetSocketAddress( '
           'java.net.InetAddress.getByName(address), port, ), '
-          'remaining().coerceAtLeast(1), )',
+          'connectCap, ) '
+          'val addressCapMs = if (addresses.size > 1) { '
+          'minOf(6000, remaining() / 2).coerceAtLeast(1) '
+          '} else { remaining().coerceAtLeast(1) } '
+          'val addressDeadline = '
+          'SystemClock.elapsedRealtime() + addressCapMs '
+          'fun addressRemaining(): Int = minOf( '
+          'remaining(), '
+          '(addressDeadline - '
+          'SystemClock.elapsedRealtime()).toInt(), ) '
+          'socket.soTimeout = addressCapMs',
         ),
+      );
+      // connectCap is named only at its construction and
+      // as the connect timeout — no second cap.
+      expect(_count(fetch, 'connectCap'), 2);
+      // PIN UPDATED 2192 (adversarial r4):
+      // addressCapMs named at construction, deadline
+      // and soTimeout only; addressRemaining defined
+      // once and used by handshake soTimeout +
+      // watchdog + read check + read soTimeout.
+      expect(_count(fetch, 'addressCapMs'), 3);
+      expect(_count(fetch, 'addressRemaining()'), 5);
+      expect(
+        fetch,
+        isNot(contains('ssl.soTimeout = remaining()')),
       );
       // Build 2191 (SA-4): peer host is the bare form
       // (identical for hostname/v4, unbracketed for v6)
@@ -511,8 +702,8 @@ void main() {
       );
     });
 
-    test('pubspec is 2.2.0+2191', () {
-      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2191'));
+    test('pubspec is 2.2.0+2192', () {
+      expect(_src('pubspec.yaml'), contains('version: 2.2.0+2192'));
     });
   });
 
@@ -626,7 +817,14 @@ void main() {
       // SNIHostName is constructed exactly once, on the
       // hostname arm only — never on a literal.
       expect(_count(fetch, 'SNIHostName('), 1);
-      expect(_count(fetch, 'emptyList()'), 1);
+      // PIN UPDATED by build 2192: emptyList() now
+      // appears twice in the fetch — the literal-SNI arm
+      // above and the VPN-network list fallback
+      // (ownerUid selection, pinned in the bind test).
+      // Both sites are pinned by chain so the count
+      // cannot hide a second SNI arm.
+      expect(_count(fetch, 'emptyList()'), 2);
+      expect(_count(fetch, '} ?: emptyList() val network ='), 1);
     });
 
     test('Host: v6 bracketed, port explicit non-default '

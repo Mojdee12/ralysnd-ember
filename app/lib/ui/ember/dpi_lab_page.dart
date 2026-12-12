@@ -7,15 +7,16 @@
 /// THIS network — the same requests the app's own delay test
 /// makes. The quick probes and the endurance hold only
 /// pre-filter: a strategy is confirmed only by the real
-/// check — YouTube loading through the tunnel over a real
-/// session (build 2166). The winner can be remembered per
+/// check — YouTube loading through the strategy's own
+/// throwaway core (build 2192; no VPN opens, no session is
+/// borrowed). The winner can be remembered per
 /// network; later connects on that network dial it first.
 ///
 /// Honesty rules the page keeps: a strategy that answers and
 /// then freezes is labelled exactly that and is never offered
 /// as a winner; every verdict shows its measured evidence;
-/// discovery never touches a live session (throwaway cores
-/// only); and configs the Lab cannot shape or grade —
+/// discovery never touches a live session and never opens
+/// the VPN (throwaway cores only); and configs the Lab cannot shape or grade —
 /// WireGuard, Hysteria2, QUIC and sidecar-engine configs —
 /// are not listed, with the reason stated.
 
@@ -76,7 +77,20 @@ class _DpiLabPageState extends State<DpiLabPage> {
   Profile? _runProfile;
 
   List<DpiLabResult> _results = [];
-  bool _remembered = false;
+
+  /// Build 2192: ONE filed-pick state. Up to 2191
+  /// _remembered + _pickedId could contradict each other
+  /// and Connect-now silently re-filed the winner over a
+  /// hand pick. Now the filed candidate id is the single
+  /// fact: the winner card's Remembered state and the
+  /// row's Your-pick mark both derive from it, and
+  /// Connect-now honours it.
+  String _filedId = '';
+
+  /// Build 2192: display order frozen at Run time; rows
+  /// never jump under the owner's thumb mid-run. One
+  /// reorder by ping happens when the run ends.
+  List<String> _frozenOrderIds = [];
 
   /// The label of the candidate the last run solo-tested
   /// (build 2168, adversarial fix): null after a full sweep.
@@ -92,13 +106,6 @@ class _DpiLabPageState extends State<DpiLabPage> {
   /// run" from it, and a stopped run is judged against its
   /// length, not the full list's.
   List<String> _runOrder = [];
-
-  /// The candidate the owner filed BY HAND from the results
-  /// list (build 2115) — '' when nothing was hand-picked.
-  /// The picked row shows "Your pick"; its verdict label is
-  /// never rewritten, and filing a different strategy (the
-  /// winner card, or another row) replaces it.
-  String _pickedId = '';
 
   /// The network label the win was actually filed under
   /// (returned by the controller), not the live fingerprint
@@ -222,14 +229,16 @@ class _DpiLabPageState extends State<DpiLabPage> {
         ),
       ),
     );
-    if (picked != null && mounted) {
+    // Build 2192: re-picking the same config is a no-op —
+    // it used to discard the results on screen.
+    if (picked != null && picked != _profileId && mounted) {
       setState(() {
         _profileId = picked;
         _results = [];
         _soloRunLabel = null;
         _runOrder = [];
-        _remembered = false;
-        _pickedId = '';
+        _frozenOrderIds = [];
+        _filedId = '';
         _runProfile = null;
         _filedLabel = '';
         _filedFp = '';
@@ -303,9 +312,17 @@ class _DpiLabPageState extends State<DpiLabPage> {
           : dpiLabCandidateById(soloCandidateId)?.label;
       _runProfile = p;
       _runOrder = order;
+      // Build 2192: freeze the display order for the run.
+      _frozenOrderIds = [
+        for (final c in dpiLabOrderedCandidates(
+          candidates: dpiLabCandidatesFor(p),
+          fresh: const [],
+          saved: xray.dpiLabSavedFor(p.id),
+        ))
+          c.id,
+      ];
       _results = [];
-      _remembered = false;
-      _pickedId = '';
+      _filedId = '';
       _filedLabel = '';
       _filedFp = '';
     });
@@ -349,12 +366,8 @@ class _DpiLabPageState extends State<DpiLabPage> {
                       results.any(
                         (r) => r.verdict == DpiLabVerdict.unverified,
                       ))) ||
-              (results.any(
-                    (r) => r.verdict == DpiLabVerdict.unverified,
-                  ) &&
-                  !results.any(
-                    (r) => r.verdict == DpiLabVerdict.works,
-                  ));
+              (results.any((r) => r.verdict == DpiLabVerdict.unverified) &&
+                  !results.any((r) => r.verdict == DpiLabVerdict.works));
         });
         // An empty result set means either the user stopped
         // before the first probe landed, or the controller
@@ -437,12 +450,9 @@ class _DpiLabPageState extends State<DpiLabPage> {
       return false;
     }
     setState(() {
-      _remembered = true;
+      _filedId = winner.candidate.id;
       _filedLabel = dpiLabNetworkLabel(fp);
       _filedFp = fp;
-      // The filed strategy is now the winner: a hand pick of
-      // a different strategy no longer names what is filed.
-      if (_pickedId != winner.candidate.id) _pickedId = '';
     });
     return true;
   }
@@ -454,14 +464,24 @@ class _DpiLabPageState extends State<DpiLabPage> {
   /// refuses a blocked result (it never answered), and the
   /// row keeps its honest verdict label either way: a pick
   /// is the owner's decision, never a re-labelled win.
-  Future<void> _pickManually(DpiLabResult r) async {
+  Future<void> _pickManually(
+    DpiLabResult r, {
+    String? measuredNetworkFp,
+    int? measuredMs,
+  }) async {
     final p = _runProfile ?? _selectedProfile;
     if (p == null || _acting) return;
     if (!dpiLabCanRemember(r, manual: true)) return;
     setState(() => _acting = true);
     String fp;
     try {
-      fp = await xray.rememberDpiLabWin(p, r, manual: true);
+      fp = await xray.rememberDpiLabWin(
+        p,
+        r,
+        manual: true,
+        measuredNetworkFp: measuredNetworkFp,
+        measuredMs: measuredMs,
+      );
     } catch (_) {
       if (mounted) {
         setState(() => _acting = false);
@@ -487,21 +507,17 @@ class _DpiLabPageState extends State<DpiLabPage> {
       );
       return;
     }
-    final winner = dpiLabWinner(_results);
     setState(() {
-      _pickedId = r.candidate.id;
+      _filedId = r.candidate.id;
       _filedLabel = dpiLabNetworkLabel(fp);
       _filedFp = fp;
-      // Picking the confirmed winner by hand files the same
-      // win the winner card's Remember files.
-      if (winner != null && winner.candidate.id == r.candidate.id) {
-        _remembered = true;
-      }
     });
   }
 
   Future<void> _connectNow() async {
-    if (dpiLabWinner(_results) == null || _acting) return;
+    if ((dpiLabWinner(_results) == null && _filedId.isEmpty) || _acting) {
+      return;
+    }
     // The connect target must be a config that still exists
     // in the list: the tested object can outlive its entry
     // (deleted mid-run), and connect() acts on the SELECTION
@@ -526,8 +542,26 @@ class _DpiLabPageState extends State<DpiLabPage> {
     // time and duplicate the journal line, for a win whose
     // evidence age runs from its measurement (verification
     // iteration 3).
-    if (!_remembered && !await _remember()) return;
+    // Build 2192: a filed hand pick is honoured — Connect
+    // never silently re-files the winner over it. Only an
+    // unfiled winner is remembered here.
+    if (_filedId.isEmpty && !await _remember()) return;
     if (!mounted) return;
+    // Adversarial M1 r5: filed pick must match current
+    // network, else it would dial stock as honoured.
+    await xray.refreshNetworkFingerprint();
+    if (!mounted) return;
+    if (_filedId.isNotEmpty &&
+        (_filedFp.isEmpty || _filedFp != xray.networkFp)) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            AppLocalizations.of(context).emberDpiLabPageBlockedUseThis,
+          ),
+        ),
+      );
+      return;
+    }
     // A connect or switch already in flight owns the core —
     // never race a second one against it.
     if (xray.connecting || xray.switchingProfileId != null) {
@@ -697,8 +731,12 @@ class _DpiLabPageState extends State<DpiLabPage> {
         stoppedRun: _stoppedRun,
         soloRunLabel: _soloRunLabel,
         runOrder: _runOrder,
-        pickedId: _pickedId,
-        remembered: _remembered,
+        pickedId: _filedId,
+        remembered:
+            _filedId.isNotEmpty &&
+            _filedId == dpiLabWinner(_results)?.candidate.id,
+        frozenOrderIds: _frozenOrderIds,
+        onExplainMessage: _explainMessage,
         filedLabel: _filedLabel,
         filedFp: _filedFp,
         updatingStrategies: _updatingStrategies,
@@ -733,19 +771,25 @@ class _DpiLabPageState extends State<DpiLabPage> {
     // The winner card must not keep claiming a remember that
     // no longer exists (verification iteration 3).
     setState(() {
-      _remembered = false;
-      _pickedId = '';
+      _filedId = '';
       _filedLabel = '';
       _filedFp = '';
     });
+  }
+
+  /// Build 2192: a disabled/blocked tap explains itself
+  /// instead of swallowing the tap silently.
+  void _explainMessage(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+        .showSnackBar(SnackBar(content: Text(message)));
   }
 
   void _forgetWin(String key) {
     xray.forgetDpiLabWin(key);
     if (key == _filedFp) {
       setState(() {
-        _remembered = false;
-        _pickedId = '';
+        _filedId = '';
         _filedLabel = '';
         _filedFp = '';
       });
@@ -889,6 +933,8 @@ class _LabPageView extends StatelessWidget {
     required this.runOrder,
     required this.pickedId,
     required this.remembered,
+    required this.frozenOrderIds,
+    required this.onExplainMessage,
     required this.filedLabel,
     required this.filedFp,
     required this.updatingStrategies,
@@ -921,6 +967,8 @@ class _LabPageView extends StatelessWidget {
   final List<String> runOrder;
   final String pickedId;
   final bool remembered;
+  final List<String> frozenOrderIds;
+  final void Function(String message) onExplainMessage;
   final String filedLabel;
   final String filedFp;
   final bool updatingStrategies;
@@ -935,7 +983,12 @@ class _LabPageView extends StatelessWidget {
   final VoidCallback onConnectNow;
   final VoidCallback onRemember;
   final VoidCallback onCheckStrategyUpdates;
-  final void Function(DpiLabResult result) onPickManually;
+  final void Function(
+    DpiLabResult result, {
+    String? measuredNetworkFp,
+    int? measuredMs,
+  })
+  onPickManually;
   final VoidCallback onForgetAll;
   final void Function(String key) onForgetWin;
 
@@ -966,6 +1019,23 @@ class _LabPageView extends StatelessWidget {
     final labTicked = labCandidates
         .where((c) => !xray.dpiLabSweepExcluded.contains(c.id))
         .length;
+    // Build 2192: rows ordered by ping (fastest confirmed
+    // first); the order is frozen while a run streams and
+    // reorders once at the end.
+    final orderedCandidates = labProfile == null
+        ? labCandidates
+        : (running && frozenOrderIds.isNotEmpty)
+        ? [
+            for (final id in frozenOrderIds)
+              ...labCandidates.where((c) => c.id == id),
+            for (final c in labCandidates)
+              if (!frozenOrderIds.contains(c.id)) c,
+          ]
+        : dpiLabOrderedCandidates(
+            candidates: labCandidates,
+            fresh: results,
+            saved: xray.dpiLabSavedFor(labProfile.id),
+          );
     return Scaffold(
       extendBodyBehindAppBar: true,
       backgroundColor: Ember.bg,
@@ -1140,6 +1210,20 @@ class _LabPageView extends StatelessWidget {
                             style: Ember.caption,
                           ),
                         ],
+                        // Build 2192: the real-check phase is
+                        // announced on the page — what is
+                        // happening and that the VPN stays as
+                        // it is (up to 2191 it borrowed the
+                        // TUN invisibly and read as Ember
+                        // connecting itself).
+                        if (xray.dpiLabPhaseOpen) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            AppLocalizations.of(context)
+                                .emberDpiLabPageRealCheckPhase,
+                            style: Ember.caption.copyWith(color: Ember.orange),
+                          ),
+                        ],
                         if (xray.scanRunning) ...[
                           const SizedBox(height: 6),
                           Text(
@@ -1194,7 +1278,12 @@ class _LabPageView extends StatelessWidget {
                             // picker sheet opened during Connect-now
                             // would be the route the success pop()
                             // closes, wedging the page in acting.
-                            onTap: (running || acting) ? null : onPickProfile,
+                            onTap: (running || acting)
+                                ? () => onExplainMessage(
+                                    AppLocalizations.of(context)
+                                        .emberDpiLabPageDisabledWhileRunning,
+                                  )
+                                : onPickProfile,
                             child: Row(
                               children: [
                                 Expanded(
@@ -1311,7 +1400,13 @@ class _LabPageView extends StatelessWidget {
                       // result to ≈72% of the first screen; the
                       // pro6-dpilab sample puts its rows directly
                       // under the head. The copy is unchanged.
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 4),
+                      Text(
+                        AppLocalizations.of(context)
+                            .emberDpiLabPageSortedByPing,
+                        style: Ember.caption,
+                      ),
+                      const SizedBox(height: 6),
                       // Build 2168: the bulk tick actions — the
                       // per-row ticks are the fine control; these
                       // are the coarse one, so testing one strategy
@@ -1327,10 +1422,12 @@ class _LabPageView extends StatelessWidget {
                         children: [
                           GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap:
-                                (running ||
-                                    acting ||
-                                    labTicked == labCandidates.length)
+                            onTap: (running || acting)
+                                ? () => onExplainMessage(
+                                    AppLocalizations.of(context)
+                                        .emberDpiLabPageDisabledWhileRunning,
+                                  )
+                                : labTicked == labCandidates.length
                                 ? null
                                 : onSelectAll,
                             child: ConstrainedBox(
@@ -1356,7 +1453,12 @@ class _LabPageView extends StatelessWidget {
                           const SizedBox(width: 16),
                           GestureDetector(
                             behavior: HitTestBehavior.opaque,
-                            onTap: (running || acting || labTicked == 0)
+                            onTap: (running || acting)
+                                ? () => onExplainMessage(
+                                    AppLocalizations.of(context)
+                                        .emberDpiLabPageDisabledWhileRunning,
+                                  )
+                                : labTicked == 0
                                 ? null
                                 : onSelectNone,
                             child: ConstrainedBox(
@@ -1391,9 +1493,10 @@ class _LabPageView extends StatelessWidget {
               SliverPadding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 sliver: SliverList.builder(
-                  itemCount: labCandidates.length,
+                  itemCount: orderedCandidates.length,
                   itemBuilder: (context, i) => _ResultRow(
-                    candidate: labCandidates[i],
+                    key: ValueKey(orderedCandidates[i].id),
+                    candidate: orderedCandidates[i],
                     xray: xray,
                     results: results,
                     runProfile: runProfile,
@@ -1405,6 +1508,7 @@ class _LabPageView extends StatelessWidget {
                     ageLabel: ageLabel,
                     onPickManually: onPickManually,
                     onTestSolo: onTestSolo,
+                    onExplainMessage: onExplainMessage,
                   ),
                 ),
               ),
@@ -1578,12 +1682,31 @@ class _LabPageView extends StatelessWidget {
                                 behavior: HitTestBehavior.opaque,
                                 // Not while a remember is in flight —
                                 // the two would race (iteration 4).
-                                onTap: acting ? null : onForgetAll,
-                                child: Text(
-                                  AppLocalizations.of(context)
-                                      .emberDpiLabPageForgetAll,
-                                  style: Ember.caption.copyWith(
-                                    color: Ember.orange,
+                                // Build 2192: dimmed, and the tap
+                                // explains instead of vanishing.
+                                onTap: acting
+                                    ? () => onExplainMessage(
+                                        AppLocalizations.of(
+                                          context,
+                                        ).emberDpiLabPageDisabledWhileRunning,
+                                      )
+                                    : onForgetAll,
+                                child: ConstrainedBox(
+                                  constraints: const BoxConstraints(
+                                    minHeight: 48,
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.centerRight,
+                                    widthFactor: 1,
+                                    child: Text(
+                                      AppLocalizations.of(context)
+                                          .emberDpiLabPageForgetAll,
+                                      style: Ember.caption.copyWith(
+                                        color: acting
+                                            ? Ember.faint
+                                            : Ember.orange,
+                                      ),
+                                    ),
                                   ),
                                 ),
                               ),
@@ -1628,12 +1751,20 @@ class _LabPageView extends StatelessWidget {
                                   GestureDetector(
                                     behavior: HitTestBehavior.opaque,
                                     onTap: acting
-                                        ? null
+                                        ? () => onExplainMessage(
+                                            AppLocalizations.of(
+                                              context,
+                                            ).emberDpiLabPageDisabledWhileRunning,
+                                          )
                                         : () => onForgetWin(e.key),
-                                    child: const Icon(
-                                      Icons.delete_outline_rounded,
-                                      size: 18,
-                                      color: Ember.dim,
+                                    child: const SizedBox(
+                                      width: 48,
+                                      height: 48,
+                                      child: Icon(
+                                        Icons.delete_outline_rounded,
+                                        size: 18,
+                                        color: Ember.dim,
+                                      ),
                                     ),
                                   ),
                                 ],
@@ -1700,8 +1831,14 @@ class _LabPageView extends StatelessWidget {
                               : AppLocalizations.of(context)
                                     .emberInfoCheckUpdates,
                           icon: Icons.cloud_download_rounded,
-                          onTap: updatingStrategies
-                              ? null
+                          // Adversarial H3: replacing the
+                          // strategy registry mid-run would
+                          // re-grade held candidates as stock.
+                          onTap: (updatingStrategies || running)
+                              ? () => onExplainMessage(
+                                  AppLocalizations.of(context)
+                                      .emberDpiLabPageDisabledWhileRunning,
+                                )
                               : onCheckStrategyUpdates,
                         ),
                         if (strategyNote.isNotEmpty) ...[
@@ -1738,11 +1875,16 @@ class _LabPageView extends StatelessWidget {
                           label: AppLocalizations.of(context)
                               .emberSettingsOpenTheSenpaiScanner,
                           icon: Icons.radar_rounded,
-                          onTap: () => Navigator.of(context).push(
-                            MaterialPageRoute(
-                              builder: (_) => SenpaiPage(xray: xray),
-                            ),
-                          ),
+                          onTap: running
+                              ? () => onExplainMessage(
+                                  AppLocalizations.of(context)
+                                      .emberDpiLabPageDisabledWhileRunning,
+                                )
+                              : () => Navigator.of(context).push(
+                                  MaterialPageRoute(
+                                    builder: (_) => SenpaiPage(xray: xray),
+                                  ),
+                                ),
                         ),
                       ],
                     ),
@@ -1758,31 +1900,49 @@ class _LabPageView extends StatelessWidget {
 }
 
 /// Build 2166: one verdict's display line — a pure function
-/// of the verdict and its evidence. The honesty rule: a
-/// number appears ONLY for a works verdict graded by the
-/// real check, and that number is the real check's own
-/// [realMs] — never the quick test's [ms]. A works row with
-/// no real grade (realMs < 0) is a legacy saved row measured
-/// by an older build's quick test and shows no number.
-String _verdictLine(DpiLabVerdict v, int ms, int realMs, AppLocalizations l) =>
-    switch (v) {
-      DpiLabVerdict.works =>
-        realMs >= 0
-            ? l.emberDpiLabPageWorksMs((realMs).toString())
-            : l.emberLabelWorks,
-      DpiLabVerdict.realFailed => l.emberDpiLabPageFailedTheRealCheck,
-      DpiLabVerdict.unverified => l.emberDpiLabPageAnsweredTheRealCheck,
-      DpiLabVerdict.freezes => l.emberDpiLabPageAnswersThenTheSession,
-      DpiLabVerdict.unconfirmed => l.emberDpiLabPageAnswersConfirmationCouldNot,
-      DpiLabVerdict.blocked => l.emberIranPages2147Blocked,
-    };
+/// of the verdict and its evidence. Build 2192: answered
+/// non-works rows show their labelled quick-test ms (the
+/// ordering evidence), and a real-check failure names its
+/// stage. The works number is still the real check's own
+/// [realMs], never the quick test's [ms].
+String _verdictLine(
+  DpiLabVerdict v,
+  int ms,
+  int realMs,
+  String realError,
+  AppLocalizations l,
+) {
+  final base = switch (v) {
+    DpiLabVerdict.works =>
+      realMs >= 0
+          ? l.emberDpiLabPageWorksMs((realMs).toString())
+          : l.emberLabelWorks,
+    DpiLabVerdict.realFailed =>
+      realError.isEmpty
+          ? l.emberDpiLabPageFailedTheRealCheck
+          : l.emberDpiLabPageRealFailedStage(realError),
+    DpiLabVerdict.unverified => l.emberDpiLabPageAnsweredTheRealCheck,
+    DpiLabVerdict.freezes => l.emberDpiLabPageAnswersThenTheSession,
+    DpiLabVerdict.unconfirmed => l.emberDpiLabPageAnswersConfirmationCouldNot,
+    DpiLabVerdict.blocked => l.emberIranPages2147Blocked,
+  };
+  if (v != DpiLabVerdict.works && v != DpiLabVerdict.blocked && ms > 0) {
+    return '$base · ${l.emberDpiLabPageQuickMs(ms.toString())}';
+  }
+  return base;
+}
 
 /// One candidate's result row.
-/// Build 2145 (UI-review fix A10): a widget class now, not a
-/// Widget-returning method on the Lab state — the state
-/// passes its values and callbacks down.
+/// Build 2192 (owner verdict on 2191 — selection broken):
+/// the checkbox ALONE ticks/unticks (48 dp target); tapping
+/// the row body SELECTS (files) an answered strategy, and a
+/// blocked row explains why it cannot be used. Up to 2191
+/// the label sat inside the tick zone, so tapping a result
+/// to select it unticked it instead. "Use this" is a
+/// reserved 48 dp slot on every row.
 class _ResultRow extends StatelessWidget {
   const _ResultRow({
+    super.key,
     required this.candidate,
     required this.xray,
     required this.results,
@@ -1795,6 +1955,7 @@ class _ResultRow extends StatelessWidget {
     required this.ageLabel,
     required this.onPickManually,
     required this.onTestSolo,
+    required this.onExplainMessage,
   });
 
   final DpiLabCandidate candidate;
@@ -1807,49 +1968,65 @@ class _ResultRow extends StatelessWidget {
   final bool acting;
   final String pickedId;
   final String Function(int verifiedMs) ageLabel;
-  final void Function(DpiLabResult result) onPickManually;
+  final void Function(
+    DpiLabResult result, {
+    String? measuredNetworkFp,
+    int? measuredMs,
+  })
+  onPickManually;
   final void Function(DpiLabCandidate candidate) onTestSolo;
+  final void Function(String message) onExplainMessage;
 
   @override
   Widget build(BuildContext context) {
+    final l = AppLocalizations.of(context);
     DpiLabResult? result;
     for (final r in results) {
       if (r.candidate.id == candidate.id) result = r;
     }
-    // Build 2120: the saved evidence for this row, shown
-    // when the current run has not (re-)tested the
-    // strategy — the row keeps its last measured verdict
-    // with its age and network, never a blank "Not tested"
-    // for a strategy that was measured before.
     final rowProfile = runProfile ?? selectedProfile;
     final saved = (result == null && rowProfile != null)
         ? xray.dpiLabSavedFor(rowProfile.id)[candidate.id]
         : null;
-    final shown = result ?? saved?.toResult();
-    // Build 2144 (reskin): the confirmed winner's row wears
-    // the orange tag (its verdict's own word).
-    final isWinner =
-        result != null && dpiLabWinner(results)?.candidate.id == candidate.id;
-    final excluded = xray.dpiLabSweepExcluded.contains(candidate.id);
-    // The candidate being probed right now: the first of
-    // the run's order with no fresh result yet (results
-    // land in probe order).
-    var testingId = '';
-    if (running) {
-      for (final id in runOrder) {
-        if (!results.any((r) => r.candidate.id == id)) {
-          testingId = id;
-          break;
-        }
-      }
-    }
-    final testing = running && result == null && testingId == candidate.id;
+    // Build 2192: live phase from the controller's progress,
+    // never guessed from result absence. A saved verdict
+    // never masks Testing/Waiting/held/real-checking.
+    final progressId = xray.dpiLabProgressCandidateId;
+    final progressPhase = xray.dpiLabProgressPhase;
+    final testing =
+        running &&
+        result == null &&
+        progressId == candidate.id &&
+        progressPhase == 'probing';
+    final realChecking =
+        running &&
+        result == null &&
+        progressId == candidate.id &&
+        progressPhase == 'real-check';
+    final held =
+        running &&
+        result == null &&
+        xray.dpiLabHeldCandidateIds.contains(candidate.id) &&
+        !realChecking;
     final waiting =
         running &&
         result == null &&
         !testing &&
+        !held &&
+        !realChecking &&
         runOrder.contains(candidate.id);
-    final notInRun = running && result == null && !testing && !waiting;
+    final notInRun =
+        running &&
+        result == null &&
+        !testing &&
+        !held &&
+        !realChecking &&
+        !waiting;
+    final livePhase = testing || held || realChecking || waiting || notInRun;
+    final shown = result ?? (livePhase ? null : saved?.toResult());
+    final isWinner =
+        result != null && dpiLabWinner(results)?.candidate.id == candidate.id;
+    final excluded = xray.dpiLabSweepExcluded.contains(candidate.id);
     final (icon, color) = switch (shown?.verdict) {
       DpiLabVerdict.works => (Icons.check_circle_rounded, Ember.green),
       DpiLabVerdict.freezes => (Icons.pause_circle_rounded, Ember.warn),
@@ -1858,54 +2035,51 @@ class _ResultRow extends StatelessWidget {
       DpiLabVerdict.unverified => (Icons.help_rounded, Ember.warn),
       DpiLabVerdict.blocked => (Icons.cancel_rounded, Ember.red),
       null => (
-        testing ? Icons.hourglass_top_rounded : Icons.circle_outlined,
-        testing ? Ember.orange : Ember.faint,
+        (testing || realChecking)
+            ? Icons.hourglass_top_rounded
+            : held
+            ? Icons.hourglass_bottom_rounded
+            : Icons.circle_outlined,
+        (testing || realChecking || held) ? Ember.orange : Ember.faint,
       ),
     };
-    // Build 2166: the verdict line comes from _verdictLine —
-    // the works line keeps its exit suffix, appended here.
     final verdict = shown != null
         ? _verdictLine(
                 shown.verdict,
                 shown.ms,
                 shown.realMs,
-                AppLocalizations.of(context),
+                shown.realError,
+                l,
               ) +
               (shown.verdict == DpiLabVerdict.works &&
                       shown.exitCountry.isNotEmpty
-                  ? AppLocalizations.of(
-                      context,
-                    ).emberDpiLabPageExitSuffix((shown.exitCountry).toString())
+                  ? l.emberDpiLabPageExitSuffix((shown.exitCountry).toString())
                   : '')
+        : realChecking
+        ? l.emberDpiLabPageRealChecking
+        : held
+        ? l.emberDpiLabPageHeldForRealCheck
         : testing
         ? 'Testing…'
         : waiting
-        ? AppLocalizations.of(context).stateWaiting
+        ? l.stateWaiting
         : notInRun
-        ? AppLocalizations.of(context).emberDpiLabPageNotInThisRun
-        : AppLocalizations.of(context).emberProfileEditorNotTested;
-    // Build 2145 (composition rebuild, pro6-dpilab sample):
-    // blocked and untested rows render dimmed, with no
-    // numeral and no bar. The bar under a measured row is
-    // RELATIVE DELAY only. Batch 5: the shown rows include
-    // the SAVED evidence — a saved row's bar tracks its
-    // measured delay exactly as a fresh row's does.
-    // Build 2166: the bar's basis is works rows' REAL-check
-    // delays (realMs) alone — the best (smallest) realMs of
-    // the shown works rows divided by this row's realMs; the
-    // fastest confirmed row's bar is full. No other verdict
-    // gets a bar, and a legacy works row with no real grade
-    // (realMs -1) gets none either. There is no score.
+        ? l.emberDpiLabPageNotInThisRun
+        : l.emberProfileEditorNotTested;
     final dimmed = shown == null || shown.verdict == DpiLabVerdict.blocked;
+    // The bar is relative delay only. Build 2192: the bar's
+    // best is computed within this
+    // row's own partition (fresh vs saved), never mixed.
     int? bestMs;
-    for (final r in results) {
-      if (r.verdict == DpiLabVerdict.works &&
-          r.realMs > 0 &&
-          (bestMs == null || r.realMs < bestMs)) {
-        bestMs = r.realMs;
+    if (result != null) {
+      for (final r in results) {
+        if (r.verdict == DpiLabVerdict.works &&
+            r.realMs > 0 &&
+            (bestMs == null || r.realMs < bestMs)) {
+          bestMs = r.realMs;
+        }
       }
-    }
-    if (rowProfile != null) {
+    } else if (rowProfile != null) {
       for (final s in xray.dpiLabSavedFor(rowProfile.id).values) {
         if (s.verdict == DpiLabVerdict.works &&
             s.realMs > 0 &&
@@ -1918,242 +2092,253 @@ class _ResultRow extends StatelessWidget {
     final barFraction = (shownMs > 0 && bestMs != null)
         ? (bestMs / shownMs).clamp(0.0, 1.0)
         : null;
+    // Build 2192: numeral = real-check ms on works, labelled
+    // quick ms on answered rows, nothing on blocked.
+    final numeralMs = shown == null
+        ? -1
+        : shown.displayMs >= 0 && shown.verdict == DpiLabVerdict.works
+        ? shown.displayMs
+        : (shown.verdict != DpiLabVerdict.blocked && shown.ms > 0)
+        ? shown.ms
+        : -1;
+    final numeralIsQuick =
+        shown != null && shown.verdict != DpiLabVerdict.works;
+
+    void selectRow() {
+      // Adversarial M5: no filing mid-run.
+      if (running) {
+        onExplainMessage(l.emberDpiLabPageDisabledWhileRunning);
+        return;
+      }
+      if (acting) {
+        onExplainMessage(l.emberDpiLabPageDisabledWhileRunning);
+        return;
+      }
+      if (shown == null) {
+        onExplainMessage(l.emberProfileEditorNotTested);
+        return;
+      }
+      // Adversarial M1: saved evidence from another
+      // network files nothing here — explain instead of a
+      // dead Your-pick.
+      // Adversarial M1 r4: empty/aged saved evidence
+      // files nothing either.
+      if (result == null &&
+          saved != null &&
+          (saved.networkFp.isEmpty ||
+              xray.networkFp.isEmpty ||
+              saved.networkFp != xray.networkFp ||
+              DateTime.now().millisecondsSinceEpoch - saved.measuredMs >
+                  DpiLabMemory.maxAgeMs)) {
+        onExplainMessage(l.emberDpiLabPageBlockedUseThis);
+        return;
+      }
+      if (shown.verdict == DpiLabVerdict.blocked) {
+        onExplainMessage(l.emberDpiLabPageBlockedUseThis);
+        return;
+      }
+      onPickManually(
+        shown,
+        measuredNetworkFp: result == null ? saved?.networkFp : null,
+        measuredMs: result == null ? saved?.measuredMs : null,
+      );
+    }
+
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: Opacity(
-        opacity: dimmed ? 0.55 : 1,
+        opacity: dimmed && !livePhase ? 0.55 : 1,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Row(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                // Build 2120: the sweep tick — a run tests only
-                // ticked strategies, and the tick persists. Locked
-                // while a run or an action is in flight: a run's
-                // subset is fixed at its start.
-                // Build 2168 (owner device verdict on 2167 — «تیک
-                // هم نمیشه برداشت»): the 2120 detector wrapped ONLY
-                // the 20 px icon, an ~20×21 px target no thumb can
-                // hit. The toggle zone is now the row's whole
-                // leading region — the icon at its exact place,
-                // the status icon, the gaps and the label column —
-                // at a 48 dp minimum height, so the tick toggles
-                // wherever in that region the tap lands. The
-                // trailing elements (delay numeral, Use-this pick,
-                // solo action) stay outside the zone and keep
-                // their own taps.
+                // Build 2192: checkbox-only tick, 48 dp.
+                GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: (running || acting)
+                      ? () => onExplainMessage(
+                          l.emberDpiLabPageDisabledWhileRunning,
+                        )
+                      : () => unawaited(
+                          xray.setDpiLabCandidateExcluded(
+                            candidate.id,
+                            !xray.dpiLabSweepExcluded.contains(candidate.id),
+                          ),
+                        ),
+                  child: SizedBox(
+                    width: 48,
+                    height: 48,
+                    child: Align(
+                      alignment: Alignment.topLeft,
+                      child: Padding(
+                        padding: const EdgeInsets.only(top: 1),
+                        child: Icon(
+                          excluded
+                              ? Icons.check_box_outline_blank_rounded
+                              : Icons.check_box_rounded,
+                          size: 20,
+                          color: excluded ? Ember.faint : Ember.orange,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+                Icon(icon, size: 18, color: color),
+                const SizedBox(width: 9),
+                // Build 2192: row body selects.
                 Expanded(
                   child: GestureDetector(
                     behavior: HitTestBehavior.opaque,
-                    onTap: (running || acting)
-                        ? null
-                        : () => unawaited(
-                            xray.setDpiLabCandidateExcluded(
-                              candidate.id,
-                              !excluded,
-                            ),
-                          ),
+                    onTap: selectRow,
                     child: ConstrainedBox(
                       constraints: const BoxConstraints(minHeight: 48),
-                      child: Row(
+                      child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Padding(
-                            padding: const EdgeInsets.only(top: 1),
-                            child: Icon(
-                              excluded
-                                  ? Icons.check_box_outline_blank_rounded
-                                  : Icons.check_box_rounded,
-                              size: 20,
-                              color: excluded ? Ember.faint : Ember.orange,
-                            ),
-                          ),
-                          const SizedBox(width: 7),
-                          Icon(icon, size: 18, color: color),
-                          const SizedBox(width: 9),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Row(
-                                  children: [
-                                    Flexible(
-                                      child: Text(
-                                        candidate.label,
-                                        // Build 2145: the sample's row name
-                                        // step (fontTitle); dimmed rows take
-                                        // the faint colour as well as the
-                                        // row opacity above.
-                                        style: TextStyle(
-                                          fontSize: Ember.fontTitle,
-                                          fontWeight: FontWeight.w500,
-                                          color: dimmed
-                                              ? Ember.faint
-                                              : Ember.text,
-                                        ),
-                                      ),
-                                    ),
-                                    if (isWinner) ...[
-                                      const SizedBox(width: 8),
-                                      Container(
-                                        padding: const EdgeInsets.symmetric(
-                                          horizontal: 8,
-                                          vertical: 3,
-                                        ),
-                                        decoration: BoxDecoration(
-                                          color: Ember.orange,
-                                          borderRadius: BorderRadius.circular(
-                                            999,
-                                          ),
-                                        ),
-                                        child: const Text(
-                                          // Build 2149 (owner expansion
-                                          // 2026-11-25, un-holding the Lab badge
-                                          // decision): the approved pro6-dpilab
-                                          // sample's winner pill reads 'BEST' —
-                                          // the pill takes the sample's word.
-                                          // The verdict LINE below the row name
-                                          // keeps its prose ('Works · 640 ms'):
-                                          // it describes the measurement, it is
-                                          // not the badge.
-                                          'BEST',
-                                          style: TextStyle(
-                                            fontSize: Ember.fontMicro,
-                                            fontWeight: FontWeight.w700,
-                                            color: Color(0xFF1A1206),
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ],
-                                ),
-                                Text(
-                                  verdict,
-                                  style: Ember.caption.copyWith(color: color),
-                                ),
-                                if (saved != null)
-                                  Text(
-                                    AppLocalizations.of(
-                                      context,
-                                    ).emberDpiLabPageSaved(
-                                      (ageLabel(saved.measuredMs)).toString(),
-                                      (saved.networkFp.isEmpty
-                                              ? ''
-                                              : ' · ${dpiLabNetworkLabel(saved.networkFp)}')
-                                          .toString(),
-                                    ),
-                                    style: Ember.caption,
+                          Row(
+                            children: [
+                              Flexible(
+                                child: Text(
+                                  candidate.label,
+                                  style: TextStyle(
+                                    fontSize: Ember.fontTitle,
+                                    fontWeight: FontWeight.w500,
+                                    color: dimmed && !livePhase
+                                        ? Ember.faint
+                                        : Ember.text,
                                   ),
+                                ),
+                              ),
+                              if (isWinner) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 8,
+                                    vertical: 3,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Ember.orange,
+                                    borderRadius: BorderRadius.circular(999),
+                                  ),
+                                  child: const Text(
+                                    'BEST',
+                                    style: TextStyle(
+                                      fontSize: Ember.fontMicro,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF1A1206),
+                                    ),
+                                  ),
+                                ),
                               ],
-                            ),
+                            ],
                           ),
+                          Text(
+                            verdict,
+                            style: Ember.caption.copyWith(color: color),
+                          ),
+                          if (saved != null && result == null)
+                            Text(
+                              l.emberDpiLabPageSaved(
+                                (ageLabel(saved.measuredMs)).toString(),
+                                (saved.networkFp.isEmpty
+                                        ? ''
+                                        : ' · ${dpiLabNetworkLabel(saved.networkFp)}')
+                                    .toString(),
+                              ),
+                              style: Ember.caption,
+                            ),
                         ],
                       ),
                     ),
                   ),
                 ),
-                // Build 2144 (reskin): the measured delay as the
-                // sample's big light numeral. Build 2148: the
-                // numeral comes down to the normal row size (owner
-                // device verdict on 2147 — hero numerals belong to
-                // page heroes, not list rows). Build 2145 (honesty
-                // comment, updated): the numeral is the measured
-                // delay in ms, shown as delay and nothing else;
-                // the bar under the row (above) is relative delay
-                // within the shown run — best ms ÷ this row's ms;
-                // the app computes verdicts and delays, never a
-                // 0–100 score, and no score exists on this page.
-                // Build 2166: the numeral is the REAL check's delay
-                // (displayMs) and appears only on a works row — no
-                // other verdict shows a number.
-                if (shown != null && shown.displayMs > 0) ...[
+                if (numeralMs > 0) ...[
                   const SizedBox(width: 10),
                   Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text(
-                        latDigits(shown.displayMs),
+                        latDigits(numeralMs),
                         style: TextStyle(
-                          // Build 2148 (owner device verdict on
-                          // 2147): a candidate ROW's delay wears the
-                          // normal row size, not the hero scale —
-                          // the same ruling as the config rows.
                           fontSize: Ember.fontTitle,
-                          // Build 2147 (#22): health colour, not white.
-                          color: mapPingColor(shown.displayMs),
+                          color: mapPingColor(numeralMs),
                           height: 1.0,
                         ),
                       ),
-                      Text('ms', style: Ember.caption),
+                      Text(
+                        numeralIsQuick ? 'quick ms' : 'ms',
+                        style: Ember.caption,
+                      ),
                     ],
                   ),
                 ],
-                // Build 2115: any strategy that ANSWERED can be
-                // filed by hand from its row — during the run or
-                // after it. A blocked row offers nothing (it never
-                // answered). The verdict text above is never
-                // rewritten by a pick. Build 2120: a SAVED answered
-                // row offers the same pick — the evidence is the
-                // owner's to file, with its age shown above.
-                if (shown != null &&
-                    shown.verdict != DpiLabVerdict.blocked) ...[
-                  const SizedBox(width: 8),
-                  if (pickedId == candidate.id)
-                    Padding(
-                      padding: const EdgeInsets.only(top: 3),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const Icon(
-                            Icons.bookmark_rounded,
-                            size: 13,
-                            color: Ember.orange,
+                // Build 2192: reserved 48 dp Use-this slot on
+                // every row; blocked explains, never silent.
+                const SizedBox(width: 8),
+                SizedBox(
+                  width: 84,
+                  height: 48,
+                  child: Align(
+                    alignment: Alignment.topRight,
+                    child: shown == null
+                        ? const SizedBox.shrink()
+                        : pickedId == candidate.id
+                        ? Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(
+                                Icons.bookmark_rounded,
+                                size: 13,
+                                color: Ember.orange,
+                              ),
+                              const SizedBox(width: 3),
+                              Flexible(
+                                child: Text(
+                                  l.emberDpiLabPageYourPick,
+                                  style: Ember.caption.copyWith(
+                                    color: Ember.orange,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          )
+                        : GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: selectRow,
+                            child: SizedBox(
+                              width: 84,
+                              height: 48,
+                              child: Align(
+                                alignment: Alignment.topRight,
+                                child: Text(
+                                  l.emberDpiLabPageUseThis,
+                                  style: Ember.caption.copyWith(
+                                    color:
+                                        (acting ||
+                                            shown.verdict ==
+                                                DpiLabVerdict.blocked)
+                                        ? Ember.faint
+                                        : Ember.orange,
+                                  ),
+                                ),
+                              ),
+                            ),
                           ),
-                          const SizedBox(width: 3),
-                          Text(
-                            AppLocalizations.of(context)
-                                .emberDpiLabPageYourPick,
-                            style: Ember.caption.copyWith(color: Ember.orange),
-                          ),
-                        ],
-                      ),
-                    )
-                  else
-                    GestureDetector(
-                      behavior: HitTestBehavior.opaque,
-                      onTap: acting ? null : () => onPickManually(shown),
-                      child: Padding(
-                        padding: const EdgeInsets.only(top: 3),
-                        child: Text(
-                          AppLocalizations.of(context).emberDpiLabPageUseThis,
-                          style: Ember.caption.copyWith(
-                            color: acting ? Ember.faint : Ember.orange,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
+                  ),
+                ),
               ],
             ),
-            // Build 2168: the solo test — run the sweep
-            // against THIS strategy alone, without touching
-            // the tick selection (the controller's run-scoped
-            // override). Aligned with the label column (20
-            // tick + 7 + 18 status + 9 of leading layout).
-            // Always present, so a row keeps its height
-            // across run transitions; while a run or a
-            // remember/connect action is in flight it
-            // disables like the row's other actions. Its
-            // target is a full 48 dp tall like the tick zone
-            // (2168 adversarial fix) — a caption-height
-            // target would repeat the exact defect this
-            // build exists to fix.
             Padding(
-              padding: const EdgeInsets.only(left: 54, top: 2),
+              padding: const EdgeInsets.only(left: 75, top: 2),
               child: GestureDetector(
                 behavior: HitTestBehavior.opaque,
-                onTap: (running || acting) ? null : () => onTestSolo(candidate),
+                onTap: (running || acting)
+                    ? () => onExplainMessage(
+                        l.emberDpiLabPageDisabledWhileRunning,
+                      )
+                    : () => onTestSolo(candidate),
                 child: ConstrainedBox(
                   constraints: const BoxConstraints(minHeight: 48),
                   child: Align(
@@ -2161,8 +2346,7 @@ class _ResultRow extends StatelessWidget {
                     child: Padding(
                       padding: const EdgeInsets.only(top: 4),
                       child: Text(
-                        AppLocalizations.of(context)
-                            .emberDpiLabPageTestOnlyThis,
+                        l.emberDpiLabPageTestOnlyThis,
                         style: Ember.caption.copyWith(
                           color: (running || acting)
                               ? Ember.faint
